@@ -135,12 +135,13 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
     Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Тема приложения", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("dark" to "Тёмная", "light" to "Светлая", "system" to "Системная").forEach { (id, title) ->
-                FilterChip(appearance.mode == id, { onMode(id) }, label = { Text(title) })
+            listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая").forEach { (id, title) ->
+                FilterChip(appearance.mode == id || id=="material" && appearance.mode=="system", { onMode(id) }, label = { Text(title) },modifier=Modifier.heightIn(min=48.dp))
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
-        Text("Акцентный цвет", style = MaterialTheme.typography.titleMedium)
+        Text("Акцент фиксированных тем", style = MaterialTheme.typography.titleMedium)
+        if(appearance.mode=="artwork" || appearance.mode=="material")Text("В выбранной теме цвета берутся из обложки или палитры обоев Android.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("cyan" to "Голубой", "blue" to "Синий", "violet" to "Фиолетовый", "mint" to "Мятный", "system" to "Из системы").forEach { (id, title) ->
                 FilterChip(appearance.accent == id, { onAccent(id) }, label = { Text(title) },
@@ -151,8 +152,8 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Акцент из палитры обоев Android. Светлая и тёмная тема выбираются отдельно."
             else "Системный акцент доступен с Android 12. На этом устройстве используется голубой цвет.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SettingSwitch("Стеклянные панели", "Непрозрачные поверхности при экономии энергии и на Android ниже 12", appearance.glass, onGlass)
-        SettingSwitch("Атмосферный фон", "Звёзды и спокойный градиент в стиле NeDotify", appearance.background, onBackground)
+        SettingSwitch("Стеклянные панели", "Мини-плеер; непрозрачный вариант при экономии энергии", appearance.glass, onGlass)
+        SettingSwitch("Атмосферный фон", "Размытые цвета текущей обложки с затемнением под текстом", appearance.background, onBackground)
     }
 }
 

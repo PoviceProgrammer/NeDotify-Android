@@ -37,7 +37,7 @@ import kotlinx.coroutines.sync.withLock
 internal fun savedQueue(current: String?, legacy: String?): String =
     current?.takeIf { it.isNotBlank() } ?: legacy ?: ""
 
-data class Appearance(val mode: String = "dark", val glass: Boolean = true, val offline: Boolean = false,
+data class Appearance(val mode: String = "artwork", val glass: Boolean = true, val offline: Boolean = false,
     val accent: String = "cyan", val background: Boolean = true, val lyricsAutoScroll: Boolean = true)
 
 /**
@@ -167,7 +167,7 @@ class Preferences internal constructor(
     val pendingResets: StateFlow<List<PreferenceReset>> = resets.pendingAll
 
     suspend fun mode(mode: String) {
-        require(mode in listOf("dark", "light", "system"))
+        require(mode in listOf("artwork", "material", "dark", "light", "system"))
         write { it[MODE] = mode }
     }
 
@@ -474,7 +474,7 @@ class Preferences internal constructor(
     }
 
     private fun appearanceOf(values: Preferences) = Appearance(
-        values.stringOf(PreferenceFile.SETTINGS, MODE)?.takeIf { value -> value in listOf("dark", "light", "system") } ?: "dark",
+        values.stringOf(PreferenceFile.SETTINGS, MODE)?.takeIf { value -> value in listOf("artwork", "material", "dark", "light", "system") } ?: "artwork",
         values.booleanOf(PreferenceFile.SETTINGS, GLASS) ?: true,
         values.booleanOf(PreferenceFile.SETTINGS, OFFLINE) ?: false,
         values.stringOf(PreferenceFile.SETTINGS, ACCENT)?.takeIf { value -> value in PreferenceValues.accents } ?: "cyan",

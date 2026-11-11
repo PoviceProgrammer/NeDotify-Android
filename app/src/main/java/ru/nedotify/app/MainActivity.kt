@@ -86,7 +86,7 @@ class MainActivity:ComponentActivity() {
                 catch(_:Exception) {events.message.value="Не удалось открыть браузер для входа"}
             }}
             val appearance by settings.appearance.collectAsStateWithLifecycle()
-            val dark=appearance.mode=="dark" || appearance.mode=="system" && isSystemInDarkTheme()
+            val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
             SideEffect {
                 val bars=if(dark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)

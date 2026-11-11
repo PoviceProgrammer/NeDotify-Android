@@ -61,6 +61,7 @@ data class ListeningSession(@PrimaryKey val id: String, val trackId: String, val
     val listenedMs: Long, val completed: Boolean)
 
 data class PlaylistWithCount(@Embedded val playlist: Playlist, val count: Int)
+data class PlaylistCover(val playlistId:String,val coverUrl:String)
 
 /** A consistent Room snapshot; file parsing and JSON work happen outside the transaction. */
 data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
@@ -164,6 +165,8 @@ interface LibraryDao {
     suspend fun searchPage(limit:Int,offset:Int):List<SearchTrack>
     @Query("SELECT p.*,COUNT(pt.trackId) AS count FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId=p.id GROUP BY p.id ORDER BY p.createdAt DESC,p.id")
     fun playlists(): kotlinx.coroutines.flow.Flow<List<PlaylistWithCount>>
+    @Query("SELECT p.id AS playlistId, COALESCE((SELECT t.coverUrl FROM playlist_tracks pt JOIN tracks t ON t.id=pt.trackId WHERE pt.playlistId=p.id AND TRIM(t.coverUrl)!='' ORDER BY pt.position,pt.trackId LIMIT 1),'') AS coverUrl FROM playlists p")
+    fun playlistCovers():kotlinx.coroutines.flow.Flow<List<PlaylistCover>>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
     suspend fun playlistTracks(id: String): List<Track>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")

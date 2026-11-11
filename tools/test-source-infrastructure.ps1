@@ -64,7 +64,8 @@ try {
         Assert-True ($result.Exit -eq 0) $result.Output
         $css = [IO.File]::ReadAllText((Join-Path $fixture 'design/ui-prototype/tokens.css'))
         $kt = [IO.File]::ReadAllText((Join-Path $fixture 'app/src/main/java/ru/nedotify/app/ui/tokens/DesignTokens.kt'))
-        Assert-True ($css.Contains('--color-primary: #4CC9FF;') -and $kt.Contains('0xFF4CC9FF')) 'Shared primary token was not emitted.'
+        $primary = (Get-Content -LiteralPath (Join-Path $fixture 'design/design-tokens.json') -Raw | ConvertFrom-Json).colors.dark.primary.ToUpperInvariant()
+        Assert-True ($css.Contains("--color-primary: $primary;") -and $kt.Contains('0xFF'+$primary.TrimStart('#'))) 'Shared primary token was not emitted.'
         Assert-True (-not $css.Contains("`r") -and -not $kt.Contains("`r")) 'Generated outputs must use LF on every platform.'
     }
     Case 'CSS drift fails check without rewriting output' {

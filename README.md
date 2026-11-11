@@ -3,7 +3,7 @@
 Самостоятельный репозиторий: https://github.com/PoviceProgrammer/NeDotify-Android.
 Новый интерфейс реализуется по этапам: [фактический прогресс](docs/implementation/PROGRESS.md),
 [владение состоянием](docs/implementation/STATE_OWNERSHIP.md), [аудит ядра](docs/audit/README.md).
-Пользователь выбрал вариант B — коллекция и скорость. Compose-экраны подключены
+Текущий дизайн — Liquid Music v3.2.1 по архиву пользователя от 2026-11-10: [реализация](docs/ui/LIQUID_MUSIC_3_2_1.md). Compose-экраны подключены
 к отдельным владельцам состояния, общий MusicViewModel удалён. Текущие результаты
 проверок привязаны к снимку в review. 2026-11-06 разрешена debug-сборка APK
 для ручного тестирования пользователем; приёмка на устройстве ещё не выполнена.
@@ -16,7 +16,7 @@
 **Debug APK разрешён для ручного тестирования.** Его исходный commit, SHA-256
 и параметры фиксируются в [APK.json](review/implementation/APK.json).
 Сборка: `./gradlew :app:assembleDebug`; результат — `app/build/outputs/apk/debug/app-debug.apk`.
-Это пакет `ru.nedotify.app.debug`, Android 8.0+. Успешная упаковка не подтверждает звук и device-приёмку.
+Это пакет `ru.nedotify.app.debug`, Android 12+. Успешная упаковка не подтверждает звук и device-приёмку.
 `Run-Android.bat` **не устанавливает** этот старый APK: `run-emulator.ps1`
 требует явный `-ApkPath` и без него завершается с ошибкой. Для тестирования
 нового кода используйте только свежий APK с известным hash.
@@ -24,7 +24,7 @@
 ## Проверка исходников без APK
 
 Зафиксированы AGP 9.1.1, Gradle 9.3.1, встроенный Kotlin 2.2.10, Compose BOM
-2026.09.00, Media3 1.11.1, Room 2.8.5, WorkManager 2.12.0, min API 26,
+2026.09.00, Media3 1.11.1, Room 2.8.5, WorkManager 2.12.0, min API 31,
 compile/target API 37. JDK 17 или 21, SDK Platform 37.0 / Build Tools 36.0.0.
 Groovy DSL обходит воспроизведённую на этом ПК ошибку Gradle Kotlin DSL.
 

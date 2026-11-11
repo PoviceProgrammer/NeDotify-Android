@@ -12,7 +12,7 @@ function Assert-SourceJobResults([object]$Results) {
 function Assert-DeviceAcceptanceReport([object]$Report, [string]$SourceSha, [string]$ApkSha256, [string]$EvidenceRoot) {
     if ($SourceSha -cnotmatch '^[a-f0-9]{40}$' -or $ApkSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Source/APK identity is missing or invalid.' }
     if ($Report.sourceSha -cne $SourceSha -or $Report.apkSha256 -cne $ApkSha256) { throw 'Device evidence belongs to another source or APK.' }
-    if ([string]::IsNullOrWhiteSpace([string]$Report.device.model) -or [int]$Report.device.api -lt 26 -or -not $Report.executedUtc) { throw 'Device stand and execution date are required.' }
+    if ([string]::IsNullOrWhiteSpace([string]$Report.device.model) -or [int]$Report.device.api -lt 31 -or -not $Report.executedUtc) { throw 'Android API 31+ device stand and execution date are required.' }
     $executed = [DateTimeOffset]::MinValue
     if (-not [DateTimeOffset]::TryParse([string]$Report.executedUtc, [ref]$executed) -or $executed -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) {
         throw 'A valid, non-future device execution timestamp is required.'

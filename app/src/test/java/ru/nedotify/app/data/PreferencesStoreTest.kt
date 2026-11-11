@@ -366,7 +366,7 @@ class PreferencesStoreTest {
             val preferences = Preferences(settings,
                 diskStore(File(folder.root, "mistyped-queue.preferences_pb"), scope, PreferenceFile.QUEUE, resets),
                 identityFile("mistyped"), resets, scope)
-            assertEquals("the default is used", "dark", preferences.appearance.first().mode)
+            assertEquals("the default is used", "artwork", preferences.appearance.first().mode)
             val reset = resets.pending.value
             assertNotNull("the file is announced", reset)
             assertEquals(PreferenceFile.SETTINGS, reset?.file)
@@ -389,7 +389,7 @@ class PreferencesStoreTest {
                 identityFile("write-failure"), resets, scope)
             val failure = runCatching { preferences.mode("light") }.exceptionOrNull()
             assertNotNull("the failure reaches the caller", failure)
-            assertEquals("the value was not changed", "dark", preferences.appearance.first().mode)
+            assertEquals("the value was not changed", "artwork", preferences.appearance.first().mode)
         } finally { job.cancelAndJoin() }
     }
 

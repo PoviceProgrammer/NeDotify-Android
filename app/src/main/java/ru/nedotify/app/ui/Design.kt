@@ -37,9 +37,14 @@ val LocalOffline=staticCompositionLocalOf { false }
 val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop") }
 
 @Composable
-fun NeDotifyTheme(dark:Boolean,accent:String="cyan",content:@Composable ()->Unit) {
-    val (primary,onPrimary)=themeAccentColors(accent,dark)
-    val colors=neDotifyColorScheme(dark,primary,onPrimary)
+fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,content:@Composable ()->Unit) {
+    val (basePrimary,baseOnPrimary)=themeAccentColors(accent,dark)
+    val primary=artworkColor?:basePrimary
+    val onPrimary=if(artworkColor!=null)Color(0xFF1C2028) else baseOnPrimary
+    val context=LocalContext.current
+    val colors=if(accent=="system" && artworkColor==null) {
+        if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else neDotifyColorScheme(dark,primary,onPrimary)
     fun type(size:Int,line:Int,weight:Int)=androidx.compose.ui.text.TextStyle(
         fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=FontWeight(weight))
     val body=type(DesignTokens.Typography.Body.size,DesignTokens.Typography.Body.lineHeight,DesignTokens.Typography.Body.weight)
@@ -67,6 +72,8 @@ fun themeAccentColors(name:String,dark:Boolean):Pair<Color,Color> {
 }
 
 fun accentColor(name:String,dark:Boolean):Color=when(name) {
+    "neutral"->if(dark)Color(0xFFDFEBEF) else Color(0xFF2D4852)
+    "cyan"->if(dark)Color(0xFF4CC9FF) else Color(0xFF006A94)
     "blue"->if(dark)Color(0xFF69ACFF) else Color(0xFF005AC4)
     "violet"->if(dark)Color(0xFFBDA1FF) else Color(0xFF6B42C8)
     "mint"->if(dark)Color(0xFF37D8BA) else Color(0xFF007563)
@@ -117,7 +124,7 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 @Composable
 fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null) {
     Box(modifier.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        Icon(Icons.Outlined.MusicNote,description,tint=Blue,modifier=Modifier.size(30.dp))
+        Icon(LiquidIcons.Music,description,tint=Blue,modifier=Modifier.size(30.dp))
         val model=artworkModel(url,LocalOffline.current)
         if(model!=null)AsyncImage(model,description,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
             error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))

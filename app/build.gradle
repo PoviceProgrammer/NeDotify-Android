@@ -8,10 +8,10 @@ android {
     compileSdk = 37
     defaultConfig {
         applicationId = 'ru.nedotify.app'
-        minSdk = 26
+        minSdk = 31
         targetSdk = 37
-        versionCode = 2
-        versionName = '0.2.0'
+        versionCode = 30201
+        versionName = '3.2.1'
         testInstrumentationRunner = 'ru.nedotify.app.testing.IsolatedAndroidTestRunner'
     }
     signingConfigs {

@@ -3,23 +3,23 @@ package ru.nedotify.app.ui.tokens
 
 object DesignTokens {
     object Dark {
-        const val background: Long = 0xFF0A0E17
-        const val surface: Long = 0xFF141B29
-        const val surfaceRaised: Long = 0xFF1D2839
-        const val onSurface: Long = 0xFFF2F5FA
-        const val onSurfaceVariant: Long = 0xFFAAB7CA
-        const val primary: Long = 0xFF4CC9FF
-        const val onPrimary: Long = 0xFF002332
+        const val background: Long = 0xFF0B1119
+        const val surface: Long = 0xFF1D2630
+        const val surfaceRaised: Long = 0xFF2D3541
+        const val onSurface: Long = 0xFFF8F9FB
+        const val onSurfaceVariant: Long = 0xFFBEC8D1
+        const val primary: Long = 0xFFDFBCCD
+        const val onPrimary: Long = 0xFF241A23
         const val outline: Long = 0xFF536078
         const val error: Long = 0xFFFFB4AB
     }
     object Light {
-        const val background: Long = 0xFFF6F8FC
-        const val surface: Long = 0xFFFFFFFF
-        const val surfaceRaised: Long = 0xFFE8EEF7
-        const val onSurface: Long = 0xFF111827
-        const val onSurfaceVariant: Long = 0xFF4B5D73
-        const val primary: Long = 0xFF006A94
+        const val background: Long = 0xFFF5F3EF
+        const val surface: Long = 0xFFE8E8E7
+        const val surfaceRaised: Long = 0xFFFFFFFF
+        const val onSurface: Long = 0xFF17232A
+        const val onSurfaceVariant: Long = 0xFF54636B
+        const val primary: Long = 0xFF2D4852
         const val onPrimary: Long = 0xFFFFFFFF
         const val outline: Long = 0xFF66768B
         const val error: Long = 0xFFBA1A1A
@@ -34,9 +34,9 @@ object DesignTokens {
         const val section: Int = 32
     }
     object Radius {
-        const val small: Int = 12
-        const val medium: Int = 20
-        const val large: Int = 28
+        const val small: Int = 10
+        const val medium: Int = 18
+        const val large: Int = 26
     }
     object Motion {
         const val fast: Int = 120

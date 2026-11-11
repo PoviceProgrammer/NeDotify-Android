@@ -133,13 +133,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         val mediaError=player.playerError?.let {playbackFailureMessage(it)}
         playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
         shownMediaError=mediaError
-        _playback.value=NowPlaying(id,item?.mediaMetadata?.title?.toString().orEmpty(),
-            item?.mediaMetadata?.artist?.toString().orEmpty(),item?.mediaMetadata?.artworkUri?.toString().orEmpty(),
-            player.isPlaying,player.playbackState==Player.STATE_BUFFERING,
-            player.duration.takeIf { it!=C.TIME_UNSET }?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
-            player.currentMediaItemIndex,
-            if(rebuildQueue)queueRows(player) else _playback.value.queue,player.playWhenReady,
-            playerErrors.errorFor(id,mediaError))
+        _playback.value=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError))
     }
     /** Publish the player error without waiting for the next player event. */
     private fun publishPlayerError() {
@@ -151,19 +145,6 @@ class PlaybackConnection(private val app:NeDotifyApp) {
      * The queue rows are reused between emissions: an unchanged row keeps its instance and
      * an unchanged queue keeps its list, so the mirror's equality check stays cheap.
      */
-    private fun queueRows(player:Player):List<QueueRow> {
-        val count=player.mediaItemCount
-        val previous=_playback.value.queue
-        val rows=ArrayList<QueueRow>(count)
-        var changed=previous.size!=count
-        for(index in 0 until count) {
-            val old=previous.getOrNull(index)
-            val row=queueRow(player.getMediaItemAt(index),old)
-            if(row!==old)changed=true
-            rows+=row
-        }
-        return if(changed)rows else previous
-    }
     fun play(track:Track,queue:List<Track>) {
         // A new selection supersedes the preparation that is running.
         commands.run(PlaybackCommand.SELECT) {playSelected(track,queue)}

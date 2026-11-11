@@ -1,6 +1,5 @@
 package ru.nedotify.app.ui
 
-import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.Appearance
-import ru.nedotify.app.ui.tokens.DesignTokens
 
 class AppearanceControlsTest {
     @get:Rule val compose=createComposeRule()
@@ -71,31 +69,49 @@ class AppearanceControlsTest {
         compose.runOnIdle {assertEquals("system",accent);assertEquals("",mode)}
     }
 
-    @Test fun systemAccentUsesMatchingOnPrimaryAndKeepsNeutralBackgrounds() {
+    @Test fun artworkAndMaterialThemesAreReachableAndKeepTheAccentIndependent() {
+        val appearance=mutableStateOf(Appearance(mode="artwork",accent="violet"))
+        var accentChanges=0
+        compose.setContent {
+            NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides false) {
+                AppearanceControls(appearance.value,{appearance.value=appearance.value.copy(mode=it)},
+                    {accentChanges++},{},{})
+            }}
+        }
+        compose.onNodeWithText("Обложка").assertIsSelected()
+        compose.onNodeWithText("Material You").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle {assertEquals("material",appearance.value.mode);assertEquals(0,accentChanges)}
+        compose.onNodeWithText("Обложка").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle {assertEquals("artwork",appearance.value.mode);assertEquals("violet",appearance.value.accent)}
+    }
+
+    @Test fun systemThemeUsesTheFullMatchingDynamicColorScheme() {
         val dark=mutableStateOf(false)
         var actualPrimary=Color.Unspecified;var actualOnPrimary=Color.Unspecified;var background=Color.Unspecified
-        var expectedPrimary=Color.Unspecified;var expectedOnPrimary=Color.Unspecified
+        var actualSurface=Color.Unspecified;var actualOnSurface=Color.Unspecified
+        var expectedPrimary=Color.Unspecified;var expectedOnPrimary=Color.Unspecified;var expectedBackground=Color.Unspecified
+        var expectedSurface=Color.Unspecified;var expectedOnSurface=Color.Unspecified
         compose.setContent {
             val context=LocalContext.current
-            val expected=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S) {
-                val system=if(dark.value)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-                system.primary to system.onPrimary
-            } else accentColor("cyan",dark.value) to if(dark.value)Color(DesignTokens.Dark.onPrimary) else Color(DesignTokens.Light.onPrimary)
+            val expected=if(dark.value)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             NeDotifyTheme(dark.value,accent="system") {
                 val colors=MaterialTheme.colorScheme
                 SideEffect {
-                    expectedPrimary=expected.first;expectedOnPrimary=expected.second
+                    expectedPrimary=expected.primary;expectedOnPrimary=expected.onPrimary;expectedBackground=expected.background
+                    expectedSurface=expected.surface;expectedOnSurface=expected.onSurface
                     actualPrimary=colors.primary;actualOnPrimary=colors.onPrimary;background=colors.background
+                    actualSurface=colors.surface;actualOnSurface=colors.onSurface
                 }
             }
         }
         compose.runOnIdle {
             assertEquals(expectedPrimary,actualPrimary);assertEquals(expectedOnPrimary,actualOnPrimary)
-            assertEquals(Color(DesignTokens.Light.background),background);dark.value=true
+            assertEquals(expectedBackground,background);assertEquals(expectedSurface,actualSurface);assertEquals(expectedOnSurface,actualOnSurface)
+            dark.value=true
         }
         compose.runOnIdle {
             assertEquals(expectedPrimary,actualPrimary);assertEquals(expectedOnPrimary,actualOnPrimary)
-            assertEquals(Night,background)
+            assertEquals(expectedBackground,background);assertEquals(expectedSurface,actualSurface);assertEquals(expectedOnSurface,actualOnSurface)
         }
     }
 }

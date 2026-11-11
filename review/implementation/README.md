@@ -51,7 +51,7 @@ Instrumentation is configured with test-only `IsolatedAndroidTestRunner`. It boo
 a standard Android Application instead of the production `NeDotifyApp`, so app
 startup cannot reconcile downloads against the installed user profile. Its target
 context routes files, DataStore, databases and external fixture paths into a fresh
-UUID directory in the instrumentation APK's cache. SharedPreferences are in memory;
+UUID directory in the target application's cache (a new UUID child only). SharedPreferences are in memory;
 external storage migrations and escaped file names are rejected. Scratch evidence
 is retained rather than deleting any installed profile. `RunnerIsolationTest`
 must pass on the device before any instrumentation acceptance claim.

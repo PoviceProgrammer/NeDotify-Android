@@ -103,7 +103,7 @@ $text = [IO.File]::ReadAllText($lintReport)
 # the severity keyword anchors the line. A non-greedy path cannot cross the
 # ':' of the drive letter, which is why the breakdown used to be empty on
 # Windows while the same report looked complete by hand.
-$finding = '(?m)^(?<file>.+):(?<line>\d+): (?<severity>Error|Warning|Hint): (?<message>.*?)\s*\[(?<id>[A-Za-z0-9_.-]+)\]\s*$'
+$finding = '(?m)^(?<file>.+):(?<line>\d+): (?<severity>Error|Warning|Hint): (?<message>.*?)\s*\[(?<id>[A-Za-z0-9_.-]+)(?: from [^\]]+)?\]\s*$'
 $byId = @{}
 $bySeverity = @{ Error = 0; Warning = 0; Hint = 0 }
 $findings = @()

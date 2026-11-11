@@ -1,4 +1,6 @@
-# NeDotify Android — состояние на 2026-10-20
+# NeDotify Android — Liquid Music v3.2.1
+
+Перенос дизайна от 2026-11-10 выполнен в нативном Compose; minSdk 31, versionName 3.2.1. Текущие изменения и границы проверки описаны в [LIQUID_MUSIC_3_2_1.md](docs/ui/LIQUID_MUSIC_3_2_1.md); результаты — review/implementation/LIQUID_RESULTS.md. Ниже сохранена история предыдущих этапов. Новый APK, source-gate и native fixtures должны проверяться на актуальном снимке исходников. Предыдущие 633 теста относятся к прежнему дизайну.
 
 ## Переработка 2026-11-05
 

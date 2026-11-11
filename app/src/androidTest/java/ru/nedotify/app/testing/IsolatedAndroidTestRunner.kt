@@ -15,7 +15,7 @@ import java.util.UUID
 
 /**
  * Never boots NeDotifyApp or its download recovery against the installed profile.
- * All targetContext storage APIs resolve into a fresh instrumentation-APK scratch
+ * All targetContext storage APIs resolve into a fresh unique target-cache scratch
  * directory. No production directory is cleared, copied, opened or restored.
  */
 class IsolatedAndroidTestRunner : AndroidJUnitRunner() {
@@ -27,9 +27,12 @@ class IsolatedAndroidTestRunner : AndroidJUnitRunner() {
 
     override fun newApplication(cl:ClassLoader,className:String,context:Context):Application {
         productionDataDir=context.dataDir.canonicalFile
-        fixtureRoot=File(super.getContext().cacheDir,"nedotify-instrumentation-${UUID.randomUUID()}").canonicalFile
+        // Instrumentation executes as the target UID and cannot write the test
+        // APK's private directory on modern Android. Only this new cache child
+        // is used; production files/database/secret directories are never opened.
+        fixtureRoot=File(context.cacheDir,"nedotify-instrumentation-${UUID.randomUUID()}").canonicalFile
         check(fixtureRoot.mkdirs()) {"Cannot create isolated instrumentation storage"}
-        check(!fixtureRoot.path.startsWith(productionDataDir.path+File.separator)) {"Scratch storage must belong to the instrumentation APK"}
+        check(fixtureRoot.parentFile==context.cacheDir.canonicalFile) {"Scratch storage must be a new cache child"}
         val fixture=FixtureStorageContext(context,fixtureRoot)
         isolated=fixture
         return super.newApplication(cl,Application::class.java.name,fixture).also {fixture.application=it}
@@ -65,7 +68,17 @@ internal class FixtureStorageContext(base:Context,private val root:File):Context
     override fun openFileOutput(name:String,mode:Int)=FileOutputStream(getFileStreamPath(name),mode and Context.MODE_APPEND!=0)
     override fun deleteFile(name:String)=getFileStreamPath(name).delete()
     override fun fileList():Array<String> = filesDir.list()?:emptyArray()
-    override fun getDatabasePath(name:String)=entry("databases",name)
+    override fun getDatabasePath(name:String):File {
+        // WorkManager/Room may pass the already resolved no-backup DB path.
+        // Accept that form only if its canonical target stays in this fixture.
+        if(File(name).isAbsolute) {
+            val file=File(name).canonicalFile
+            require(file.path.startsWith(root.canonicalPath+File.separator)) {"Database path escaped fixture storage"}
+            check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+            return file
+        }
+        return entry("databases",name)
+    }
     override fun deleteDatabase(name:String)=SQLiteDatabase.deleteDatabase(getDatabasePath(name))
     override fun databaseList():Array<String> = directory("databases").list()?:emptyArray()
     override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase =

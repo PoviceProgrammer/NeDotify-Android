@@ -1,98 +1,62 @@
 package ru.nedotify.app.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.Track
 
 @Composable
 fun BrowseChip(text:String,icon:ImageVector,onClick:()->Unit) {
-    SuggestionChip(onClick=onClick,label={Text(text)},icon={Icon(icon,null,Modifier.size(17.dp),tint=Blue)},
-        modifier=Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(24.dp),
-        colors=SuggestionChipDefaults.suggestionChipColors(containerColor=MaterialTheme.colorScheme.surface.copy(alpha=.65f)))
+    SuggestionChip(onClick,label={Text(text,fontSize=13.sp)},icon={Icon(icon,null,Modifier.size(19.dp))},
+        modifier=Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(22.dp),
+        colors=SuggestionChipDefaults.suggestionChipColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.55f)))
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
-fun BrowseHeading(title:String,action:String?=null,onAction:()->Unit={}) {
-    // The action wraps below the title at large accessibility text sizes.
-    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(2.dp)) {
-        Text(title,style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(top=10.dp,bottom=10.dp,end=12.dp))
-        if(action!=null)TextButton(onAction,modifier=Modifier.heightIn(min=48.dp)) {
-            Text(action);Spacer(Modifier.width(4.dp));Icon(Icons.AutoMirrored.Outlined.ArrowForward,null,Modifier.size(16.dp))
-        }
-    }
-}
+fun BrowseHeading(title:String,action:String?=null,onAction:()->Unit={})=LiquidSectionHeading(title,action,onAction)
 
 @Composable
 fun SearchHistoryRow(query:String,onSearch:()->Unit,onRemove:()->Unit) {
-    Row(Modifier.fillMaxWidth().glass(12.dp),verticalAlignment=Alignment.CenterVertically) {
-        TextButton(onSearch,modifier=Modifier.weight(1f).heightIn(min=56.dp),contentPadding=PaddingValues(12.dp)) {
-            Icon(Icons.Outlined.History,null,Modifier.size(20.dp));Spacer(Modifier.width(10.dp))
-            Text(query,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f),color=MaterialTheme.colorScheme.onSurface)
+    Row(Modifier.fillMaxWidth().heightIn(min=55.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min=55.dp).clickable(role=Role.Button,onClick=onSearch),verticalAlignment=Alignment.CenterVertically) {
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.55f)),contentAlignment=Alignment.Center) {Icon(LiquidIcons.Clock,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
+            Text(query,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f).padding(horizontal=12.dp))
         }
-        IconButton(onRemove){Icon(Icons.Outlined.Close,"Удалить запрос «$query»")}
+        IconButton(onRemove,Modifier.size(48.dp)){Icon(LiquidIcons.Close,"Удалить запрос «$query»",Modifier.size(19.dp))}
     }
 }
 
 @Composable
-fun BrowseMusicCard(track:Track,onPlay:()->Unit) {
-    Column(Modifier.width(132.dp).clip(RoundedCornerShape(14.dp)).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay)) {
-        Cover(track.coverUrl,Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(track.title,style=MaterialTheme.typography.labelLarge,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=8.dp,start=2.dp,end=2.dp))
-        Text(track.artist,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=2.dp,end=2.dp,bottom=6.dp))
-    }
-}
+fun BrowseMusicCard(track:Track,onPlay:()->Unit)=LiquidTrackCoverCard(track,onPlay) {url,mod->Cover(url,mod)}
 
-@Composable
+/** Compatibility control uses actual supplied artwork, never an invented album cover. */
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun CollectionHero(track:Track?,onPlay:()->Unit,onSearch:()->Unit,onImport:()->Unit) {
-    val accent=Blue
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF07182C))) {
-        // Local scenery stays available offline; it is decoration, not a fabricated album cover.
-        Canvas(Modifier.matchParentSize()) {
-            val w=size.width;val h=size.height
-            drawRect(Brush.verticalGradient(listOf(Color(0xFF10264D),Color(0xFF745274),Color(0xFF173047))))
-            drawCircle(Brush.radialGradient(listOf(Color(0xFFF7B9AE).copy(alpha=.45f),Color.Transparent),Offset(w*.76f,h*.32f),w*.45f),w*.45f,Offset(w*.76f,h*.32f))
-            for(i in 0..19)drawCircle(Color.White.copy(alpha=.5f),if(i%4==0)1.6f else .8f,Offset(((i*61+13)%229)/229f*w,((i*47+11)%139)/139f*h*.45f))
-            fun mountain(points:List<Pair<Float,Float>>,color:Color) {
-                drawPath(Path().apply {moveTo(0f,h);points.forEach {(x,y)->lineTo(w*x,h*y)};lineTo(w,h);close()},color)
-            }
-            mountain(listOf(0f to .7f,.15f to .45f,.27f to .61f,.42f to .37f,.6f to .63f,.78f to .42f,1f to .64f),Color(0xFF283B63))
-            mountain(listOf(0f to .82f,.22f to .62f,.37f to .79f,.58f to .56f,.72f to .74f,.9f to .56f,1f to .65f),Color(0xFF112D47))
-            drawRect(Brush.horizontalGradient(listOf(Color(0xFF041224).copy(alpha=.9f),Color(0xFF041224).copy(alpha=.22f))))
-        }
-        Column(Modifier.fillMaxWidth().padding(22.dp).heightIn(min=202.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text(if(track==null)"ТВОЯ МУЗЫКА" else "СНОВА В ТВОЁМ РИТМЕ",style=MaterialTheme.typography.labelSmall,color=Color(0xFFC1E6F9))
-            Text(track?.title?:"Музыка для\nтвоего момента",style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=3,overflow=TextOverflow.Ellipsis)
-            Text(track?.artist?:"Найди любимые треки или добавь свои файлы",style=MaterialTheme.typography.bodyMedium,color=Color(0xFFD7E6F2),maxLines=3,overflow=TextOverflow.Ellipsis)
-            Spacer(Modifier.height(2.dp))
-            if(track!=null)Button(onPlay,modifier=Modifier.heightIn(min=48.dp),colors=ButtonDefaults.buttonColors(containerColor=accent,contentColor=MaterialTheme.colorScheme.onPrimary)) {
-                Icon(Icons.Filled.PlayArrow,null);Spacer(Modifier.width(6.dp));Text("Слушать снова",fontWeight=FontWeight.SemiBold)
-            } else FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                Button(onSearch,modifier=Modifier.heightIn(min=48.dp),colors=ButtonDefaults.buttonColors(containerColor=accent,contentColor=MaterialTheme.colorScheme.onPrimary)){Text("Найти музыку")}
-                TextButton(onImport,modifier=Modifier.heightIn(min=48.dp),colors=ButtonDefaults.textButtonColors(contentColor=Color.White)){Text("Добавить файлы")}
+    Box(Modifier.fillMaxWidth().heightIn(min=193.dp).clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        if(track!=null)Cover(track.coverUrl,Modifier.matchParentSize())
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xFF090D17).copy(alpha=.88f),Color(0xFF090C13).copy(alpha=.40f),Color.Transparent))))
+        Column(Modifier.padding(17.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(if(track==null)"ТВОЯ МУЗЫКА" else "СНОВА В ТВОЁМ РИТМЕ",fontSize=11.sp,letterSpacing=2.sp,fontWeight=FontWeight.Bold,color=Color(0xFFE4DCE2))
+            Text(track?.title?:"Музыка для\nтвоего момента",fontSize=23.sp,lineHeight=27.sp,fontWeight=FontWeight.ExtraBold,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(track?.artist?:"Найди любимые треки или добавь свои файлы",fontSize=13.sp,color=Color(0xFFD4CAD3))
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(if(track==null)onSearch else onPlay,Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(28.dp)) {Icon(LiquidIcons.Play,null,Modifier.size(18.dp));Spacer(Modifier.width(7.dp));Text(if(track==null)"Найти музыку" else "Слушать снова",fontWeight=FontWeight.Bold)}
+                if(track==null)TextButton(onImport,Modifier.heightIn(min=48.dp),colors=ButtonDefaults.textButtonColors(contentColor=Color.White)){Text("Добавить файлы")}
             }
         }
     }

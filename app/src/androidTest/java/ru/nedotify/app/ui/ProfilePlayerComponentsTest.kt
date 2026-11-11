@@ -60,8 +60,9 @@ class ProfilePlayerComponentsTest {
         var liked=0
         content {MiniPlayerBar(NowPlaying(id="track",title="Трек",artist="Артист",playing=true,duration=100_000),40_000,false,{opened++},{toggled++},{liked++})}
         compose.onNodeWithContentDescription("Пауза").performClick()
-        compose.onNodeWithContentDescription("В избранное").performClick()
-        compose.runOnIdle {assertEquals(1,toggled);assertEquals(1,liked);assertEquals(0,opened)}
+        compose.onNodeWithContentDescription("В избранное").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Следующий трек").assertDoesNotExist()
+        compose.runOnIdle {assertEquals(1,toggled);assertEquals(0,liked);assertEquals(0,opened)}
         compose.onNodeWithText("Трек").performClick()
         compose.runOnIdle {assertEquals(1,opened)}
     }

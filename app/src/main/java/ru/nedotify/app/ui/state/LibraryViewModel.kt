@@ -18,6 +18,8 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     val playlists=repository.dao.playlists().onEach {_playlistsLoaded.value=true}
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
     val favoriteCount=repository.dao.observeFavoriteCount().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),0)
+    val playlistCovers=repository.dao.playlistCovers().map {rows->rows.associate {it.playlistId to it.coverUrl}}
+        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     val selectedPlaylistId=savedState.getStateFlow("playlist","")
     val libraryFilter=savedState.getStateFlow("library_filter","all")
     val sort=savedState.getStateFlow("library_sort","recent")

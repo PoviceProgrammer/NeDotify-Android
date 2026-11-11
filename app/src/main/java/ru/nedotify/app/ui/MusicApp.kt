@@ -13,6 +13,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.message
@@ -29,7 +33,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     onImport:()->Unit,onScan:()->Unit,onExportBackup:()->Unit,onImportBackup:()->Unit,
     backupPickerOpen:Boolean=false,onImportDesktop:(String)->Unit={}) {
     val appearance by settings.appearance.collectAsStateWithLifecycle()
-    val dark=appearance.mode=="dark" || appearance.mode=="system" && isSystemInDarkTheme()
+    val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
     val powerSave=rememberPowerSaveMode()
     var encodedNavigation by rememberSaveable {mutableStateOf(encodeNavigation(AppNavigationState()))}
     val navigation=remember(encodedNavigation) {decodeNavigation(encodedNavigation)}
@@ -46,7 +50,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         when(destination.page) {
             AppPage.COLLECTION->library.openPlaylist(destination.itemId)
             AppPage.DOWNLOADS->library.setLibraryFilter("downloads")
-            AppPage.LIBRARY->library.setLibraryFilter(destination.filter.ifEmpty {"all"})
+            AppPage.LIBRARY->library.setLibraryFilter(destination.filter.ifEmpty {"playlists"})
             else->Unit
         }
     }
@@ -73,71 +77,58 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         library.openPlaylist(id)
         navigate(navigation.open(AppDestination(AppPage.COLLECTION,id)))
     }
-    NeDotifyTheme(dark,appearance.accent) {
+    val nowArtwork by remember(playback) {playback.playback.map {it.artwork}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
+    val firstArtwork by remember(library) {library.tracks.map {it.firstOrNull {track->track.coverUrl.isNotBlank()}?.coverUrl.orEmpty()}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
+    val playlistCovers by library.playlistCovers.collectAsStateWithLifecycle()
+    val backgroundArtwork=if(destination.page==AppPage.COLLECTION)playlistCovers[destination.itemId].orEmpty().ifBlank {nowArtwork} else nowArtwork.ifBlank {firstArtwork}
+    val atmosphere=rememberCoverAtmosphere(if(appearance.mode=="artwork")backgroundArtwork else "",appearance.offline)
+    var widePlayerVisible by rememberSaveable {mutableStateOf(true)}
+    NeDotifyTheme(dark,appearanceAccent(appearance),if(appearance.mode=="artwork")atmosphere?.accent?:Color(0xFFDFBCCD) else null) {
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
             LocalOffline provides appearance.offline,LocalPowerSave provides powerSave) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val rail=maxWidth>=DesignTokens.Layout.railBreakpoint.dp
-                val playerPane=maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp
+                val playerPane=maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp && widePlayerVisible
                 LaunchedEffect(playerPane,navigation.playerOpen) {
                     if(playerPane && navigation.playerOpen)navigate(navigation.showPlayer(false))
                 }
-                NightSky(Modifier.fillMaxSize().hazeSource(haze),dark,appearance.background)
-                Scaffold(containerColor=Color.Transparent,snackbarHost={if(!navigation.playerOpen || playerPane)SnackbarHost(snack)},
-                    topBar={
-                        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=DesignTokens.Spacing.lg.dp),
-                            verticalAlignment=Alignment.CenterVertically) {
-                            if(navigation.canGoBack && !navigation.playerOpen)IconButton({navigate(navigation.back())}) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Назад")
-                            } else Icon(Icons.Outlined.LibraryMusic,null,tint=Blue,modifier=Modifier.size(28.dp))
-                            Text("NeDotify",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f).padding(start=8.dp))
-                            IconButton({navigate(navigation.selectTab(RootTab.SEARCH))}){Icon(Icons.Outlined.Search,"Открыть поиск")}
-                            IconButton({navigate(navigation.open(AppDestination(AppPage.PROFILE)))}){Icon(Icons.Outlined.AccountCircle,"Профиль")}
-                            IconButton({navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}){Icon(Icons.Outlined.Settings,"Настройки")}
-                        }
-                    },bottomBar={
-                        if(!rail)Column(Modifier.navigationBarsPadding().imePadding()) {
-                            MiniPlayerHost(playback,library) {navigate(navigation.showPlayer())}
-                            RootNavigation(navigation.selectedTab,false) {navigate(navigation.selectTab(it))}
-                        }
-                    }) {padding->
-                    Row(Modifier.padding(padding).fillMaxSize()) {
-                        if(rail)NavigationRail(Modifier.navigationBarsPadding(),containerColor=Color.Transparent) {
-                            RootNavigation(navigation.selectedTab,true) {navigate(navigation.selectTab(it))}
-                        }
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter) {
-                                val key="${destination.page}:${destination.itemId}:${destination.filter}"
-                                SideEffect {visited.add(key)}
-                                screenStates.SaveableStateProvider(key) {
-                                    when(destination.page) {
-                                        AppPage.HOME->HomeScreen(home,library,downloads,playback,onImport,{navigate(navigation.selectTab(RootTab.SEARCH))},openLibrary,openPlaylist)
-                                        AppPage.SEARCH->SearchScreen(search,library,downloads,playback)
-                                        AppPage.LIBRARY,AppPage.COLLECTION,AppPage.DOWNLOADS->LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary)
-                                        AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
-                                        AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop)
-                                    }
+                LiquidAmbient(backgroundArtwork,Modifier.fillMaxSize().hazeSource(haze),appearance.background)
+                val onOpenPlayer:()->Unit={
+                    if(maxWidth>=840.dp && maxHeight>=480.dp)widePlayerVisible=true else navigate(navigation.showPlayer())
+                }
+                LiquidAppChrome(navigation.selectedTab,title=when(destination.page){AppPage.SEARCH->"Поиск";AppPage.LIBRARY,AppPage.DOWNLOADS->"Библиотека";else->"NeDotify"},
+                    showHeader=destination.page!=AppPage.COLLECTION,
+                    canGoBack=destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS),onBack={navigate(navigation.back())},
+                    onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={navigate(navigation.selectTab(it))},
+                    miniPlayer={if(!playerPane)MiniPlayerHost(playback,library,onOpenPlayer)},
+                    snackbar={if(!navigation.playerOpen)SnackbarHost(snack)}) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            val key="${destination.page}:${destination.itemId}:${destination.filter}"
+                            SideEffect {visited.add(key)}
+                            screenStates.SaveableStateProvider(key) {
+                                when(destination.page) {
+                                    AppPage.HOME->HomeScreen(home,library,downloads,playback,onImport,{navigate(navigation.selectTab(RootTab.SEARCH))},openLibrary,openPlaylist)
+                                    AppPage.SEARCH->SearchScreen(search,library,downloads,playback)
+                                    AppPage.LIBRARY,AppPage.COLLECTION,AppPage.DOWNLOADS->LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack={navigate(navigation.back())})
+                                    AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
+                                    AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop)
                                 }
                             }
-                            if(rail && !playerPane)Box(Modifier.navigationBarsPadding()) {
-                                MiniPlayerHost(playback,library) {navigate(navigation.showPlayer())}
-                            }
                         }
-                        if(playerPane) {
+                        if(playerPane){
                             VerticalDivider()
-                            Box(Modifier.width(340.dp).fillMaxHeight().navigationBarsPadding()) {
-                                PlayerScreen(playback,library,lyrics,settings)
-                            }
+                            Box(Modifier.width(340.dp).fillMaxHeight()){PlayerScreen(playback,library,lyrics,settings,onClose={widePlayerVisible=false})}
                         }
                     }
                 }
-                if(navigation.playerOpen && !playerPane)ModalBottomSheet(
-                    onDismissRequest={navigate(navigation.showPlayer(false))},
-                    sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
-                    containerColor=MaterialTheme.colorScheme.background,contentWindowInsets={WindowInsets.safeDrawing}) {
-                    Box {
-                        PlayerScreen(playback,library,lyrics,settings)
-                        SnackbarHost(snack,Modifier.align(Alignment.BottomCenter))
+                if(navigation.playerOpen && !playerPane)Dialog(onDismissRequest={navigate(navigation.showPlayer(false))},
+                    properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+                    Box(Modifier.fillMaxSize()) {
+                        LiquidAmbient(nowArtwork,Modifier.fillMaxSize(),appearance.background)
+                        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                            PlayerScreen(playback,library,lyrics,settings,onClose={navigate(navigation.showPlayer(false))})
+                        }
+                        SnackbarHost(snack,Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                     }
                 }
                 if(newPlaylist)AlertDialog(onDismissRequest={newPlaylist=false},title={Text("Новый плейлист")},
@@ -153,11 +144,9 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
 
 @Composable
 internal fun RootNavigation(selected:RootTab,rail:Boolean,onSelect:(RootTab)->Unit) {
-    val items=listOf(Triple(RootTab.HOME,"Главная",Icons.Outlined.Home),Triple(RootTab.SEARCH,"Поиск",Icons.Outlined.Search),Triple(RootTab.LIBRARY,"Библиотека",Icons.Outlined.LibraryMusic))
+    val items=listOf(Triple(RootTab.HOME,"Главная",LiquidIcons.Home),Triple(RootTab.SEARCH,"Поиск",LiquidIcons.Search),Triple(RootTab.LIBRARY,"Библиотека",LiquidIcons.Library))
     if(rail)items.forEach {(tab,label,icon)->NavigationRailItem(selected==tab,{onSelect(tab)},icon={Icon(icon,null)},label={Text(label)})}
-    else NavigationBar(containerColor=Color.Transparent) {
-        items.forEach {(tab,label,icon)->NavigationBarItem(selected==tab,{onSelect(tab)},icon={Icon(icon,null)},label={Text(label)})}
-    }
+    else LiquidBottomNavigation(selected,onSelect)
 }
 
 @Composable

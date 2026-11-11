@@ -17,7 +17,8 @@ class RunnerIsolationTest {
         for(file in listOf(context.filesDir,context.noBackupFilesDir,context.cacheDir,context.codeCacheDir,
             context.getDatabasePath("nedotify-android.db"),context.getFileStreamPath("fixture.txt"))) {
             assertTrue(file.path,file.canonicalPath.startsWith(root))
-            assertFalse(file.canonicalPath.startsWith(runner.productionDataDir.path+File.separator))
+            assertNotEquals(File(runner.productionDataDir,"files").canonicalPath,file.canonicalPath)
+            assertNotEquals(File(runner.productionDataDir,"databases/nedotify-android.db").canonicalPath,file.canonicalPath)
         }
     }
 

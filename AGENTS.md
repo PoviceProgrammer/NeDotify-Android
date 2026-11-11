@@ -5,8 +5,10 @@
   Do not simulate independent review or report it as completed without real reports.
 - On 2026-11-06 the user authorized a debug APK for manual testing. Build
   `:app:assembleDebug` and deliver the APK with source identity and SHA-256.
-  Source-only verification remains separate. Device installation/execution and
-  release publishing require their own authorization; the user will test this APK.
+  Source-only verification remains separate. The 2026-11-10 Liquid Music request
+  authorizes isolated emulator/instrumentation and native screenshot validation.
+  Use synthetic test storage; production device profiles remain untouched.
+  Release publishing requires its own authorization.
 - Native Kotlin / Compose / Media3. No desktop Python runtime or WebView shell.
 - Keep changes inside android/ unless a desktop export or other shared change is
   explicitly needed and described.
@@ -32,7 +34,7 @@
   to Python commands, not to Gradle, Java, adb or PowerShell.
 - Player ownership stays in MediaSessionService, not in a composable or Activity.
   Do not fetch stream URLs for the entire queue before starting playback.
-- Preserve minimum API 26: SQLite SQL and resource attributes must work there.
+- Liquid Music v3.2.1 targets Android 12+: minimum API 31, as requested on 2026-11-10.
 - Use actual listening time; seeking or a track's metadata duration is not evidence
   of listening. Never treat partial streaming cache as completed offline downloads.
 - Record unimplemented features and unavailable device checks in PORTING_STATUS.md.
