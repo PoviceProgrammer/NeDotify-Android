@@ -105,7 +105,7 @@ class AppNavigationTest {
     @Test fun invalidIdsFiltersUrlsAndControlCharactersCannotEnterOrRestoreNavigation() {
         val valid=AppNavigationState().open(AppDestination(AppPage.COLLECTION,"playlist-01","playlist"))
         val raw=encodeNavigation(valid)
-        for(id in listOf("", " ","x".repeat(129),"https://cdn.example/audio","file:/private","data:secret","track\nnext")) {
+        for(id in listOf("", " ","x".repeat(257),"https://cdn.example/audio","file:/private","data:secret","track\nnext")) {
             assertEquals(id,AppNavigationState(),AppNavigationState().open(AppDestination(AppPage.COLLECTION,id)))
             val changed=JSONObject(raw)
             changed.getJSONObject("stacks").getJSONArray("HOME").getJSONObject(1).put("id",id)
@@ -120,5 +120,10 @@ class AppNavigationTest {
     @Test fun invalidConstructedStateIsNeverSerializedAsAnInvalidRestoration() {
         val invalid=AppNavigationState(stacks=rootStacks()+(RootTab.HOME to emptyList()))
         assertEquals(AppNavigationState(),decodeNavigation(encodeNavigation(invalid)))
+    }
+    @Test fun backupCompatiblePlaylistIdSurvivesNavigationRestoration() {
+        val state=AppNavigationState().open(AppDestination(AppPage.COLLECTION,"x".repeat(256)))
+        assertEquals("x".repeat(256),state.current.itemId)
+        assertEquals(state,decodeNavigation(encodeNavigation(state)))
     }
 }

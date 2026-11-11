@@ -19,13 +19,14 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     private val reportRetry=MutableStateFlow(0)
     private val reportClock=flow {
         while(currentCoroutineContext().isActive) {
-            emit(System.currentTimeMillis() to java.time.ZoneId.systemDefault());delay(60_000)
+            val zone=java.time.ZoneId.systemDefault()
+            emit(java.time.LocalDate.now(zone) to zone);delay(60_000)
         }
-    }
+    }.distinctUntilChanged()
     @OptIn(ExperimentalCoroutinesApi::class)
     val report=reportPeriod.flatMapLatest {period->
         combine(reportRetry,reportClock) {_,time->time}
-            .flatMapLatest {time->ListeningReports(repository.dao).observe(period,time.first,time.second)
+            .flatMapLatest {time->ListeningReports(repository.dao).observe(period,System.currentTimeMillis(),time.second,evaluationNow=System::currentTimeMillis)
                 .map {ReportState(busy=false,report=it)}
                 .catch {error->emit(ReportState(busy=false,error=error.message?:"Не удалось загрузить отчёт"))}}
             .onStart {emit(ReportState())}

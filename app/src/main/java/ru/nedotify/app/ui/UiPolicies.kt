@@ -10,12 +10,18 @@ internal fun navigateTo(stack:List<String>,route:String):List<String> =
 internal fun navigateBack(stack:List<String>):List<String> = if(stack.size>1)stack.dropLast(1) else listOf("home")
 
 /** Only network artwork and Android media/document URIs may reach the image loader. */
-internal fun artworkModel(value:String,offline:Boolean):String? {
+internal fun artworkModel(value:String,offline:Boolean,filesDir:java.io.File?=null):String? {
     if(value.isBlank() || value.length>8192)return null
     val uri=runCatching {URI(value)}.getOrNull()?:return null
     return when(uri.scheme?.lowercase(java.util.Locale.ROOT)) {
         "https"->value.takeIf {!offline && !uri.host.isNullOrBlank() && uri.userInfo==null}
         "content"->value.takeIf {!uri.authority.isNullOrBlank()}
+        "file"->runCatching {
+            val directory=java.io.File(filesDir?:return null,"artwork").canonicalFile
+            if(!uri.authority.isNullOrBlank() || uri.query!=null || uri.fragment!=null)return null
+            val file=java.io.File(uri).canonicalFile
+            value.takeIf {file.parentFile==directory && file.name.matches(Regex("[0-9a-f]{64}\\.img"))}
+        }.getOrNull()
         else->null
     }
 }
@@ -41,6 +47,13 @@ internal fun pendingSeekPosition(target:Long?,actual:Long,elapsedMs:Long):Long? 
     target?.takeUnless {kotlin.math.abs(it-actual)<=750 || elapsedMs>=2_000}
 
 internal fun greeting(hour:Int):String=when(hour){in 5..11->"Доброе утро!";in 12..17->"Добрый день!";else->"Добрый вечер!"}
+
+internal fun trackCountLabel(count:Int):String = "$count "+when {
+    count%100 in 11..14->"треков"
+    count%10==1->"трек"
+    count%10 in 2..4->"трека"
+    else->"треков"
+}
 
 /** Queue duplicates keep an occurrence key instead of binding state to their list index. */
 internal fun queueItemKeys(rows:List<QueueRow>):List<String> {

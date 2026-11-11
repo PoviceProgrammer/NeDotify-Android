@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -127,7 +128,7 @@ class SoundCloudClient(private val network:MusicNetwork,private val scope:Corout
                 item.optJSONObject("user")?.optText("username")?:"SoundCloud",durationMs=item.optLong("duration"),source="soundcloud",sourceId=id,
                 sourceUrl=item.optText("permalink_url"),coverUrl=item.optText("artwork_url").takeUnless { it=="null" }.orEmpty(),
                 mimeType=if(item.optJSONObject("media")?.optJSONArray("transcodings")?.objects().orEmpty().any { it.optJSONObject("format")?.optText("protocol")=="progressive" }) "" else "application/x-mpegURL")
-        }
+        }.distinctBy {it.id}
         lock.withLock {
             searchCache[key]=SearchCacheEntry(tracks,System.currentTimeMillis()+300_000)
             while(searchCache.size>300)searchCache.remove(searchCache.keys.first())
@@ -138,12 +139,20 @@ class SoundCloudClient(private val network:MusicNetwork,private val scope:Corout
         val data=api("tracks/${track.sourceId}")
         val transcodings=data.optJSONObject("media")?.optJSONArray("transcodings")?.objects().orEmpty()
         val transcoding=soundCloudTranscoding(transcodings,track.mimeType,quality)
-        val endpoint=transcoding.getString("url").toHttpUrl().newBuilder().addQueryParameter("client_id",id()).build()
-        val url=sourceObject(network.get(endpoint.toString())).optText("url")
+        val endpoint=soundCloudEndpoint(transcoding.optText("url")).newBuilder().addQueryParameter("client_id",id()).build()
+        val url=sourceObject(network.getWithoutRedirects(endpoint.toString())).optText("url")
         if(!url.startsWith("https://")) throw SourceFailure("Источник не предоставил безопасный поток")
         val hls=transcoding.optJSONObject("format")?.optText("protocol")=="hls"
         ResolvedStream(url,if(hls)"application/x-mpegURL" else null,streamExpiry(url))
     }
+}
+
+internal fun soundCloudEndpoint(raw:String):HttpUrl {
+    val url=raw.toHttpUrlOrNull()
+    if(url==null || !url.isHttps || url.port!=443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+        url.host !in setOf("api.soundcloud.com","api-v2.soundcloud.com"))
+        throw SourceFailure("SoundCloud вернул неподдерживаемый адрес потока")
+    return url
 }
 
 internal fun soundCloudTranscoding(items:List<JSONObject>,mimeType:String,quality:String="high"):JSONObject {

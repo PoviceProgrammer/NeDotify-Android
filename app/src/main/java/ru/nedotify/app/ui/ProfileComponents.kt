@@ -77,7 +77,7 @@ internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifie
     if(days.isEmpty())return
     val accent=Blue
     val muted=MaterialTheme.colorScheme.outline.copy(alpha=.4f)
-    val format=DateTimeFormatter.ofPattern("d MMM",Locale.forLanguageTag("ru"))
+    val format=chartDateFormat
     val description=days.joinToString("; ") {"${format.format(it.date)}: ${listeningTime(it.listenedMs)}"}
     Column(modifier.fillMaxWidth()) {
         Text(if(daily.size>30)"Последние 30 дней" else "По дням",style=MaterialTheme.typography.labelMedium)
@@ -99,3 +99,5 @@ internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifie
         Text("Прослушивания сгруппированы по дате начала сессии",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=6.dp))
     }
 }
+
+private val chartDateFormat=DateTimeFormatter.ofPattern("d MMM",Locale.forLanguageTag("ru"))

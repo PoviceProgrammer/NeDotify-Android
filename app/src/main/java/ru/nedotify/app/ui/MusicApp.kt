@@ -81,7 +81,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     val firstArtwork by remember(library) {library.tracks.map {it.firstOrNull {track->track.coverUrl.isNotBlank()}?.coverUrl.orEmpty()}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
     val playlistCovers by library.playlistCovers.collectAsStateWithLifecycle()
     val backgroundArtwork=if(destination.page==AppPage.COLLECTION)playlistCovers[destination.itemId].orEmpty().ifBlank {nowArtwork} else nowArtwork.ifBlank {firstArtwork}
-    val atmosphere=rememberCoverAtmosphere(if(appearance.mode=="artwork")backgroundArtwork else "",appearance.offline)
+    val atmosphere=rememberCoverAtmosphere(if(appearance.background || appearance.mode=="artwork")backgroundArtwork else "",appearance.offline)
     var widePlayerVisible by rememberSaveable {mutableStateOf(true)}
     NeDotifyTheme(dark,appearanceAccent(appearance),if(appearance.mode=="artwork")atmosphere?.accent?:Color(0xFFDFBCCD) else null) {
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
@@ -91,11 +91,14 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                 LaunchedEffect(playerPane,navigation.playerOpen) {
                     if(playerPane && navigation.playerOpen)navigate(navigation.showPlayer(false))
                 }
-                LiquidAmbient(backgroundArtwork,Modifier.fillMaxSize().hazeSource(haze),appearance.background)
+                LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),appearance.background)
                 val onOpenPlayer:()->Unit={
                     if(maxWidth>=840.dp && maxHeight>=480.dp)widePlayerVisible=true else navigate(navigation.showPlayer())
                 }
-                LiquidAppChrome(navigation.selectedTab,title=when(destination.page){AppPage.SEARCH->"Поиск";AppPage.LIBRARY,AppPage.DOWNLOADS->"Библиотека";else->"NeDotify"},
+                LiquidAppChrome(navigation.selectedTab,title=when(destination.page){AppPage.SEARCH->"Поиск";AppPage.PROFILE->"Профиль";AppPage.SETTINGS->"Настройки";AppPage.LIBRARY,AppPage.DOWNLOADS->"Библиотека";else->"NeDotify"},
+                    showProfile=destination.page !in setOf(AppPage.PROFILE,AppPage.SETTINGS),
+                    onPlayer=if(!widePlayerVisible && maxWidth>=840.dp && maxHeight>=480.dp)onOpenPlayer else null,
+                    onSettings=if(destination.page!=AppPage.SETTINGS){{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}}else null,
                     showHeader=destination.page!=AppPage.COLLECTION,
                     canGoBack=destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS),onBack={navigate(navigation.back())},
                     onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={navigate(navigation.selectTab(it))},
@@ -117,18 +120,28 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         }
                         if(playerPane){
                             VerticalDivider()
-                            Box(Modifier.width(340.dp).fillMaxHeight()){PlayerScreen(playback,library,lyrics,settings,onClose={widePlayerVisible=false})}
+                            Box(Modifier.width(340.dp).fillMaxHeight()){PlayerScreen(playback,library,lyrics,settings,onClose={widePlayerVisible=false},handleBack=false)}
                         }
                     }
                 }
                 if(navigation.playerOpen && !playerPane)Dialog(onDismissRequest={navigate(navigation.showPlayer(false))},
                     properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-                    Box(Modifier.fillMaxSize()) {
-                        LiquidAmbient(nowArtwork,Modifier.fillMaxSize(),appearance.background)
-                        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                            PlayerScreen(playback,library,lyrics,settings,onClose={navigate(navigation.showPlayer(false))})
+                    val view=androidx.compose.ui.platform.LocalView.current
+                    DisposableEffect(view,dark) {
+                        val window=(view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                        window?.let {androidx.core.view.WindowCompat.getInsetsController(it,view).apply {isAppearanceLightStatusBars=!dark;isAppearanceLightNavigationBars=!dark}}
+                        onDispose {}
+                    }
+                    val playerAtmosphere=rememberCoverAtmosphere(nowArtwork,appearance.offline)
+                    NeDotifyTheme(dark,appearanceAccent(appearance),if(appearance.mode=="artwork")playerAtmosphere?.accent else null) {
+                        Box(Modifier.fillMaxSize()) {
+                            LiquidBackdrop(playerAtmosphere,Modifier.fillMaxSize(),appearance.background)
+                            Scaffold(containerColor=Color.Transparent,contentWindowInsets=WindowInsets.safeDrawing,snackbarHost={SnackbarHost(snack)}) {padding->
+                                Box(Modifier.fillMaxSize().padding(padding)) {
+                                    PlayerScreen(playback,library,lyrics,settings,onClose={navigate(navigation.showPlayer(false))})
+                                }
+                            }
                         }
-                        SnackbarHost(snack,Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                     }
                 }
                 if(newPlaylist)AlertDialog(onDismissRequest={newPlaylist=false},title={Text("Новый плейлист")},

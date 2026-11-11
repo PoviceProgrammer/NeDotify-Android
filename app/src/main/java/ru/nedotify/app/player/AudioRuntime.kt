@@ -24,10 +24,9 @@ data class AudioRuntimeStatus(
 /**
  * The main thread of the app.
  *
- * The hardware effects may only be touched on the main looper and the platform
- * reports control changes on a binder thread, so that work is posted back to the
- * main thread. A JVM unit test has no main looper, so the concern is injected:
- * the production default is the real Android main looper.
+ * A serialized looper owner. Platform effects and their callbacks must use the
+ * same owner; production supplies a dedicated effects thread through its facade.
+ * The historical name is retained for the injected JVM test seam.
  */
 internal interface MainThread {
     /** Runs [block] on the main thread. */
@@ -49,11 +48,17 @@ internal object AndroidMainThread:MainThread {
     override fun isCurrent():Boolean = Looper.myLooper()==Looper.getMainLooper()
 }
 
-/** UI observes capabilities; only the service mutates hardware effects on its application looper. */
+/** UI observes capabilities; hardware handles belong to the service's effects owner. */
 object AudioRuntime {
     private val mutable=MutableStateFlow(AudioRuntimeStatus())
+    private val ownerLock=Any()
+    private var owner:Any?=null
+    internal fun newOwner():Any=synchronized(ownerLock){Any().also {owner=it}}
     val status=mutable.asStateFlow()
-    internal fun publish(value:AudioRuntimeStatus,main:MainThread=AndroidMainThread) {check(main.isCurrent());mutable.value=value}
+    internal fun publish(value:AudioRuntimeStatus,main:MainThread=AndroidMainThread,token:Any?=null) {
+        check(main.isCurrent())
+        synchronized(ownerLock){if(token==null || token===owner)mutable.value=value}
+    }
 }
 
 /**
@@ -75,18 +80,31 @@ internal class CachedControlState(private val read:()->Boolean) {
 }
 
 @Suppress("DEPRECATION")
+internal interface AudioEffects {
+    fun session(slot:Int,id:Int,active:Boolean)
+    fun active(slot:Int)
+    fun configure(value:AudioSettings)
+    fun crossfade(value:Boolean)
+    fun close()
+    val eqControlled:Boolean
+    fun eqControlled(slot:Int):Boolean
+    val crossfadeActive:Boolean
+}
+
+@Suppress("DEPRECATION")
 internal class AudioEffectsController(
     /** The main thread the effects live on; the default is the Android main looper. */
     private val main:MainThread=AndroidMainThread,
     private val onChanged:()->Unit={},
-) {
+    private val runtimeOwner:Any=AudioRuntime.newOwner(),
+):AudioEffects {
     private val chains=mutableMapOf<Int,Chain>()
     private var activeSession=0
     private var settings=AudioSettings()
     private var fading=false
     private var closed=false
 
-    fun session(slot:Int,id:Int,active:Boolean) {
+    override fun session(slot:Int,id:Int,active:Boolean) {
         checkMain()
         if(closed)return
         val old=chains[slot]
@@ -94,11 +112,11 @@ internal class AudioEffectsController(
         if(active)activeSession=id
         chains[slot]?.apply(settings);publish()
     }
-    fun active(slot:Int) {checkMain();activeSession=chains[slot]?.id?:0;publish()}
+    override fun active(slot:Int) {checkMain();activeSession=chains[slot]?.id?:0;publish()}
     fun releaseSlot(slot:Int) {checkMain();chains.remove(slot)?.release();publish()}
-    fun configure(value:AudioSettings) {checkMain();settings=value.normalized();chains.values.forEach {it.apply(settings)};publish()}
-    fun crossfade(value:Boolean) {checkMain();fading=value;publish()}
-    fun close() {checkMain();closed=true;fading=false;chains.values.forEach(Chain::release);chains.clear();activeSession=0;publish()}
+    override fun configure(value:AudioSettings) {checkMain();settings=value.normalized();chains.values.forEach {it.apply(settings)};publish()}
+    override fun crossfade(value:Boolean) {checkMain();fading=value;publish()}
+    override fun close() {checkMain();closed=true;fading=false;chains.values.forEach(Chain::release);chains.clear();activeSession=0;publish()}
     /**
      * The equaliser control state, read from the platform effect itself. The published
      * [AudioRuntime.status] is a UI snapshot and may be stale.
@@ -108,12 +126,13 @@ internal class AudioEffectsController(
      * second). The cache is refreshed by the control-status listener the
      * platform effect already installs.
      */
-    val eqControlled:Boolean get() {
+    override val eqControlled:Boolean get() {
         val chain=chains.values.firstOrNull {it.id==activeSession} ?: return false
         return chain.eqControlled
     }
+    override fun eqControlled(slot:Int):Boolean = chains[slot]?.eqControlled==true
     /** The crossfade hint of this controller; the published copy is a side effect. */
-    val crossfadeActive:Boolean get()=fading
+    override val crossfadeActive:Boolean get()=fading
     private fun checkMain()=check(main.isCurrent())
     private fun publish() {
         val active=chains.values.firstOrNull {it.id==activeSession}
@@ -126,7 +145,7 @@ internal class AudioEffectsController(
                 active?.eq==null->"Эквалайзер не поддерживается текущим аудиовыходом"
                 !eqControlled->"Звуковым эффектом управляет другое приложение"
                 else->"Эффекты применяются к текущему аудиовыходу"
-            }),main)
+            }),main,runtimeOwner)
         onChanged()
     }
     /**
@@ -148,14 +167,13 @@ internal class AudioEffectsController(
         val bassControl=CachedControlState {bass?.hasControl()==true}
         val virtualizerControl=CachedControlState {virtualizer?.hasControl()==true}
         /** The equaliser is controlled when the platform says so and it has bands. */
-        val eqControlled:Boolean get()=eqControl.value&&bands>0
-        val bassControlled:Boolean get()=bassControl.value
-        val virtualizerControlled:Boolean get()=virtualizerControl.value
+        val eqControlled:Boolean get()=eq!=null&&eqControl.value&&bands>0
+        val bassControlled:Boolean get()=bass!=null&&bassControl.value
+        val virtualizerControlled:Boolean get()=virtualizer!=null&&virtualizerControl.value
         init {
             listOfNotNull(eq,bass,virtualizer).forEach {effect->
                 effect.setControlStatusListener {_,_->onControlStatus {if(!closed&&!released){apply(settings);publish()}}}
             }
-            eqControl.refresh();bassControl.refresh();virtualizerControl.refresh()
         }
         fun apply(value:AudioSettings) {
             eq?.let {effect->runCatching {

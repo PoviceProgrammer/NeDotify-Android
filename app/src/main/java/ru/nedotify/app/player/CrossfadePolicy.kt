@@ -20,6 +20,9 @@ internal class CrossfadeRecovery {
 }
 
 object CrossfadePolicy {
+    /** A short incoming track limits the overlap, so wait for that smaller window. */
+    fun shouldStart(seconds:Int,remainingMs:Long,incomingDurationMs:Long):Boolean =
+        seconds>0 && incomingDurationMs>=1200 && remainingMs<=minOf(seconds.coerceIn(0,12)*1000L,incomingDurationMs/2+150)
     fun gains(progress:Float):CrossfadeGains {
         val value=progress.takeIf(Float::isFinite)?.coerceIn(0f,1f)?:0f
         return CrossfadeGains(cos(value*PI/2).toFloat().coerceIn(0f,1f),sin(value*PI/2).toFloat().coerceIn(0f,1f))

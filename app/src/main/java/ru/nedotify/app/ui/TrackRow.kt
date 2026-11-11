@@ -44,7 +44,7 @@ fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsView
     queue:List<Track>,onPlay:(()->Unit)?=null,onRemoveFromPlaylist:(()->Unit)?=null,allowDelete:Boolean=false,number:Int?=null) {
     val active by remember(playback,track.id) {playback.playback.map {it.id==track.id}.distinctUntilChanged()}.collectAsStateWithLifecycle(false)
     val favorite by remember(library,track.id,track.favorite) {
-        library.tracks.map {rows->rows.firstOrNull {it.id==track.id}?.favorite?:track.favorite}.distinctUntilChanged()
+        library.trackIndex.map {rows->rows[track.id]?.favorite?:track.favorite}.distinctUntilChanged()
     }.collectAsStateWithLifecycle(track.favorite)
     val download by remember(downloads,track.id) {downloads.downloadStates.map {it[track.id]}.distinctUntilChanged()}.collectAsStateWithLifecycle(null)
     val playlists by library.playlists.collectAsStateWithLifecycle()
@@ -61,7 +61,7 @@ fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsView
 fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions) {
     val track=state.track
     var menu by remember {mutableStateOf(false)}
-    var choosePlaylist by remember {mutableStateOf(false)}
+    var choosePlaylist by rememberSaveable(track.id) {mutableStateOf(false)}
     var confirmDelete by rememberSaveable(track.id) {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).clip(RoundedCornerShape(10.dp))
         .background(if(state.active)MaterialTheme.colorScheme.onSurface.copy(alpha=.065f) else Color.Transparent),verticalAlignment=Alignment.CenterVertically) {
@@ -73,7 +73,8 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions) {
                 Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,
                     color=if(state.active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold)
-                Text(track.artist+(if(state.downloadState=="complete")" · Скачано" else ""),maxLines=2,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=13.sp,lineHeight=18.sp)
+                Text(track.artist,maxLines=2,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=13.sp,lineHeight=18.sp)
+                if(state.downloadState=="complete")Text("Скачано",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(track.source=="local" && track.localUri.isBlank())Text("Нужно выбрать аудиофайл",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

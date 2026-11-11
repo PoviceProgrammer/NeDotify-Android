@@ -27,6 +27,9 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
      */
     val mediaDatabase by lazy {StandaloneDatabaseProvider(this)}
     val downloads by lazy {Downloads(this,repository,ioScope,mediaDatabase)}
+    private val bootstrap by lazy {ioScope.async {repository;downloads;Unit}}
+    /** UI/service callers suspend instead of contending for synchronized lazy locks on Main. */
+    suspend fun awaitUiBootstrap() {bootstrap.await()}
     override fun onCreate() {
         super.onCreate()
         // Coil's own network fetcher would use a stock client without any
@@ -36,7 +39,7 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
         // would open the Media3 database, the Room database and the reconcile
         // query before the first frame: the recovery is worth doing, but not
         // on the thread that draws the window.
-        ioScope.launch {downloads}
+        bootstrap.start()
     }
     override fun newImageLoader(context:android.content.Context):coil3.ImageLoader=ImageHttp.loader(context)
     val audioCache by lazy {

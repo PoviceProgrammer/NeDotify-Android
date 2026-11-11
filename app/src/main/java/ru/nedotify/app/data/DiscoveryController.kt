@@ -18,6 +18,7 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 data class DiscoveryState(val tracks: List<Track> = emptyList(), val loading: Boolean = false,
     val error: String? = null, val description: String = "")
 data class SmartTrackState(val playlistId:String?=null,val tracks:List<Track> = emptyList(),val loading:Boolean=false)
+internal data class TimedDiscoveryCandidates(val tracks:List<DiscoveryCandidate>,val evaluatedAt:Long)
 
 /** Conflate invalidations before the expensive Room aggregation, retaining an immediate first result. */
 internal fun <T> limitedDiscoveryRefresh(changes:Flow<Int>,intervalMs:Long=30_000,fetch:suspend ()->T):Flow<T> = flow {
@@ -51,7 +52,7 @@ internal class RecommendationLoader(private val scope:CoroutineScope,offline:Flo
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 internal fun observeSmartPlaylistTracks(playlists: Flow<SmartPlaylist?>,
-    candidates: (Long) -> Flow<List<DiscoveryCandidate>>, clock: Flow<Long>, onError: (String) -> Unit): Flow<List<Track>> =
+    candidates: (Long) -> Flow<TimedDiscoveryCandidates>, clock: Flow<Long>, onError: (String) -> Unit): Flow<List<Track>> =
     playlists.distinctUntilChanged().flatMapLatest { playlist ->
         if (playlist == null) flowOf(emptyList()) else {
             // Keep observing this row after a damaged rule: a later edit repairs it in place.
@@ -59,7 +60,7 @@ internal fun observeSmartPlaylistTracks(playlists: Flow<SmartPlaylist?>,
                 catch (error: SourceFailure) { onError(error.message ?: "Повреждены правила плейлиста"); null }
             if (rules == null) flowOf(emptyList()) else {
                 val times=if(rules.addedWithinDays!=null || rules.notPlayedDays!=null)clock else clock.take(1)
-                times.flatMapLatest {now-> candidates(now).map {SmartPlaylistEngine.select(it,rules,now)} }
+                times.flatMapLatest {now-> candidates(now).map {snapshot->SmartPlaylistEngine.select(snapshot.tracks,rules,snapshot.evaluatedAt)} }
                     .onStart {emit(emptyList())}
             }
         }
@@ -80,7 +81,10 @@ class DiscoveryController(private val repository: LibraryRepository, private val
     val smartTrackState: StateFlow<SmartTrackState> = selectedSmartId.flatMapLatest { id ->
         if (id == null) flowOf(SmartTrackState()) else observeSmartPlaylistTracks(repository.dao.observeSmartPlaylist(id),
             {now->limitedDiscoveryRefresh(repository.dao.observeDiscoveryChanges(SimpleSQLiteQuery("SELECT 1"))) {
-                repository.dao.allDiscoveryCandidates(maxOf(now,System.currentTimeMillis()))
+                val evaluatedAt=maxOf(now,System.currentTimeMillis())
+                // Filter the whole library before applying SmartRules.limit. A raw
+                // favorite-first LIMIT would silently hide matching nonfavorites.
+                TimedDiscoveryCandidates(repository.dao.allDiscoveryCandidates(evaluatedAt),evaluatedAt)
             }}, clock()) { message.value = it }.map {SmartTrackState(id,it)}
             .onStart {emit(SmartTrackState(id,loading=true))}
             .catch { error -> message.value = error.message ?: "Не удалось обновить умный плейлист"; emit(SmartTrackState(id)) }

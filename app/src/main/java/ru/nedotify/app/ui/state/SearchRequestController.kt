@@ -24,6 +24,8 @@ class SearchRequestController(
     private var offlineNow = false
     private var generation = 0L
     private var pending: Job? = null
+    private var completed: Pair<String, String>? = null
+    private var completedState=SearchState()
 
     init { scope.launch {
         offline.distinctUntilChanged().collect { value ->
@@ -63,6 +65,7 @@ class SearchRequestController(
     }
     fun selectGroup(value: String) { savedState["search_group"] = value.take(500) }
     fun submit(value: String, provider: String) {
+        completed=null
         savedState["query"] = value.take(200)
         if (provider in setOf("all", "local", "soundcloud", "youtube"))
             savedState["source"] = if (offlineNow) "local" else provider
@@ -82,6 +85,7 @@ class SearchRequestController(
         val text = query.value.trim()
         if (text.isBlank()) { output.value = SearchState(); return }
         val provider = source.value
+        if (completed == (text to provider)) {output.value=completedState;return}
         val token = generation
         output.value = SearchState(busy = true)
         pending = scope.launch {
@@ -90,7 +94,11 @@ class SearchRequestController(
                 var partial: String? = null
                 val rows = fetch(text, provider) { warning -> partial = warning }
                 ensureActive()
-                if (active && token == generation) output.value = SearchState(tracks = rows, warning = partial)
+                if (active && token == generation) {
+                    completed = text to provider
+                    output.value = SearchState(tracks = rows.distinctBy { it.id }, warning = partial)
+                    completedState=output.value
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 ensureActive()

@@ -93,8 +93,42 @@ class PendingSelectionGateTest {
         gate.expectQueuedPlay();gate.interruptPlay()
         assertFalse(gate.canStartPlayback)
         gate.begin(SettableFuture.create<String>())
-        assertTrue(gate.canStartPlayback)
-        assertFalse(gate.evaluatePlay(playWhenReady=true))
+        assertFalse(gate.canStartPlayback)
+        assertTrue(gate.evaluatePlay(playWhenReady=true))
+    }
+    @Test fun `independent controllers execute their own command order`() {
+        val gate=PendingSelectionGate()
+        gate.expectQueuedPlay("slow");gate.interruptPlay();gate.expectQueuedPlay("fast")
+        assertFalse(gate.evaluatePlay(true,"fast"))
+        assertTrue(gate.evaluatePlay(true,"slow"))
+    }
+    @Test fun `disconnect removes only that controllers commands`() {
+        val gate=PendingSelectionGate()
+        gate.expectQueuedPlay("a");gate.expectQueuedPlay("b");gate.interruptPlay()
+        gate.abandonCommands("a")
+        assertTrue(gate.evaluatePlay(true,"b"))
+    }
+    @Test fun `failed selection refuses its trailing play but a new request works`() {
+        val gate=PendingSelectionGate();val future=SettableFuture.create<String>()
+        gate.expectQueuedPlay("a");gate.begin(future,"a");gate.fail(future)
+        assertTrue(gate.evaluatePlay(true,"a"))
+        gate.finishCommands("a")
+        gate.expectQueuedPlay("a");assertFalse(gate.evaluatePlay(true,"a"))
+    }
+    @Test fun `a play enqueued while resolution is in flight is refused when that selection fails`() {
+        val gate=PendingSelectionGate();val future=SettableFuture.create<String>()
+        gate.expectQueueChange("a");gate.begin(future,"a")
+        gate.expectQueuedPlay("a");gate.fail(future);gate.complete(future)
+        assertTrue(gate.evaluatePlay(true,"a"))
+    }
+    @Test fun `failure in the first selection does not poison plays queued for the next selection`() {
+        val gate=PendingSelectionGate();val first=SettableFuture.create<String>();val second=SettableFuture.create<String>()
+        gate.expectQueueChange("a");gate.expectQueuedPlay("a")
+        gate.expectQueueChange("a");gate.expectQueuedPlay("a")
+        gate.begin(first,"a");gate.fail(first);gate.complete(first)
+        assertTrue(gate.evaluatePlay(true,"a"))
+        gate.begin(second,"a");gate.complete(second)
+        assertFalse(gate.evaluatePlay(true,"a"))
     }
     @Test fun `the queue is installed paused only while a stale command is outstanding`() {
         val gate=PendingSelectionGate()

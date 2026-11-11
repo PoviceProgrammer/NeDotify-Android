@@ -138,13 +138,14 @@ internal fun reportDiagnostic(message: String, error: Throwable) {
  */
 internal fun writeFileAtomically(target: File, text: String) {
     target.parentFile?.mkdirs()
-    val temp = File(target.parentFile, target.name + ".tmp")
-    temp.writeText(text)
+    val temp = File.createTempFile(target.name + ".new-", ".tmp",target.absoluteFile.parentFile)
     try {
-        java.nio.file.Files.move(temp.toPath(), target.toPath(),
-            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    } catch (error: Exception) {
-        if (!temp.renameTo(target)) throw error
+        java.io.FileOutputStream(temp).use {output->output.write(text.toByteArray(Charsets.UTF_8));output.fd.sync()}
+        try {java.nio.file.Files.move(temp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)}
+        catch(_:java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(temp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
     } finally {
         if (temp.exists()) temp.delete()
     }
@@ -160,7 +161,7 @@ internal fun writeFileAtomically(target: File, text: String) {
  */
 internal class ResetLedger(private val file: File?) {
     /** The pending resets, oldest first. */
-    fun pending(): List<PreferenceReset> = try {
+    @Synchronized fun pending(): List<PreferenceReset> = try {
         if (file == null || !file.exists()) emptyList()
         else file.readLines().mapNotNull { line -> decode(line) }
     } catch (error: Exception) {
@@ -170,16 +171,16 @@ internal class ResetLedger(private val file: File?) {
     }
 
     /** Appends a reset: the notice is durable before the repair is handed back. */
-    fun append(reset: PreferenceReset) {
+    @Synchronized fun append(reset: PreferenceReset) {
         val target = file ?: return
         val lines = pending().map { encode(it) } + encode(reset)
         writeFileAtomically(target, lines.joinToString("\n"))
     }
 
     /** Removes the oldest reset: it was shown. */
-    fun removeFirst() {
+    @Synchronized fun removeFirst() {
         val target = file ?: return
-        val lines = pending().drop(1)
+        val lines = pending().drop(1).map {encode(it)}
         writeFileAtomically(target, lines.joinToString("\n"))
     }
 
@@ -245,12 +246,7 @@ class PreferenceResets internal constructor(
      * seen the first notice is one loss, not two.
      */
     internal suspend fun announce(file: PreferenceFile, cause: ResetCause = ResetCause.CORRUPT_FILE) {
-        val reset = newReset(file, cause) ?: return
-        // The notice is published **before** the record is written: a reader
-        // that stops at the first value (a `first()`) must not miss it while
-        // the record is being written.
-        enqueue(reset)
-        withContext(Dispatchers.IO) { record(reset) }
+        withContext(Dispatchers.IO) {announceNow(file,cause)}
     }
 
     /**
@@ -263,15 +259,15 @@ class PreferenceResets internal constructor(
      * again.
      */
     internal fun announceNow(file: PreferenceFile, cause: ResetCause = ResetCause.CORRUPT_FILE) {
-        val reset = newReset(file, cause) ?: return
-        enqueue(reset)
-        record(reset)
-    }
-
-    /** The notice of a file, or null when the file is already announced. */
-    private fun newReset(file: PreferenceFile, cause: ResetCause): PreferenceReset? = synchronized(lock) {
-        if (queue.any { it.file == file }) null
-        else PreferenceReset(file, id = ++sequence, cause = cause)
+        synchronized(lock) {
+            if(queue.any {it.file==file})return
+            val reset=PreferenceReset(file,id=++sequence,cause=cause)
+            // Record before publishing: an immediate collector may acknowledge
+            // reentrantly, and must never remove an entry not yet on disk.
+            record(reset)
+            queue.addLast(reset)
+            publish()
+        }
     }
     /** Writes the notice to the durable record. */
     private fun record(reset: PreferenceReset) {
@@ -286,15 +282,15 @@ class PreferenceResets internal constructor(
      * rarely and the file is tiny, and a record that is written later would
      * show the notice again after a restart.
      */
-    fun acknowledge() {
-        val head = synchronized(lock) {
-            val removed = queue.removeFirstOrNull()
+    fun acknowledge(expected:PreferenceReset?=null) {
+        synchronized(lock) {
+            if(queue.isEmpty())return
+            if(expected!=null && queue.first()!=expected)return
+            try { ledger.removeFirst() }
+            catch (error: Exception) { reportDiagnostic("A reset could not be cleared", error) }
+            queue.removeFirst()
             publish()
-            removed
         }
-        if (head == null) return
-        try { ledger.removeFirst() }
-        catch (error: Exception) { reportDiagnostic("A reset could not be cleared", error) }
     }
 
     /** Publishes the head of the queue and the whole queue. */

@@ -29,12 +29,11 @@ internal data class CoverAtmosphere(val accent:Color,val blurred:Bitmap)
 /** At most sixteen 32px images; work happens once per artwork change, never per progress tick. */
 internal object CoverAtmospheres {
     private val cache=object:LruCache<String,CoverAtmosphere>(16){}
-    private val lock=Mutex()
-    suspend fun load(context:Context,uri:String):CoverAtmosphere?=lock.withLock {
-        cache.get(uri)?.let {return@withLock it}
-        try {
+    suspend fun load(context:Context,uri:String):CoverAtmosphere? {
+        cache.get(uri)?.let {return it}
+        return try {
             val result=context.imageLoader.execute(ImageRequest.Builder(context).data(uri).size(32,32).allowHardware(false).build())
-            if(result !is SuccessResult)return@withLock null
+            if(result !is SuccessResult)return null
             val atmosphere=withContext(Dispatchers.Default){fromBitmap(result.image.toBitmap(32,32))}
             cache.put(uri,atmosphere)
             atmosphere
@@ -70,8 +69,8 @@ internal object CoverAtmospheres {
 @Composable
 internal fun rememberCoverAtmosphere(artwork:String,offline:Boolean=LocalOffline.current):CoverAtmosphere? {
     val context=LocalContext.current.applicationContext
-    val model=remember(artwork,offline){artworkModel(artwork,offline)}
-    return produceState<CoverAtmosphere?>(null,model){value=null;if(model!=null)value=CoverAtmospheres.load(context,model)}.value
+    val model=remember(artwork,offline,context){artworkModel(artwork,offline,context.filesDir)}
+    return produceState<CoverAtmosphere?>(null,model){if(model==null)value=null else CoverAtmospheres.load(context,model)?.let {value=it}}.value
 }
 
 /** Background reads only cover identity; timeline updates are confined to player leaf nodes. */

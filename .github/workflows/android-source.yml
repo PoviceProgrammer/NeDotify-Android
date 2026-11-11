@@ -62,6 +62,8 @@ jobs:
         run: ./tools/run-source-build.ps1
       - name: Assemble authorized debug APK
         run: bash ./gradlew --console=plain :app:assembleDebug
+      - name: Validate release shrinking without publishing or signing
+        run: bash ./gradlew --console=plain :app:minifyReleaseWithR8
       - name: Record debug APK identity
         run: |
           sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/reports/debug-apk.sha256
@@ -73,6 +75,7 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            app/build/outputs/mapping/release/
       - uses: actions/upload-artifact@v4
         with:
           name: android-debug-apk

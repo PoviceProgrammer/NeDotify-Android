@@ -1,0 +1,145 @@
+package ru.nedotify.app.player
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.*
+import ru.nedotify.app.downloads.OfflineAsset
+import ru.nedotify.app.downloads.OfflineReadLeases
+import java.io.InterruptedIOException
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** Synthetic memory-only sources: no application library, network or downloads are used. */
+@UnstableApi
+@RunWith(AndroidJUnit4::class)
+class PlaybackSourcesTest {
+    @Test fun offlineDetachAcknowledgmentWaitsForTheRealLoaderToClose() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val leases=OfflineReadLeases()
+        val reading=CountDownLatch(1);val closed=CountDownLatch(1);val acknowledged=CountDownLatch(1)
+        val error=AtomicReference<Throwable?>()
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        lateinit var deck:DualDeckPlayer
+        instrumentation.runOnMainSync {
+            val factory=DataSource.Factory {object:DataSource {
+                private var position=0
+                private var lease:AutoCloseable?=null
+                private val header=wav().copyOf(44)
+                override fun addTransferListener(listener:TransferListener) {}
+                override fun open(spec:DataSpec):Long {lease=leases.acquire("fixture");return C.LENGTH_UNSET.toLong()}
+                override fun getUri():Uri=Uri.parse("memory://offline.wav")
+                override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
+                    if(position<header.size) {
+                        val count=minOf(length,header.size-position);header.copyInto(buffer,offset,position,position+count);position+=count;return count
+                    }
+                    reading.countDown()
+                    try {CountDownLatch(1).await(10,TimeUnit.SECONDS);throw InterruptedIOException("Synthetic loader was not cancelled")}
+                    catch(_:InterruptedException){throw InterruptedIOException("Synthetic cancellation")}
+                }
+                override fun close() {lease?.close();lease=null;closed.countDown()}
+            }}
+            fun decoder()=ExoPlayer.Builder(instrumentation.targetContext).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build()
+            deck=DualDeckPlayer(instrumentation.targetContext,decoder(),decoder(),scope)
+            deck.setMediaItem(MediaItem.Builder().setMediaId("fixture").setUri("memory://offline.wav")
+                .setMimeType(MimeTypes.AUDIO_WAV).setTag(OfflineAsset("fixture","memory://offline.wav",MimeTypes.AUDIO_WAV,"g")).build())
+            deck.prepare()
+        }
+        try {
+            assertTrue("Synthetic source did not hold a live loader",reading.await(5,TimeUnit.SECONDS))
+            assertEquals(1L,closed.count)
+            instrumentation.runOnMainSync {scope.launch {
+                try {
+                    val online=MediaItem.Builder().setMediaId("fixture").setUri("memory://online.wav").setMimeType(MimeTypes.AUDIO_WAV).build()
+                    deck.detachOfflineSource("fixture",online)
+                    withTimeout(5000){deck.awaitPendingDecoderCommands();leases.awaitClosed("fixture")}
+                    assertEquals("Acknowledged before DataSource.close",0L,closed.count)
+                    assertFalse(deck.playWhenReady)
+                    assertNull(deck.currentMediaItem?.localConfiguration?.tag)
+                } catch(failure:Throwable){error.set(failure)}
+                finally {acknowledged.countDown()}
+            }}
+            assertTrue("Decoder-close acknowledgment timed out",acknowledged.await(7,TimeUnit.SECONDS))
+            assertNull(error.get())
+        } finally {instrumentation.runOnMainSync {deck.release();scope.cancel()}}
+    }
+    @Test fun anHlsCatalogItemCanPrepareAProgressiveFallback() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val ready=CountDownLatch(1)
+        val error=AtomicReference<PlaybackException?>()
+        lateinit var player:ExoPlayer
+        instrumentation.runOnMainSync {
+            val actual=DefaultMediaSourceFactory(DataSource.Factory {ByteArrayDataSource(wav())})
+            val fallback=object:MediaSource.Factory by actual {
+                override fun createMediaSource(item:MediaItem):MediaSource = ResolvingMediaSource(item) {
+                    delay(20)
+                    actual.createMediaSource(it.buildUpon().setUri("memory://fallback.wav").setMimeType(MimeTypes.AUDIO_WAV).build())
+                }
+            }
+            player=ExoPlayer.Builder(instrumentation.targetContext).setMediaSourceFactory(fallback).build()
+            player.addListener(object:Player.Listener {
+                override fun onPlaybackStateChanged(state:Int) {if(state==Player.STATE_READY)ready.countDown()}
+                override fun onPlayerError(failure:PlaybackException) {error.set(failure);ready.countDown()}
+            })
+            player.setMediaItem(MediaItem.Builder().setMediaId("synthetic-fallback").setUri("nedotify://track/test")
+                .setMimeType(MimeTypes.APPLICATION_M3U8).build())
+            player.prepare()
+        }
+        try {
+            assertTrue("Decoder did not prepare",ready.await(8,TimeUnit.SECONDS))
+            assertNull("Fallback picked the catalog format instead of the resolved format",error.get())
+            instrumentation.runOnMainSync {assertEquals(Player.STATE_READY,player.playbackState);assertTrue(player.duration>0)}
+        } finally {instrumentation.runOnMainSync {player.release()}}
+    }
+    @Test fun localAudioNeverAcquiresTheStreamingCache() {
+        var cacheAcquisitions=0
+        val factory=DataSource.Factory {ByteArrayDataSource(byteArrayOf(1,2,3))}
+        val source=PlaybackDataSource(factory){cacheAcquisitions++;factory}
+        assertEquals(0,cacheAcquisitions)
+        try {
+            assertEquals(3L,source.open(DataSpec(Uri.parse("content://synthetic/audio"))))
+            val bytes=ByteArray(3)
+            assertEquals(3,source.read(bytes,0,3));assertArrayEquals(byteArrayOf(1,2,3),bytes)
+            assertEquals(0,cacheAcquisitions)
+        } finally {source.close()}
+    }
+    @Test fun remoteAudioAcquiresTheCacheOnlyWhenTheLoaderOpensIt() {
+        var cacheAcquisitions=0
+        val factory=DataSource.Factory {ByteArrayDataSource(byteArrayOf(7))}
+        val source=PlaybackDataSource(factory){cacheAcquisitions++;factory}
+        assertEquals(0,cacheAcquisitions)
+        try {
+            source.open(DataSpec(Uri.parse("https://synthetic.invalid/audio")))
+            assertEquals(1,cacheAcquisitions)
+        } finally {source.close()}
+    }
+    private fun wav():ByteArray {
+        val samples=8000
+        return ByteBuffer.allocate(44+samples*2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray());putInt(36+samples*2);put("WAVEfmt ".toByteArray());putInt(16)
+            putShort(1.toShort());putShort(1.toShort());putInt(8000);putInt(16000);putShort(2.toShort());putShort(16.toShort())
+            put("data".toByteArray());putInt(samples*2)
+            repeat(samples){putShort(0.toShort())}
+        }.array()
+    }
+}

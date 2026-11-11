@@ -101,7 +101,15 @@ class MediaControllerConnectorTest {
     @Test fun `a closed connector builds nothing again`() {
         val (connector,_)=connector()
         connector.connect();connector.close()
+        connector.connect();connector.reconnect()
         assertEquals(1,connector.builds)
         assertEquals(0,connector.future?.let {1} ?: 0)
+    }
+    @Test fun `superseded future loses ownership before release invokes callbacks`() {
+        lateinit var connector:ControllerConnector
+        var observedOwner:ListenableFuture<MediaController>?=null
+        connector=ControllerConnector(build={SettableFuture.create<MediaController>()},release={observedOwner=connector.future},onBuilt={})
+        connector.connect();connector.reconnect()
+        assertNull(observedOwner)
     }
 }

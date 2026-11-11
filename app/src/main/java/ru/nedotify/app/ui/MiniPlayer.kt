@@ -91,6 +91,7 @@ private fun LiquidPlayPause(now: NowPlaying, onToggle: () -> Unit) {
         .clickable(role = Role.Button, onClick = onToggle), contentAlignment = Alignment.Center) {
         Box(Modifier.size(width = width, height = height).testTag("liquid-mini-toggle-shape")
             .clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+            if(now.buffering) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp),color=MaterialTheme.colorScheme.onPrimary,strokeWidth=1.dp)
             Icon(if (pause) LiquidIcons.Pause else LiquidIcons.Play, null, Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onPrimary)
         }

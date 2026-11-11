@@ -95,6 +95,25 @@ class PreferencesStoreTest {
 
     private fun identityFile(name: String) = File(folder.root, "identity-$name")
 
+    @Test fun localScanExclusionSurvivesRestartAndExplicitSelectionClearsIt()=runBlocking {
+        val settingsFile=File(folder.root,"exclusions.preferences_pb")
+        val queueFile=File(folder.root,"exclusions-queue.preferences_pb")
+        val (first,firstJob)=scope()
+        try {
+            val prefs=Preferences(diskStore(settingsFile,first),diskStore(queueFile,first,PreferenceFile.QUEUE),identityFile("exclude"),PreferenceResets(),first)
+            prefs.excludeLocalTrack("local:42",true)
+            prefs.excludeLocalTrack("document:other",true)
+            assertEquals(setOf("local:42"),prefs.excludedLocalTracks())
+        } finally {firstJob.cancelAndJoin()}
+        val (second,secondJob)=scope()
+        try {
+            val prefs=Preferences(diskStore(settingsFile,second),diskStore(queueFile,second,PreferenceFile.QUEUE),identityFile("exclude"),PreferenceResets(),second)
+            assertEquals(setOf("local:42"),prefs.excludedLocalTracks())
+            prefs.excludeLocalTrack("local:42",false)
+            assertTrue(prefs.excludedLocalTracks().isEmpty())
+        } finally {secondJob.cancelAndJoin()}
+    }
+
     @Test fun aCorruptFileIsACorruption() = runBlocking {
         val file = File(folder.root, "broken.preferences_pb")
         file.writeBytes(corruptBytes)

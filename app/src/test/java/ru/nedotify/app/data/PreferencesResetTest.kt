@@ -33,6 +33,37 @@ import org.junit.rules.TemporaryFolder
 class PreferencesResetTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun acknowledgingOneOfTwoDurableNoticesKeepsTheOtherAcrossRestart() {
+        val file=folder.newFile("reset-ledger")
+        val notices=PreferenceResets(ResetLedger(file))
+        notices.announceNow(PreferenceFile.SETTINGS)
+        notices.announceNow(PreferenceFile.AUDIO,ResetCause.INCOMPATIBLE_VALUE)
+        val shown=notices.pending.value!!
+        notices.acknowledge(shown)
+        notices.acknowledge(shown) // a delayed duplicate UI callback cannot dismiss the next notice
+        assertEquals(listOf(PreferenceFile.AUDIO),PreferenceResets(ResetLedger(file)).pendingAll.value.map {it.file})
+        assertEquals(ResetCause.INCOMPATIBLE_VALUE,ResetLedger(file).pending().single().cause)
+    }
+
+    @Test fun concurrentAnnouncementsAndAcknowledgementsLeaveDurableQueueInPublishedOrder() {
+        val file=folder.newFile("concurrent-reset-ledger")
+        val resets=PreferenceResets(ResetLedger(file))
+        val workers=java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val start=java.util.concurrent.CountDownLatch(1)
+            val calls=(0 until 60).map {index->workers.submit {
+                start.await()
+                resets.announceNow(PreferenceFile.entries[index%3])
+                if(index%4==0)resets.acknowledge()
+            }}
+            start.countDown();calls.forEach {it.get(10,java.util.concurrent.TimeUnit.SECONDS)}
+            val published=resets.pendingAll.value.map {it.file to it.cause}
+            assertEquals(published,ResetLedger(file).pending().map {it.file to it.cause})
+            assertEquals(published.size,published.map {it.first}.distinct().size)
+            assertTrue(file.parentFile!!.listFiles()!!.none {it.name.startsWith(file.name+".new-")})
+        } finally {workers.shutdownNow()}
+    }
+
     /** A file that is not a preferences proto: the read must fail on it. */
     private val corruptBytes = byteArrayOf(0x0A, 0x20, 0x01)
 

@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ForegroundFailureTest {
+    @Test fun platformRestrictionKeepsOrdinaryWorkManagerJobBudget()=kotlinx.coroutines.test.runTest {
+        assertFalse(tryDownloadForeground {throw IllegalStateException("wrapped",ForegroundServiceStartNotAllowedException())})
+        assertTrue(tryDownloadForeground {})
+        try {tryDownloadForeground {throw IllegalArgumentException("broken")};fail("unrelated errors propagate")}
+        catch(_:IllegalArgumentException){}
+    }
     private class ForegroundServiceStartNotAllowedException:RuntimeException()
     @Test fun wrappedPlatformRestrictionHasActionableMessageAndNoRetry() {
         val error=IllegalStateException("worker failed",ForegroundServiceStartNotAllowedException())

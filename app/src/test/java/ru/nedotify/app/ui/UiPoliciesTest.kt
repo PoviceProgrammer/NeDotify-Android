@@ -9,6 +9,17 @@ import org.junit.Test
 import ru.nedotify.app.data.LrcLine
 
 class UiPoliciesTest {
+    @Test fun internalArtworkIsAllowedOfflineOnlyInsideThePrivateArtworkDirectory() {
+        val root=java.nio.file.Files.createTempDirectory("artwork-policy").toFile()
+        try {
+            val name="a".repeat(64)+".img"
+            val artwork=java.io.File(root,"artwork/$name").toURI().toString()
+            assertEquals(artwork,artworkModel(artwork,true,root))
+            assertNull(artworkModel(java.io.File(root,name).toURI().toString(),true,root))
+            assertNull(artworkModel(java.io.File(root,"artwork/other.jpg").toURI().toString(),false,root))
+            assertNull(artworkModel(artwork,false))
+        } finally {root.delete()}
+    }
     @Test fun `back returns to the actual screen that opened settings and profile`() {
         var navigation=AppNavigationState().selectTab(RootTab.SEARCH)
             .open(AppDestination(AppPage.PROFILE)).open(AppDestination(AppPage.SETTINGS))

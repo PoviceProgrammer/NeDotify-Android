@@ -7,9 +7,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StreamCacheTest {
+    @Test fun invalidatedSharedFlightIsSourceFailureForAStillActiveRepositoryWaiter()=runTest {
+        val cache=StreamCache(backgroundScope) {awaitCancellation()}
+        val waiter=async {try {streamResolution {cache.get("a")};null} catch(error:SourceFailure){error}}
+        runCurrent();cache.invalidate("a")
+        assertTrue(waiter.await()!!.message.orEmpty().contains("Источник изменился"))
+        val caller=async {streamResolution {cache.get("b")}}
+        runCurrent();caller.cancel();runCurrent();assertTrue(caller.isCancelled)
+    }
+    @Test fun cachedSignatureWithinSafetyMarginIsResolvedAgain()=runTest {
+        var now=0L;var calls=0
+        val cache=StreamCache(backgroundScope,now={now}) {ResolvedStream("stream-${++calls}",expiresAt=45_000+now)}
+        assertEquals("stream-1",cache.get("track").url)
+        now=39_999;assertEquals("stream-1",cache.get("track").url)
+        now=40_000;assertEquals("stream-2",cache.get("track").url)
+    }
     @Test fun providerLogoutInvalidatesEveryAccountAndQualityWithoutDiscardingOtherProviders()=runTest {
         var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {key->calls++;ResolvedStream("$key/$calls",expiresAt=100)}
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {key->calls++;ResolvedStream("$key/$calls",expiresAt=100)}
         val public=cache.get("soundcloud:1|high")
         val old=cache.get("yandex:1|high|yandex:42:1")
         cache.get("yandex:1|standard|yandex:42:1")
@@ -21,7 +36,7 @@ class StreamCacheTest {
     }
     @Test fun revokedProviderFlightCannotRepopulateCacheAfterReturningLate()=runTest {
         val ready=CompletableDeferred<Unit>();var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {
             val call=++calls
             if(call==1)withContext(NonCancellable) {ready.await()}
             ResolvedStream("stream-$call",expiresAt=100)
@@ -35,7 +50,7 @@ class StreamCacheTest {
     }
     @Test fun `late completion of invalidated flight cannot remove or overwrite replacement`()=runTest {
         val oldReady=CompletableDeferred<Unit>();val newReady=CompletableDeferred<Unit>();var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {
             val call=++calls
             if(call==1)withContext(NonCancellable){oldReady.await()} else newReady.await()
             ResolvedStream("stream-$call",expiresAt=100)
@@ -49,14 +64,14 @@ class StreamCacheTest {
     }
     @Test fun `offline cancellation permits an immediate new request`()=runTest {
         val ready=CompletableDeferred<Unit>();var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {if(++calls==1)ready.await();ResolvedStream("fresh",expiresAt=100)}
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {if(++calls==1)ready.await();ResolvedStream("fresh",expiresAt=100)}
         val a=async {cache.get("a")};runCurrent();cache.cancelAll()
         assertEquals("fresh",cache.get("a").url);assertEquals(2,calls);assertTrue(a.isCancelled)
     }
     @Test fun `concurrent requests share resolution and a cancelled waiter cannot cancel others`()=runTest {
         val ready=CompletableDeferred<Unit>()
         var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {calls++;ready.await();ResolvedStream("https://cdn/audio",expiresAt=100)}
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {calls++;ready.await();ResolvedStream("https://cdn/audio",expiresAt=100)}
         val a=async {cache.get("a")};val b=async {cache.get("a")}
         runCurrent();assertEquals(1,calls)
         a.cancel();ready.complete(Unit)
@@ -65,7 +80,7 @@ class StreamCacheTest {
     }
     @Test fun `expired and invalidated entries are resolved again`()=runTest {
         var now=0L;var calls=0
-        val cache=StreamCache(backgroundScope,now={now}){calls++;ResolvedStream("https://cdn/$calls",expiresAt=now+100)}
+        val cache=StreamCache(backgroundScope,now={now},expiryMarginMs=0){calls++;ResolvedStream("https://cdn/$calls",expiresAt=now+100)}
         assertEquals("https://cdn/1",cache.get("a").url)
         now=100;assertEquals("https://cdn/2",cache.get("a").url)
         cache.invalidate("a");assertEquals("https://cdn/3",cache.get("a").url)
@@ -73,14 +88,14 @@ class StreamCacheTest {
     @Test fun `failure is not retained as a permanent inflight entry`()=runTest {
         var calls=0
         val supervisor=CoroutineScope(SupervisorJob()+StandardTestDispatcher(testScheduler))
-        val cache=StreamCache(supervisor,now={0}) {if(++calls==1)throw SourceFailure("temporary");ResolvedStream("ok",expiresAt=100)}
+        val cache=StreamCache(supervisor,now={0},expiryMarginMs=0) {if(++calls==1)throw SourceFailure("temporary");ResolvedStream("ok",expiresAt=100)}
         try {cache.get("a");fail("Expected error")}catch(_:SourceFailure){}
         assertEquals("ok",cache.get("a").url);assertEquals(2,calls);supervisor.cancel()
     }
     @Test fun `the last waiter that leaves releases the flight and its slot`()=runTest {
         var calls=0
         var jobCancelled=false
-        val cache=StreamCache(backgroundScope,now={0}) {
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {
             calls++
             if(calls==1) {try {awaitCancellation()} catch(cancelled:CancellationException){jobCancelled=true;throw cancelled}}
             ResolvedStream("fresh",expiresAt=100)
@@ -95,7 +110,7 @@ class StreamCacheTest {
     }
     @Test fun `a flight that still has a waiter survives the loss of another one`()=runTest {
         val ready=CompletableDeferred<Unit>();var calls=0
-        val cache=StreamCache(backgroundScope,now={0}) {calls++;ready.await();ResolvedStream("shared",expiresAt=100)}
+        val cache=StreamCache(backgroundScope,now={0},expiryMarginMs=0) {calls++;ready.await();ResolvedStream("shared",expiresAt=100)}
         val first=async {cache.get("a")};val second=async {cache.get("a")}
         runCurrent();assertEquals(1,calls)
         first.cancelAndJoin()

@@ -164,5 +164,6 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
     }
 }
 
-private fun historyDate(time:Long):String = DateTimeFormatter.ofPattern("d MMM, HH:mm",Locale.forLanguageTag("ru"))
+private val historyDateFormat=DateTimeFormatter.ofPattern("d MMM, HH:mm",Locale.forLanguageTag("ru"))
+private fun historyDate(time:Long):String = historyDateFormat
     .format(Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()))

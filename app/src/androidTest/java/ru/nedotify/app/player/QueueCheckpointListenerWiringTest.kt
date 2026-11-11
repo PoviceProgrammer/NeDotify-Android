@@ -28,11 +28,11 @@ class QueueCheckpointListenerWiringTest {
         onMain {
             // An idle delegate can carry play intent without prepare/network/audio.
             // This isolates callback forwarding from device audio-focus policy.
-            fixture.deck.active.seekTo(0, 1_200L)
-            fixture.deck.active.playWhenReady = true
+            fixture.deck.seekTo(0, 1_200L)
+            fixture.deck.playWhenReady = true
         }
         idle()
-        onMain { fixture.forced.clear(); fixture.deck.active.pause() }
+        onMain { fixture.forced.clear(); fixture.deck.pause() }
         idle()
         onMain { assertTrue("Pause must submit the sub-interval position", fixture.forced.contains(1_200L)) }
     }

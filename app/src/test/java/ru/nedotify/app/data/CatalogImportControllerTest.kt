@@ -24,6 +24,22 @@ class CatalogImportControllerTest {
         }
         override fun clear(){value=null}
     }
+    @Test fun coldResumeWaitsForJournalRecovery()=runTest {
+        val journal=MemoryJournal().apply {value=CatalogImportCheckpoint("saved","spotify","Saved",listOf(item("a")))}
+        val committed=mutableListOf<String>()
+        val controller=CatalogImportController(backgroundScope,journal,::track,{_,track->committed+=track.id})
+        controller.resume();runCurrent()
+        assertEquals(listOf("youtube:a"),committed);assertNull(controller.state.value.error)
+    }
+
+    @Test fun immediateStartAfterDiscardWaitsForTheDiscardAndKeepsNewJournal()=runTest {
+        val journal=MemoryJournal().apply {value=CatalogImportCheckpoint("saved","spotify","Saved",listOf(item("a")))}
+        val committed=mutableListOf<String>()
+        val controller=CatalogImportController(backgroundScope,journal,::track,{_,track->committed+=track.id})
+        runCurrent();controller.discard();controller.start("spotify","Replacement",listOf(item("b")));runCurrent()
+        assertEquals(listOf("youtube:b"),committed);assertEquals("Replacement",controller.state.value.title)
+        assertNull(controller.state.value.error);assertNull(journal.value)
+    }
     @Test fun aStartBeforeJournalRecoveryCannotReplaceTheUnfinishedImport()=runTest {
         val saved=CatalogImportCheckpoint("saved-playlist","spotify","Saved list",
             listOf(item("a"),item("b")),next=1,accepted=setOf("youtube:a"),createdAt=1234)

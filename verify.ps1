@@ -20,6 +20,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tools/SourceTasks.ps1')
+. (Join-Path $PSScriptRoot 'tools/JavaProperties.ps1')
 # `powershell -File` binds only one value to a [string[]] parameter, so a
 # comma separated list is accepted as well.
 $Tasks = @($Tasks | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -41,7 +42,7 @@ function Get-CanonicalDirectory([string]$Path) {
 if (-not $SdkPath) { $SdkPath = $env:ANDROID_SDK_ROOT }
 if (-not $SdkPath -and (Test-Path "$PSScriptRoot/local.properties")) {
     $line = Get-Content "$PSScriptRoot/local.properties" | Where-Object { $_ -like 'sdk.dir=*' } | Select-Object -First 1
-    if ($line) { $SdkPath = $line.Substring(8).Replace('\:', ':') }
+    if ($line) { $SdkPath = ConvertFrom-JavaPropertyValue $line.Substring(8) }
 }
 if (-not $SdkPath) { $SdkPath = "$env:LOCALAPPDATA/Android/Sdk" }
 if (-not (Test-Path -LiteralPath "$SdkPath/platform-tools")) { throw 'Set -SdkPath to an installed Android SDK.' }
@@ -51,6 +52,7 @@ if (-not $JavaHome) {
 if (-not (Test-Path -LiteralPath "$JavaHome/bin/java.exe")) { throw 'Set -JavaHome to JDK 17 or 21.' }
 # The version catalog and the lock state must name the same versions. The
 # check belongs to the gate: a catalog that lies is a silent downgrade.
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'tools/check-catalog-lock.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The version catalog and the dependency lock state disagree.' }
 $hasher = [System.Security.Cryptography.SHA256]::Create()

@@ -16,7 +16,7 @@ class SettingsViewModel(application:Application,savedState:SavedStateHandle):Fea
     val audioFailure=repository.audioSettings.writeFailure
     val preferenceReset=repository.preferences.pendingReset
     val pendingResets=repository.preferences.pendingResets
-    fun acknowledgePreferenceReset(reset:PreferenceReset) {if(repository.preferences.pendingReset.value==reset)repository.preferences.acknowledgeReset()}
+    fun acknowledgePreferenceReset(reset:PreferenceReset) {viewModelScope.launch(Dispatchers.IO) {repository.preferences.acknowledgeReset(reset)}}
     fun mode(mode:String)=task {repository.preferences.mode(mode)}
     fun glass(value:Boolean)=task {repository.preferences.glass(value)}
     fun updateAudio(transform:(AudioSettings)->AudioSettings)=task {repository.audioSettings.update(transform)}

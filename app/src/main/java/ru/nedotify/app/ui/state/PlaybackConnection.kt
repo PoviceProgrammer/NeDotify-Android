@@ -1,6 +1,7 @@
 package ru.nedotify.app.ui.state
 
 import android.content.ComponentName
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.media3.common.*
 import androidx.media3.session.*
@@ -11,7 +12,11 @@ import ru.nedotify.app.data.*
 import ru.nedotify.app.player.PlaybackService
 import ru.nedotify.app.player.playbackQueue
 import ru.nedotify.app.player.trackMediaItem
+import ru.nedotify.app.player.DETACH_OFFLINE_COMMAND
+import ru.nedotify.app.player.OFFLINE_TRACK_ID
 import ru.nedotify.app.ui.*
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 enum class PlaybackConnectionState { CONNECTING, CONNECTED, DISCONNECTED }
 
@@ -34,7 +39,8 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private var shownMediaError:String?=null
     private var flowJob:Job?=null
     private var selectionOwner:Any?=null
-    private data class PreparedPlayback(val player:MediaController,val items:List<Track>,val trackId:String)
+    private data class PreparedPlayback(val items:List<Track>,val trackId:String)
+    private var selectionGeneration=0L
     private val playRequests=PlaybackPreparation<PreparedPlayback>(scope)
     private val listener=object:Player.Listener {
         override fun onEvents(player:Player,events:Player.Events)=update(player,events.containsAny(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_MEDIA_METADATA_CHANGED))
@@ -62,21 +68,26 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                     publishPlayerError()
                 }
                 override fun onDisconnected(controller:MediaController) {
+                    if(cleared || this@PlaybackConnection.controller!==controller)return
                     this@PlaybackConnection.controller=null;_connection.value=PlaybackConnectionState.DISCONNECTED
+                    connector.disconnect()
                     message.value="Плеер недоступен. Повторите попытку"
                     // The controller is dead: a new one takes its place.
+                    scope.launch {delay(1000);if(cleared || this@PlaybackConnection.controller!=null)return@launch
                     try {
                         _connection.value=PlaybackConnectionState.CONNECTING
-                        connector.reconnect()
+                        connector.connect()
                     } catch(_:Exception) {
                         _connection.value=PlaybackConnectionState.DISCONNECTED
                         message.value="Не удалось подключиться к плееру. Повторите действие"
+                    }
                     }
                 }
             }).buildAsync()
         },
         release={MediaController.releaseFuture(it)},
         onBuilt={built->built.addListener({
+            if(cleared || connector.future!==built)return@addListener
             try {
                 val created=built.get()
                 if(cleared) {MediaController.releaseFuture(built);return@addListener}
@@ -84,6 +95,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                 created.addListener(listener)
                 update(created,true)
             } catch(error:Exception) {
+                if(cleared || connector.future!==built)return@addListener
                 _connection.value=PlaybackConnectionState.DISCONNECTED;message.value="Не удалось подключиться к плееру"
             }
         },ContextCompat.getMainExecutor(appContext))})
@@ -110,12 +122,13 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                     controller?.let {_positionMs.value=it.currentPosition.coerceAtLeast(0)};delay(500)
                 }}
         }
-        scope.launch {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collectLatest {offline->
+        task {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collectLatest {offline->
             if(offline) {
-                cancelPendingPlaybackAndWait()
+                val generation=cancelPendingPlaybackAndWait()
+                if(generation!=selectionGeneration)return@collectLatest
                 val id=_playback.value.id
                 val needsNetwork=repository.dao.track(id)?.localUri.isNullOrBlank() && repository.dao.download(id)?.state!="complete"
-                if(needsNetwork && _playback.value.id==id)controller?.pause()
+                if(needsNetwork && selectionGeneration==generation && _playback.value.id==id)controller?.pause()
             }
         }}
     }
@@ -150,16 +163,15 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         commands.run(PlaybackCommand.SELECT) {playSelected(track,queue)}
     }
     private suspend fun preparePlayback(track:Track,queue:List<Track>):PreparedPlayback {
-        val player=controller?:run {
-            retryConnection()
-            controller?:throw SourceFailure("Плеер подключается. Повторите действие")
-        }
+        app.awaitUiBootstrap()
         val items=playbackQueue(track,queue)
-        repository.stageQueue(items);repository.remember(track)
-        return PreparedPlayback(player,items,track.id)
+        repository.stageQueue(items);repository.preparePlayback(items)
+        awaitController()
+        return PreparedPlayback(items,track.id)
     }
     private fun startPrepared(request:PreparedPlayback) {
-        val player=request.player;val items=request.items
+        val player=controller?:throw SourceFailure("Плеер недоступен. Повторите действие")
+        val items=request.items
         // The items are built by the shared factory: an item without a URI would
         // make the source factory throw. The service rebuilds them with the
         // resolved sources anyway.
@@ -180,7 +192,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
      * the preparation is up to 20 s long for a catalogue track, and a cancel
      * there left the user with the previous track and no error.
      */
-    private fun cancelPendingPlayback() {selectionOwner=null;playRequests.cancel();flowJob?.cancel()}
+    private fun cancelPendingPlayback() {selectionGeneration++;selectionOwner=null;playRequests.cancel();flowJob?.cancel()}
     /** The one place that decides whether a command drops the pending preparation. */
     private val commands=PlaybackCommands {cancelPendingPlayback()}
     /**
@@ -191,7 +203,31 @@ class PlaybackConnection(private val app:NeDotifyApp) {
      * would come back after the user removed it. The delete therefore waits
      * for the cancelled preparation to release the library.
      */
-    private suspend fun cancelPendingPlaybackAndWait() {selectionOwner=null;playRequests.cancelAndAwait();flowJob?.cancel()}
+    private suspend fun cancelPendingPlaybackAndWait():Long {
+        selectionGeneration++;selectionOwner=null
+        val generation=selectionGeneration
+        val flow=flowJob;flowJob=null
+        flow?.cancelAndJoin();playRequests.cancelAndAwait()
+        return generation
+    }
+    private suspend fun awaitController():MediaController {
+        controller?.let {return it}
+        if(cleared)throw SourceFailure("Плеер закрыт")
+        connect()
+        val built=connector.future?:throw SourceFailure("Не удалось подключиться к плееру")
+        val created=suspendCancellableCoroutine<MediaController> {continuation->
+            built.addListener({
+                if(continuation.isActive) {
+                    if(cleared || connector.future!==built)continuation.resumeWithException(SourceFailure("Подключение к плееру изменилось"))
+                    else try {continuation.resume(built.get())}
+                    catch(_:Exception){continuation.resumeWithException(SourceFailure("Не удалось подключиться к плееру"))}
+                }
+            },ContextCompat.getMainExecutor(appContext))
+        }
+        if(cleared || connector.future!==built)throw SourceFailure("Подключение к плееру изменилось")
+        controller=created
+        return created
+    }
     fun toggle() {
         if(controller==null) {
             retryConnection()
@@ -204,28 +240,30 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         controller?.let {
         if(it.playerError!=null) {it.prepare();it.play()}
         else if(it.playbackState==Player.STATE_ENDED) {it.seekToDefaultPosition();it.play()}
-        else if(it.playWhenReady)it.pause()
+        else if(it.playWhenReady && it.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE)it.pause()
         else {if(it.playbackState==Player.STATE_IDLE)it.prepare();it.play()}
     } } }
-    fun next() = commands.run(PlaybackCommand.TRANSPORT) {controller?.seekToNextMediaItem()}
-    fun previous() = commands.run(PlaybackCommand.TRANSPORT) {controller?.seekToPrevious()}
-    fun seek(position:Long) = commands.run(PlaybackCommand.TRANSPORT) {controller?.seekTo(position)}
-    fun shuffle() = commands.run(PlaybackCommand.TRANSPORT) {controller?.let { it.shuffleModeEnabled=!it.shuffleModeEnabled }}
-    fun repeat() = commands.run(PlaybackCommand.TRANSPORT) {controller?.let { it.repeatMode=nextRepeatMode(it.repeatMode) }}
-    fun queueIndex(index:Int) = commands.run(PlaybackCommand.QUEUE) {
-        controller?.let {if(index in 0 until it.mediaItemCount) {it.seekTo(index,0);it.play()}}}
-    fun removeQueueItem(index:Int) = commands.run(PlaybackCommand.QUEUE) {
-        controller?.let {if(index in 0 until it.mediaItemCount)it.removeMediaItem(index)}}
-    fun moveQueueItem(from:Int,to:Int) = commands.run(PlaybackCommand.QUEUE) {
-        controller?.let {if(from in 0 until it.mediaItemCount && to in 0 until it.mediaItemCount)it.moveMediaItem(from,to)}}
-    fun clearQueue() = commands.run(PlaybackCommand.QUEUE) {
-        controller?.let {player->
+    private fun transport(command:PlaybackCommand=PlaybackCommand.TRANSPORT,block:(MediaController)->Unit) = task {
+        val player=awaitController();commands.run(command){block(player)}
+    }
+    private fun prepareAfterNavigation(player:MediaController,play:Boolean=false) {
+        if(player.playbackState==Player.STATE_IDLE || player.playerError!=null){player.prepare();player.play()}
+        else if(play)player.play()
+    }
+    fun next() = transport {it.seekToNextMediaItem();prepareAfterNavigation(it)}
+    fun previous() = transport {it.seekToPrevious();prepareAfterNavigation(it)}
+    fun seek(position:Long) = transport {it.seekTo(position)}
+    fun shuffle() = transport {it.shuffleModeEnabled=!it.shuffleModeEnabled}
+    fun repeat() = transport {it.repeatMode=nextRepeatMode(it.repeatMode)}
+    fun queueIndex(index:Int) = transport(PlaybackCommand.QUEUE) {if(index in 0 until it.mediaItemCount) {it.seekTo(index,0);prepareAfterNavigation(it,true)}}
+    fun removeQueueItem(index:Int) = transport(PlaybackCommand.QUEUE) {if(index in 0 until it.mediaItemCount)it.removeMediaItem(index)}
+    fun moveQueueItem(from:Int,to:Int) = transport(PlaybackCommand.QUEUE) {if(from in 0 until it.mediaItemCount && to in 0 until it.mediaItemCount)it.moveMediaItem(from,to)}
+    fun clearQueue() = transport(PlaybackCommand.QUEUE) {player->
             val active=player.currentMediaItemIndex
             if(active in 0 until player.mediaItemCount) {
                 if(active+1<player.mediaItemCount)player.removeMediaItems(active+1,player.mediaItemCount)
                 if(active>0)player.removeMediaItems(0,active)
             } else player.clearMediaItems()
-        }
     }
     fun startFlow() {
         if(flowJob?.isActive==true)return
@@ -235,8 +273,13 @@ class PlaybackConnection(private val app:NeDotifyApp) {
             val queue=DiscoveryEngine(repository).selectFlow(emptySet(),30)
             currentCoroutineContext().ensureActive()
             if(queue.isEmpty())throw SourceFailure("Для Flow пока нет доступных треков. Добавьте музыку или выполните поиск")
+            val prepared=preparePlayback(queue.first(),queue)
+            currentCoroutineContext().ensureActive();startPrepared(prepared)
+            val started=withTimeout(30_000) {playback.first {state->
+                state.id==queue.first().id && state.queue.map {it.id}==queue.map {it.id} && (state.playing || state.error!=null)
+            }}
+            started.error?.let {throw SourceFailure(it)}
             repository.audioSettings.update {it.copy(autoplay=true)}
-            currentCoroutineContext().ensureActive();playSelected(queue.first(),queue)
         }
         }
     }
@@ -250,20 +293,34 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         }
     }
     fun cancelCatalog(owner:Any) {if(selectionOwner===owner)cancelPendingPlayback()}
-    suspend fun prepareForRemoval(id:String) {
+    suspend fun prepareForRemoval(id:String) = withContext(Dispatchers.Main.immediate) {
         cancelPendingPlaybackAndWait()
         controller?.let {player->(player.mediaItemCount-1 downTo 0).filter {player.getMediaItemAt(it).mediaId==id}.forEach(player::removeMediaItem)}
     }
-    fun pauseIfCurrent(id:String) {if(_playback.value.id==id)controller?.pause()}
-    fun replaceTrack(track:Track,offline:OfflineDownload?):Int {
+    suspend fun pauseIfCurrent(id:String) = withContext(Dispatchers.Main.immediate) {if(_playback.value.id==id)controller?.pause();Unit}
+    suspend fun replaceTrack(track:Track,offline:OfflineDownload?):Int = withContext(Dispatchers.Main.immediate) {
         val item=trackMediaItem(track,offline)
         var replaced=0
         controller?.let {player->(0 until player.mediaItemCount).filter {player.getMediaItemAt(it).mediaId==track.id}
             .forEach {index->player.replaceMediaItem(index,item);replaced++}}
-        return replaced
+        replaced
+    }
+    suspend fun prepareForOfflineRemoval(id:String) = withContext(Dispatchers.Main.immediate) {
+        cancelPendingPlaybackAndWait()
+        val player=awaitController()
+        val future=player.sendCustomCommand(DETACH_OFFLINE_COMMAND,Bundle().apply {putString(OFFLINE_TRACK_ID,id)})
+        val result=suspendCancellableCoroutine<SessionResult> {continuation->
+            continuation.invokeOnCancellation {future.cancel(false)}
+            future.addListener({if(continuation.isActive) {
+                try {continuation.resume(future.get())}
+                catch(_:Exception){continuation.resumeWithException(SourceFailure("Не удалось закрыть скачанный файл. Повторите удаление"))}
+            }},ContextCompat.getMainExecutor(appContext))
+        }
+        if(result.resultCode!=SessionResult.RESULT_SUCCESS)throw SourceFailure("Не удалось закрыть скачанный файл. Повторите удаление")
+        Unit
     }
     private fun task(block:suspend ()->Unit)=scope.launch {
-        try {block()}catch(cancelled:CancellationException){throw cancelled}
+        try {app.awaitUiBootstrap();block()}catch(cancelled:CancellationException){throw cancelled}
         catch(error:Exception){message.value=error.message?:"Не удалось выполнить действие"}
     }
     /** Process/test teardown only; feature screens never close the shared connection. */

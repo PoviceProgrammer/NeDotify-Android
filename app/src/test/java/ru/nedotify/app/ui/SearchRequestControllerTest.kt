@@ -18,6 +18,24 @@ import ru.nedotify.app.ui.state.SearchRequestController
 class SearchRequestControllerTest {
     private fun track(id:String)=Track(id,"Track $id",source="local")
 
+    @Test fun completedSearchSurvivesRouteReentryAndDuplicateProviderIdsAreCollapsed()=runTest {
+        var calls=0
+        val controller=SearchRequestController(backgroundScope,SavedStateHandle(),{_,_,_->calls++;listOf(track("same"),track("same"))},debounceMs=0)
+        controller.submit("query","soundcloud");runCurrent()
+        assertEquals(1,controller.state.value.tracks.size)
+        controller.onActive(false);controller.onActive(true);runCurrent()
+        assertEquals(1,calls);assertFalse(controller.state.value.busy)
+        assertEquals("same",controller.state.value.tracks.single().id)
+    }
+
+    @Test fun cachedSearchRestoresItsOwnRowsAfterAnotherQueryWasStarted()=runTest {
+        val controller=SearchRequestController(backgroundScope,SavedStateHandle(),{query,_,_->listOf(track(query))},debounceMs=350)
+        controller.submit("first","local");advanceTimeBy(350);runCurrent()
+        controller.setQuery("second");runCurrent();assertTrue(controller.state.value.busy)
+        controller.setQuery("first");runCurrent()
+        assertFalse(controller.state.value.busy);assertEquals("first",controller.state.value.tracks.single().id)
+    }
+
     @Test fun restoredParametersWaitForTheSearchRouteBeforeFetchingAndResultsAreReloaded()=runTest {
         val saved=SavedStateHandle(mapOf("query" to " ocean ","source" to "local","category" to "artists","search_group" to "artist:ocean"))
         val calls=mutableListOf<Pair<String,String>>()

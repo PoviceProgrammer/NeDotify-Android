@@ -35,7 +35,9 @@ fun AudioSettingsControls(
     // The drafts are keyed on the persisted value; the generation is bumped
     // when a write fails, so the drafts fall back to the persisted value.
     var generation by remember { mutableIntStateOf(0) }
-    var bands by remember(value.bandGainsDb, generation) { mutableStateOf(value.bandGainsDb) }
+    var activeBand by remember {mutableStateOf<Int?>(null)}
+    var bands by remember(generation) { mutableStateOf(value.bandGainsDb) }
+    LaunchedEffect(value.bandGainsDb,generation) {bands=value.bandGainsDb.mapIndexed {index,gain->if(index==activeBand)bands[index] else gain}}
     var seconds by remember(value.crossfadeSeconds, generation) { mutableFloatStateOf(value.crossfadeSeconds.toFloat()) }
     LaunchedEffect(failure?.id) { if (failure != null) generation++ }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -61,7 +63,8 @@ fun AudioSettingsControls(
             Text(status.notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Ровно" to List(5) { 0f }, "Бас" to listOf(5f, 3f, 0f, -1f, 1f), "Вокал" to listOf(-2f, 0f, 4f, 3f, 0f)).forEach { (name, gains) ->
-                    FilterChip(bands == gains, { bands = gains.map {it.coerceIn(status.bandMinDb,status.bandMaxDb)}; onChange { it.copy(eqEnabled = true, bandGainsDb = bands) } }, enabled = status.eqSupported, label = { Text(name) })
+                    val effective=gains.map {it.coerceIn(status.bandMinDb,status.bandMaxDb)}
+                    FilterChip(bands == effective, { bands = effective; onChange { it.copy(eqEnabled = true, bandGainsDb = bands) } }, enabled = status.eqSupported, label = { Text(name) })
                 }
             }
             val minimum = maxOf(-12f, status.bandMinDb).coerceAtMost(12f)
@@ -73,9 +76,10 @@ fun AudioSettingsControls(
                         Text(listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц")[index], style = MaterialTheme.typography.labelMedium)
                         Text("${if (gain > 0) "+" else ""}${gain.roundToInt()} дБ", style = MaterialTheme.typography.labelMedium)
                     }
-                    Slider(gain.coerceIn(minimum, maximum), { new -> bands = bands.toMutableList().also { it[index] = new } },
+                    Slider(gain.coerceIn(minimum, maximum), { new -> activeBand=index;bands = bands.toMutableList().also { it[index] = new } },
                         onValueChangeFinished = {
                             val requested = bands[index]
+                            activeBand=null
                             onChange { latest -> latest.copy(bandGainsDb = latest.normalized().bandGainsDb.toMutableList().also { it[index] = requested }) }
                         }, enabled = value.eqEnabled && status.eqSupported,
                         valueRange = minimum..maximum, steps = ((maximum - minimum).roundToInt() - 1).coerceAtLeast(0),

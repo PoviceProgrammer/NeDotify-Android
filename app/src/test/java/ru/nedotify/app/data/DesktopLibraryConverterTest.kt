@@ -5,6 +5,18 @@ import org.junit.Test
 import java.time.Instant
 
 class DesktopLibraryConverterTest {
+    @Test fun explicitNullFiltersMeanAbsentInDesktopRules() {
+        val rules=DesktopLibraryConverter.desktopRules("""{"favorite":null,"downloaded":null,"unplayed":true,"artist":null,"added_within_days":null,"not_played_days":null,"sort":null}""")
+        assertNull(rules.favorite);assertNull(rules.downloaded);assertNull(rules.addedWithinDays)
+        assertNull(rules.notPlayedDays);assertEquals("",rules.artist);assertEquals(true,rules.unplayed)
+        assertEquals(SmartOrder.RECENT,rules.order)
+    }
+
+    @Test fun duplicateRemoteRowsKeepRealSqliteCountsLastPlayedAndDownloadMetadata() {
+        val duplicate=b+mapOf("id" to 3L,"play_count" to 10.0,"last_played" to 1_800_000_000L,"is_downloaded" to 1L)
+        val merged=convert(tracks=listOf(b+("play_count" to 5.0),duplicate),history=emptyList()).backup.tracks.single()
+        assertEquals(10,merged.importedPlayCount);assertEquals(1_800_000_000_000L,merged.importedLastPlayed);assertTrue(merged.importedDownloaded)
+    }
     private val a=mapOf<String,Any?>("id" to 1L,"title" to "Песня","artist" to "Исполнитель","source" to "local","duration" to 180.5,
         "file_path" to "C:\\private\\secret.mp3","cover_path" to "C:\\private\\cover.jpg","is_favorite" to 1L,"added_at" to "2026-10-01 12:30:00")
     private val b=a+mapOf("id" to 2L,"source" to "soundcloud","source_id" to "12345","source_url" to "https://soundcloud.com/artist/song?secret_token=secret")

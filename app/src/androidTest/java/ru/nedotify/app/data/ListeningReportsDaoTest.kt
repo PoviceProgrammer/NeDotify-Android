@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -27,6 +28,26 @@ class ListeningReportsDaoTest {
             InstrumentationRegistry.getInstrumentation().targetContext, LibraryDatabase::class.java).build()
     }
     @After fun close() { database.close() }
+
+    @Test fun liveReportIncludesNewSessionsWithoutMinuteResubscriptionButStillExcludesFutureRows()=runBlocking<Unit> {
+        val dao=database.library();val track=Track("live-report","Live",source="local")
+        dao.put(track)
+        val clock=java.util.concurrent.atomic.AtomicLong(now)
+        val channel=Channel<ListeningReport>(Channel.UNLIMITED)
+        val job=launch {ListeningReports(dao).observe(ReportPeriod.WEEK,now,zone,evaluationNow=clock::get).collect {channel.send(it)}}
+        try {
+            withTimeout(5000){channel.receive()}
+            clock.set(now+60_000)
+            dao.putSession(ListeningSession("live-new",track.id,now+30_000,2000,false))
+            dao.putSession(ListeningSession("live-future",track.id,now+120_000,9000,false))
+            val report=withTimeout(5000) {
+                var next=channel.receive()
+                while(next.totalMs!=2000L)next=channel.receive()
+                next
+            }
+            assertEquals(listOf("live-new"),report.history.map {it.session.id})
+        } finally {job.cancelAndJoin();channel.close()}
+    }
 
     @Test fun measuredAggregationExcludesFutureAndZeroKeepsOrphansAndPeriodBoundaries() = runBlocking {
         val dao = database.library()
@@ -58,7 +79,7 @@ class ListeningReportsDaoTest {
         assertNull(report.history.first().track)
     }
 
-    @Test fun checkpointsAndTrackMetadataUpdateAnAlreadyCollectedReport() = runBlocking {
+    @Test fun checkpointsAndTrackMetadataUpdateAnAlreadyCollectedReport() = runBlocking<Unit> {
         val dao = database.library()
         val a = Track("a", "До изменения", source = "local")
         dao.put(a)

@@ -74,7 +74,7 @@ class Preferences internal constructor(
     constructor(context: Context) : this(PreferencesLayer.settings(context), PreferencesLayer.queue(context),
         PreferencesLayer.identityFile(context), PreferencesLayer.resets(context))
 
-    fun acknowledgeReset() = resets.acknowledge()
+    fun acknowledgeReset(expected:PreferenceReset?=null) = resets.acknowledge(expected)
 
     private val lock = Any()
 
@@ -174,6 +174,22 @@ class Preferences internal constructor(
     suspend fun glass(value: Boolean) { write { it[GLASS] = value } }
 
     suspend fun offline(value: Boolean) { write { it[OFFLINE] = value } }
+
+    /** MediaStore scans are discovery, not consent to re-add a deliberately removed file. */
+    internal suspend fun excludedLocalTracks():Set<String> =
+        currentSettings().stringOf(PreferenceFile.SETTINGS,LOCAL_EXCLUSIONS).orEmpty().lineSequence().filter {it.isNotBlank()}.toSet()
+
+    internal suspend fun excludeLocalTrack(id:String,value:Boolean)=excludeLocalTracks(listOf(id),value)
+
+    internal suspend fun excludeLocalTracks(trackIds:Collection<String>,value:Boolean) {
+        val selected=trackIds.filter {it.matches(Regex("local:[0-9]+"))}.toSet()
+        if(selected.isEmpty())return
+        write {values->
+            val ids=values.stringOf(PreferenceFile.SETTINGS,LOCAL_EXCLUSIONS).orEmpty().lineSequence().filter {it.isNotBlank()}.toMutableSet()
+            if(value)ids.addAll(selected) else ids.removeAll(selected)
+            values[LOCAL_EXCLUSIONS]=ids.sorted().joinToString("\n")
+        }
+    }
 
     suspend fun accent(value: String) {
         require(value in PreferenceValues.accents)
@@ -501,5 +517,6 @@ class Preferences internal constructor(
         private val BIO = stringPreferencesKey("profile_bio_v1")
         private val AVATAR = stringPreferencesKey("profile_avatar_v1")
         private val SEARCH_HISTORY = stringPreferencesKey("search_history_v1")
+        private val LOCAL_EXCLUSIONS = stringPreferencesKey("local_scan_exclusions_v1")
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
@@ -100,7 +106,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
             if(titles.size<3){titles+="На устройстве";covers+="";clicks+={actions.openLibrary("local")}}
             if(titles.size<3){titles+="Найти музыку";covers+="";clicks+=actions.onSearch}
             titles+="Любимые";covers+=state.favorites.firstOrNull()?.coverUrl.orEmpty();clicks+={actions.openLibrary("favorites")}
-            val columns=if(LocalDensity.current.fontScale>=1.6f)1 else 2
+            val columns=if(LocalDensity.current.fontScale>=1.3f)1 else 2
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 titles.indices.chunked(columns).forEach {indices->
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -141,16 +147,17 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
 @Composable
 private fun LiquidHomeHero(track:Track?,actions:LiquidHomeActions,cover:@Composable (String,Modifier)->Unit) {
     val large=LocalDensity.current.fontScale>1f
-    Box(Modifier.fillMaxWidth().then(if(large)Modifier.heightIn(min=193.dp) else Modifier.height(193.dp))
+    Box(Modifier.fillMaxWidth().heightIn(min=193.dp)
         .clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         if(track!=null)cover(track.coverUrl,Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xFF090D17).copy(alpha=.88f),Color(0xFF090C13).copy(alpha=.40f),Color.Transparent))))
-        Column((if(large)Modifier.fillMaxWidth() else Modifier.matchParentSize()).padding(start=17.dp,end=12.dp,top=17.dp,bottom=15.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
+        val scrim=listOf(Color(0xFF090D17).copy(alpha=.88f),Color(0xFF090C13).copy(alpha=.40f),Color.Transparent)
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(if(LocalLayoutDirection.current==LayoutDirection.Rtl)scrim.reversed() else scrim)))
+        Column(Modifier.fillMaxWidth().heightIn(min=193.dp).padding(start=17.dp,end=12.dp,top=17.dp,bottom=15.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
             Text(if(track==null)"ТВОЯ МУЗЫКА" else "ИЗ ВАШЕЙ КОЛЛЕКЦИИ",fontSize=11.sp,lineHeight=13.sp,letterSpacing=2.sp,fontWeight=FontWeight.Bold,color=Color(0xFFE4DCE2))
             Text(track?.title?:"Музыка для\nтвоего момента",fontSize=23.sp,lineHeight=27.sp,fontWeight=FontWeight(800),letterSpacing=(-.8).sp,
                 color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=190.dp).padding(top=16.dp,bottom=7.dp))
             Text(track?.artist?:"Найдите любимое",fontSize=13.sp,lineHeight=16.sp,color=Color(0xFFD4CAD3),maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(large)Spacer(Modifier.height(12.dp)) else Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(if(large)12.dp else 7.dp))
             Button(onClick={if(track!=null)actions.play(track,listOf(track)) else actions.onSearch()},
                 modifier=Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(28.dp),contentPadding=PaddingValues(horizontal=15.dp,vertical=9.dp)) {
                 Icon(LiquidIcons.Play,null,Modifier.size(18.dp));Spacer(Modifier.width(7.dp));Text(if(track==null)"Найти музыку" else "Слушать",fontSize=13.sp,fontWeight=FontWeight.Bold)
@@ -213,7 +220,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                     onClick={actions.openPlaylist(card.id)},onLongClick={actions.playlistMore(card.id)})) {
                     Box(Modifier.fillMaxWidth().aspectRatio(if(columns==1 && !state.grid)2.1f else 1f).clip(RoundedCornerShape(12.dp))) {cover(card.coverUrl,Modifier.matchParentSize())}
                     Text(card.title,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
-                    Text("Плейлист · ${card.trackCount} треков",fontSize=13.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
+                    Text("Плейлист · ${trackCountLabel(card.trackCount)}",fontSize=13.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
                 }
             }
         }
@@ -245,7 +252,7 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
             val details:@Composable ()->Unit={Column(Modifier.padding(if(large)0.dp else 15.dp)) {
                 Text(if(state.smart)"ПО ВАШИМ ПРАВИЛАМ" else "ТВОЙ ПЛЕЙЛИСТ",fontSize=10.sp,letterSpacing=1.8.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,fontWeight=FontWeight.Bold)
                 Text(state.name,fontSize=23.sp,lineHeight=26.sp,fontWeight=FontWeight(790),letterSpacing=(-.65).sp,modifier=Modifier.padding(top=9.dp,bottom=8.dp))
-                Text("${state.tracks.size} треков",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(trackCountLabel(state.tracks.size),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 val duration=state.tracks.sumOf {it.durationMs.coerceAtLeast(0)}
                 if(duration>0)Text("${duration/3_600_000} ч ${duration/60_000%60} мин",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }}
@@ -301,13 +308,15 @@ fun LiquidSearchContent(state:LiquidSearchState,actions:LiquidSearchActions,modi
     listState:LazyListState=rememberLazyListState(),trackRow:(@Composable (Track,List<Track>)->Unit)?=null) {
     val groups=when(state.category){"artists"->SearchResultGroups.artists(state.result.tracks);"albums"->SearchResultGroups.albums(state.result.tracks);else->emptyList()}
     val selected=groups.firstOrNull {it.key==state.selectedGroupKey}
+    val filesDir=LocalContext.current.filesDir
+    val discovery=remember(state.discoveries,state.offline,filesDir) {state.discoveries.filter {it.artist.isNotBlank() && it.artist!="Неизвестный исполнитель" && artworkModel(it.coverUrl,state.offline,filesDir)!=null}.distinctBy {it.artist}.take(4)}
     LazyColumn(modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
         item(key="field") {
             Row(Modifier.fillMaxWidth().heightIn(min=52.dp).clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.65f)).border(.8.dp,MaterialTheme.colorScheme.outlineVariant.copy(alpha=.5f),RoundedCornerShape(14.dp))
                 .padding(start=15.dp,end=2.dp),verticalAlignment=Alignment.CenterVertically) {
                 Icon(LiquidIcons.Search,null,Modifier.size(22.dp));Spacer(Modifier.width(10.dp))
-                BasicTextField(state.query,{actions.query(it.take(200))},modifier=Modifier.weight(1f).padding(vertical=14.dp),singleLine=true,
+                BasicTextField(state.query,{actions.query(it.take(200))},modifier=Modifier.weight(1f).padding(vertical=14.dp).semantics {contentDescription="Поиск музыки"},singleLine=true,
                     textStyle=TextStyle(fontSize=14.sp,color=MaterialTheme.colorScheme.onSurface),cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={actions.submit(state.query)}),
                     decorationBox={field->Box {if(state.query.isBlank())Text("Что хочешь послушать?",fontSize=14.sp,color=MaterialTheme.colorScheme.onSurfaceVariant);field()}})
@@ -321,7 +330,7 @@ fun LiquidSearchContent(state:LiquidSearchState,actions:LiquidSearchActions,modi
                 }
             }
         }
-        if(state.query.isNotBlank() || state.offline)item(key="sources") {
+        item(key="sources") {
             LazyRow(Modifier.padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(listOf("all" to "Все источники","soundcloud" to "SoundCloud","youtube" to "YouTube Music","local" to "Устройство"),key={it.first}) {(id,label)->
                     FilterChip(state.source==id,{actions.source(id)},enabled=!state.offline || id=="local",label={Text(label,fontSize=12.sp)},shape=RoundedCornerShape(22.dp),modifier=Modifier.heightIn(min=48.dp))
@@ -342,7 +351,6 @@ fun LiquidSearchContent(state:LiquidSearchState,actions:LiquidSearchActions,modi
                 }
             }
             if(state.history.isEmpty())item(key="no-history") {Text("Здесь появятся ваши поисковые запросы.",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(vertical=20.dp))}
-            val discovery=state.discoveries.filter {it.coverUrl.isNotBlank()}.distinctBy {it.artist.ifBlank {it.id}}.take(4)
             if(discovery.isNotEmpty()) {
                 item(key="discovery-heading") {Spacer(Modifier.height(15.dp));LiquidSectionHeading("Из вашей музыки")}
                 items(discovery.chunked(2),key={"discovery:${it.first().id}"}) {pair->
@@ -370,12 +378,12 @@ fun LiquidSearchContent(state:LiquidSearchState,actions:LiquidSearchActions,modi
                     Row(Modifier.fillMaxWidth().heightIn(min=68.dp),verticalAlignment=Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).clickable(role=Role.Button,onClick={actions.group(group.key)}).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                             Box(Modifier.size(46.dp).clip(RoundedCornerShape(9.dp))){cover(group.tracks.firstOrNull()?.coverUrl.orEmpty(),Modifier.matchParentSize())}
-                            Column(Modifier.weight(1f).padding(horizontal=12.dp)) {Text(group.title,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("${group.tracks.size} треков в результатах",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+                            Column(Modifier.weight(1f).padding(horizontal=12.dp)) {Text(group.title,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("${trackCountLabel(group.tracks.size)} в результатах",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                         }
                         IconButton({group.tracks.firstOrNull()?.let {actions.play(it,group.tracks)}},Modifier.size(48.dp)){Icon(LiquidIcons.Play,"Слушать найденные треки: ${group.title}",Modifier.size(20.dp))}
                     }
                 }
-                if(groups.isEmpty() && !state.result.busy)item(key="no-groups") {Text("Нет сведений для группировки. Посмотрите вкладку «Треки».",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+                if(groups.isEmpty() && !state.result.busy && state.result.error==null && state.result.tracks.isNotEmpty())item(key="no-groups") {Text("Нет сведений для группировки. Посмотрите вкладку «Треки».",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
             }
         }
     }

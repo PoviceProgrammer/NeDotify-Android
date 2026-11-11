@@ -18,6 +18,7 @@ internal class ControllerConnector(
     private val release:(ListenableFuture<MediaController>)->Unit,
     private val onBuilt:(ListenableFuture<MediaController>)->Unit,
 ) {
+    private var closed=false
     var future:ListenableFuture<MediaController>?=null
         private set
     /** How many controllers were built. */
@@ -29,13 +30,14 @@ internal class ControllerConnector(
 
     /** Starts a connection when none is running. */
     fun connect() {
+        if(closed)return
         future?.let { existing ->
             if(!existing.isDone)return
             try { existing.get();return }
             catch(_:ExecutionException) { /* A new explicit connect may replace this failed attempt. */ }
             catch(_:CancellationException) { /* Likewise for an abandoned one-shot attempt. */ }
             catch(_:InterruptedException) {Thread.currentThread().interrupt();return}
-            release(existing);releases++;future=null
+            future=null;release(existing);releases++
         }
         builds++
         val built=build()
@@ -44,13 +46,18 @@ internal class ControllerConnector(
     }
     /** The controller is dead: a new one takes its place. */
     fun reconnect() {
-        future?.let {release(it);releases++}
-        future=null
+        if(closed)return
+        disconnect()
         connect()
+    }
+    fun disconnect() {
+        val previous=future;future=null
+        previous?.let {release(it);releases++}
     }
     /** The owner is gone: nothing is rebuilt. */
     fun close() {
-        future?.let {release(it);releases++}
-        future=null
+        closed=true
+        val previous=future;future=null
+        previous?.let {release(it);releases++}
     }
 }

@@ -20,6 +20,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,10 +125,10 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 
 @Composable
 fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null) {
-    Box(modifier.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        Icon(LiquidIcons.Music,description,tint=Blue,modifier=Modifier.size(30.dp))
-        val model=artworkModel(url,LocalOffline.current)
-        if(model!=null)AsyncImage(model,description,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+    Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
+        Icon(LiquidIcons.Music,null,tint=Blue,modifier=Modifier.size(30.dp))
+        val model=artworkModel(url,LocalOffline.current,LocalContext.current.filesDir)
+        if(model!=null)AsyncImage(model,null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
             error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))
     }
 }

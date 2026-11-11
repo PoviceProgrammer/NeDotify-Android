@@ -26,10 +26,12 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val covers by model.playlistCovers.collectAsStateWithLifecycle()
     val loaded by model.playlistsLoaded.collectAsStateWithLifecycle()
-    val selected by model.playlistSelection.collectAsStateWithLifecycle()
+    val selection by model.playlistSelection.collectAsStateWithLifecycle()
     val selectedId by model.selectedPlaylistId.collectAsStateWithLifecycle()
-    val downloads by downloadsModel.downloads.collectAsStateWithLifecycle()
+    val selected=selection.takeIf {it.id==selectedId}?.tracks
     val filter by model.libraryFilter.collectAsStateWithLifecycle()
+    val downloads=if(filter=="downloads")downloadsModel.downloads.collectAsStateWithLifecycle().value else emptyList()
+    val downloadStates by downloadsModel.downloadStates.collectAsStateWithLifecycle()
     val sort by model.sort.collectAsStateWithLifecycle()
     val now by playback.playback.collectAsStateWithLifecycle()
     val smartPlaylists by model.discovery.smartPlaylists.collectAsStateWithLifecycle()
@@ -55,7 +57,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     when {
         missing->Column(Modifier.fillMaxSize().padding(18.dp)) {EmptyState("Плейлист недоступен","Он мог быть удалён. Вернитесь к другим плейлистам.","Все плейлисты",onBack)}
         filter=="playlist"->{
-            val downloadable=visible.filter {track->track.source!="local" && track.localUri.isBlank() && downloads.none {it.download.trackId==track.id && it.download.state in setOf("complete","queued","preparing","downloading","removing")}}
+            val downloadable=remember(visible,downloadStates){visible.filter {track->track.source!="local" && track.localUri.isBlank() && downloadStates[track.id] !in setOf("complete","queued","preparing","downloading","removing")}}
             val downloadAction:(()->Unit)?=if(downloadable.isEmpty())null else ({downloadable.forEach {downloadsModel.download(it)}})
             LiquidPlaylistContent(
                 LiquidPlaylistState(selectedPlaylist?.playlist?.name?:"Плейлист",visible,covers[selectedId].orEmpty().ifBlank {visible.firstOrNull {it.coverUrl.isNotBlank()}?.coverUrl.orEmpty()},now.id,loading=selected==null,shuffled=now.shuffle),
@@ -66,6 +68,18 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                 trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,visible,
                     onRemoveFromPlaylist=if(selectedId.isNotBlank())({model.removeFromPlaylist(selectedId,track)}) else null,allowDelete=true,number=index+1)}
             )
+        }
+        filter=="smart" && smartId!=null->{
+            val smart=smartPlaylists.firstOrNull {it.id==smartId}
+            val downloadable=remember(visible,downloadStates){visible.filter {it.source!="local" && it.localUri.isBlank() && downloadStates[it.id] !in setOf("complete","queued","preparing","downloading","removing")}}
+            LiquidPlaylistContent(
+                LiquidPlaylistState(smart?.name?:"Умный плейлист",visible,visible.firstOrNull {it.coverUrl.isNotBlank()}?.coverUrl.orEmpty(),now.id,
+                    smart=true,loading=smartState.playlistId!=smartId || smartState.loading,shuffled=now.shuffle),
+                LiquidPlaylistActions({model.discovery.closeSmart()},{editingSmart=smartId},
+                    {visible.firstOrNull()?.let {playback.play(it,visible)}},
+                    {if(visible.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(visible.random(),visible)}},
+                    if(downloadable.isEmpty())null else ({downloadable.forEach {downloadsModel.download(it)}}),{sortMenu=true},{playback.play(it,visible)}),
+                trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true,number=index+1)})
         }
         filter=="playlists"->{
             val cards=playlists.map {LiquidPlaylistCard(it.playlist.id,it.playlist.name,it.count,covers[it.playlist.id].orEmpty())}
@@ -94,7 +108,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                         Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(when(filter){"favorites"->"Любимые треки";"local"->"На устройстве";"smart"->smartPlaylists.firstOrNull {it.id==smartId}?.name?:"Умный плейлист";else->"Треки"},style=MaterialTheme.typography.titleMedium)
-                                Text("${visible.size} треков",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(trackCountLabel(visible.size),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton({sortMenu=true},Modifier.size(48.dp)){Icon(LiquidIcons.Sort,"Сортировка треков")}
                             if(visible.isNotEmpty())IconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp)){Icon(LiquidIcons.Play,"Воспроизвести список")}
@@ -104,7 +118,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                         when(filter){"favorites"->"Нажмите сердечко в плеере или выберите «В избранное» в меню трека.";"smart"->"Измените правила или добавьте подходящую музыку.";else->"Добавьте файлы с устройства или найдите музыку в поиске."},
                         if(filter in setOf("favorites","smart"))null else "Добавить файлы",onImport)}
                     items(visible,key={"track:${it.id}"}) {track->LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true)}
-                    if(filter=="local")item(key="import") {OutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(LiquidIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
+                    if(filter in setOf("local","all"))item(key="import") {OutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(LiquidIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
                 }
             }
         }
@@ -143,7 +157,7 @@ fun LibraryPlaylistRow(item:PlaylistWithCount,onOpen:()->Unit,onRename:()->Unit,
     var more by remember {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().heightIn(min=68.dp).clickable(role=Role.Button,onClick=onOpen),verticalAlignment=Alignment.CenterVertically) {
         Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){Icon(LiquidIcons.Library,null)}
-        Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(item.playlist.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium);Text("${item.count} треков",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(item.playlist.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium);Text(trackCountLabel(item.count),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         Box {IconButton({more=true},Modifier.size(48.dp)){Icon(LiquidIcons.More,"Действия с плейлистом ${item.playlist.name}")};DropdownMenu(more,{more=false}) {
             DropdownMenuItem(text={Text("Переименовать")},onClick={more=false;onRename()});DropdownMenuItem(text={Text("Удалить")},onClick={more=false;onDelete()})
         }}

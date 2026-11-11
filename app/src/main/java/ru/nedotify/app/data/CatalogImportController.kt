@@ -55,8 +55,9 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     val state:StateFlow<CatalogImportState> = output.asStateFlow()
     fun clearMessage() {output.value=output.value.copy(message=null)}
     private val lock=Mutex()
-    private var checkpoint:CatalogImportCheckpoint?=null
+    @Volatile private var checkpoint:CatalogImportCheckpoint?=null
     private var job:Job?=null
+    private var discarding:Job?=null
     private val initialized=scope.async {
         try {
             checkpoint=journal.read()
@@ -70,7 +71,7 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
      */
     @Synchronized fun start(provider:String,title:String,items:List<CatalogTrack>) {
         if(job?.isActive==true){output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return}
-        if(checkpoint!=null){output.value=output.value.copy(error="Сначала продолжите или завершите сохранённый импорт",errorCode=null);return}
+        if(discarding?.isActive!=true && checkpoint!=null){output.value=output.value.copy(error="Сначала продолжите или завершите сохранённый импорт",errorCode=null);return}
         if(provider !in setOf("spotify","yandex") || items.isEmpty() || items.any {it.provider!=provider}){
             output.value=output.value.copy(provider=provider,error="Выберите список треков одного сервиса",errorCode=null);return}
         // The cap is 500 items: 1000 is the worst-case number of provider *searches*
@@ -88,7 +89,6 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     }
 
     @Synchronized fun resume() {
-        if(checkpoint==null){output.value=output.value.copy(error="Нет сохранённого импорта",errorCode=null);return}
         enqueue({checkpoint ?: throw SourceFailure("Нет сохранённого импорта")})
     }
 
@@ -96,7 +96,9 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
 
     @Synchronized fun discard() {
         job?.cancel()
-        scope.launch {
+        val previous=discarding
+        discarding=scope.launch {
+            previous?.join()
             initialized.await()
             lock.withLock {
                 try {
@@ -112,8 +114,10 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
 
     private fun enqueue(select:()->CatalogImportCheckpoint,notice:String?=null) {
         if(job?.isActive==true) {output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return}
+        val pendingDiscard=discarding
         job=scope.launch(start=CoroutineStart.LAZY) {
             initialized.await()
+            pendingDiscard?.join()
             lock.withLock {
                 try {
                     val current=select()
@@ -208,8 +212,8 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
         private const val MAX_CONCURRENCY=8
         /** 500 items at four at a time and 20 s each is at most 41 min 40 s. */
         const val DEFAULT_RUN_BUDGET_MS=2_700_000L
-        private var instance:CatalogImportController?=null
-        @Synchronized fun forRepository(repository:LibraryRepository):CatalogImportController = instance?:run {
+        fun forRepository(repository:LibraryRepository):CatalogImportController = repository.catalogImport
+        internal fun create(repository:LibraryRepository):CatalogImportController = run {
             CatalogImportController(CoroutineScope(SupervisorJob()+Dispatchers.IO),
                 FileCatalogImportJournal(File(repository.context.filesDir,"catalog-import-v1.json")),
                 resolve={item->
@@ -224,7 +228,6 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                     else if(provider=="yandex" && !repository.providers.status.value.yandexConnected)"Подключите Яндекс Музыку в настройках. Импорт приостановлен"
                     else null
                 })
-                .also {instance=it}
         }
     }
 }

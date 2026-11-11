@@ -12,7 +12,7 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     val recent by model.recent.collectAsStateWithLifecycle()
     val playlists by model.playlists.collectAsStateWithLifecycle()
     val covers by library.playlistCovers.collectAsStateWithLifecycle()
-    val downloadsState by downloads.downloads.collectAsStateWithLifecycle()
+    val downloadsState by downloads.downloadStates.collectAsStateWithLifecycle()
     val now by playback.playback.collectAsStateWithLifecycle()
     val recommendations by model.discovery.recommendation.collectAsStateWithLifecycle()
     LaunchedEffect(model.discovery) {model.discovery.loadRecommendations()}
@@ -20,7 +20,7 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     val hero=tracks.firstOrNull {it.id==now.id}?:recent.firstOrNull()?:favorites.firstOrNull()?:tracks.firstOrNull()
     LiquidHomeContent(
         LiquidHomeState(hero,recent,playlists.map {LiquidPlaylistCard(it.playlist.id,it.playlist.name,it.count,covers[it.playlist.id].orEmpty())},
-            favorites,downloadsState.count {it.download.state=="complete"},tracks.count {it.source=="local" || it.localUri.isNotBlank()},recommendations.tracks,recommendations.loading,recommendations.error),
+            favorites,downloadsState.count {it.value=="complete"},tracks.count {it.source=="local" || it.localUri.isNotBlank()},recommendations.tracks,recommendations.loading,recommendations.error),
         LiquidHomeActions(playback::play,onOpenPlaylist,onLibrary,onImport,onSearch,playback::startFlow,model.discovery::refreshRecommendations)
     )
 }

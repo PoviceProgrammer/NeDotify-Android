@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 data class ProviderConnectionStatus(val spotifyConfigured:Boolean=false,val spotifyConnected:Boolean=false,
     val yandexConnected:Boolean=false,val yandexName:String="",val busy:Boolean=false,val error:String?=null,
-    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0)
+    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0,val spotifyRevision:Long=0)
 
 /**
  * The credentials of the two music services.
@@ -50,6 +50,7 @@ class ProviderConnections(
     private var yandexUid=""
     private var pending:PendingLogins=PendingLogins.EMPTY
     private var spotifyGeneration=0L
+    private var spotifyRevision=0L
     private var yandexGeneration=0L
     /** How many actions run at the same time: the panel is busy while any of them is. */
     private var busyCount=0
@@ -160,7 +161,7 @@ class ProviderConnections(
     }
     private fun publish() {
         _status.value=_status.value.copy(spotifyConfigured=clientId.isNotEmpty(),spotifyConnected=token!=null,
-            spotifyClientId=clientId,spotifyPending=pending.isNotEmpty(),yandexConnected=yandexToken!=null,yandexRevision=yandexGeneration,
+            spotifyClientId=clientId,spotifyPending=pending.isNotEmpty(),yandexConnected=yandexToken!=null,yandexRevision=yandexGeneration,spotifyRevision=spotifyRevision,
             busy=busyCount>0)
     }
     /**
@@ -201,6 +202,7 @@ class ProviderConnections(
                 token=null;pending=PendingLogins.EMPTY;spotifyGeneration++
                 store.write("spotify_config",id);clientId=id
             }
+            spotifyRevision++
         }
     }
     /**
@@ -239,7 +241,7 @@ class ProviderConnections(
      * leave the user without a word about a login that did not finish.
      */
     fun exchangeSpotifyRedirect(raw:String):Job=scope.async(start=CoroutineStart.LAZY) {
-        try {exchange(raw)}
+        try {action {exchange(raw)}}
         catch(error:CancellationException){throw error}
         catch(error:Exception){
             val safe=if(error is SourceFailure)error else SourceFailure("Не удалось завершить подключение. Повторите действие")
@@ -290,8 +292,7 @@ class ProviderConnections(
         }
     }
     /** Cancels every pending login. A new one may be started at any time. */
-    suspend fun cancelSpotifyLogin() {
-        load()
+    suspend fun cancelSpotifyLogin()=action {
         lock.withLock {store.remove("spotify_pending");pending=PendingLogins.EMPTY}
     }
     suspend fun saveYandexToken(value:String)=action {

@@ -7,6 +7,17 @@ import java.io.File
 import java.util.UUID
 
 class LocalArtworkTest {
+    @Test fun removalOnlyTouchesValidatedAppArtwork() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=File(context.cacheDir,"artwork-removal-${UUID.randomUUID()}").apply {check(mkdirs())}
+        val isolated=object:android.content.ContextWrapper(context){override fun getFilesDir()=directory}
+        try {
+            val valid=File(directory,"artwork/${"a".repeat(64)}.img").apply {parentFile!!.mkdirs();writeText("cover")}
+            val unrelated=File(directory,"private.img").apply {writeText("private")}
+            LocalAudioMetadata.removeArtwork(isolated,unrelated.toURI().toString());assertTrue(unrelated.isFile)
+            LocalAudioMetadata.removeArtwork(isolated,valid.toURI().toString());assertFalse(valid.exists())
+        } finally {directory.deleteRecursively()}
+    }
     @Test fun partialCoverLeftByAnInterruptedScanIsReplacedWithCompleteBytes() {
         val directory=File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,"artwork-test-${UUID.randomUUID()}").apply {check(mkdirs())}
         try {

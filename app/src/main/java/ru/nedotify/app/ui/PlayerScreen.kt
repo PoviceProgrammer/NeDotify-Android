@@ -31,7 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 
 @Composable
-fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsModel:LyricsViewModel,settings:SettingsViewModel,onClose:()->Unit={}) {
+fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsModel:LyricsViewModel,settings:SettingsViewModel,onClose:()->Unit={},handleBack:Boolean=true) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val tracks by library.tracks.collectAsStateWithLifecycle()
     val lyrics by lyricsModel.lyricsState.collectAsStateWithLifecycle()
@@ -41,7 +41,7 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     val current=trackIndex[now.id]
     val queueKeys=remember(now.queue){queueItemKeys(now.queue)}
     LaunchedEffect(now.id,tab){if(tab==2 && now.id.isNotBlank())lyricsModel.loadLyrics()}
-    BackHandler(tab!=0){tab=0}
+    BackHandler(handleBack && tab!=0){tab=0}
     if(tab==0) {
         LiquidPlayerContent(now,current?.favorite,current?.let {track->{library.favorite(track)}},
             playback::shuffle,playback::previous,playback::toggle,playback::next,playback::repeat,
@@ -118,6 +118,7 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
                 contentDescription=toggleLabel(now.playing,now.buffering,now.playWhenReady)
                 if(now.buffering)stateDescription="Буферизация"
             }.clickable(enabled=hasTrack,role=Role.Button,onClick=onToggle),contentAlignment=Alignment.Center) {
+            if(now.buffering)CircularProgressIndicator(Modifier.size(48.dp),color=palette.onPrimary,strokeWidth=2.dp)
             Icon(if(pause)LiquidIcons.Pause else LiquidIcons.Play,null,Modifier.size(29.dp),
                 tint=if(hasTrack)palette.onPrimary else palette.onSurfaceVariant)
         }

@@ -26,8 +26,8 @@ class SourceContractTest {
             when(request.url.host) {
                 "soundcloud.com"->"<script src=\"https://a-v2.sndcdn.com/assets/player.js\"></script>"
                 "a-v2.sndcdn.com"->{calls.incrementAndGet();"client_id:\"abcdefghijklmnopqrstuvwxyz123456\""}
-                "api-v2.soundcloud.com"->"""{"media":{"transcodings":[{"url":"https://transcode.test/protected","format":{"protocol":"ctr-hls"}},{"url":"https://transcode.test/play","format":{"protocol":"progressive"}}]}}"""
-                "transcode.test"->{assertEquals("/play",request.url.encodedPath);"""{"url":"https://cdn.test/audio.mp3?Expires=2000000000"}"""}
+                "api-v2.soundcloud.com"->"""{"media":{"transcodings":[{"url":"https://api.soundcloud.com/protected","format":{"protocol":"ctr-hls"}},{"url":"https://api.soundcloud.com/play","format":{"protocol":"progressive"}}]}}"""
+                "api.soundcloud.com"->{assertEquals("/play",request.url.encodedPath);"""{"url":"https://cdn.test/audio.mp3?Expires=2000000000"}"""}
                 else->error("Unexpected request")
             }
         }

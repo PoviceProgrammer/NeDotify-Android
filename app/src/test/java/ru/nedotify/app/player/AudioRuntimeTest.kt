@@ -21,6 +21,13 @@ private class FakeMainThread(private val current:Boolean=true):MainThread {
 }
 
 class AudioRuntimeTest {
+    @Test fun `slow old owner release cannot clear a newer services effect capabilities`() {
+        val old=AudioRuntime.newOwner();val current=AudioRuntime.newOwner()
+        AudioRuntime.publish(AudioRuntimeStatus(sessionActive=true,eqSupported=true),FakeMainThread(),current)
+        AudioRuntime.publish(AudioRuntimeStatus(),FakeMainThread(),old)
+        assertTrue(AudioRuntime.status.value.sessionActive)
+        assertTrue(AudioRuntime.status.value.eqSupported)
+    }
     @Test fun `closing the effects clears the crossfade hint`() {
         val effects=AudioEffectsController(main=FakeMainThread())
         effects.crossfade(true)

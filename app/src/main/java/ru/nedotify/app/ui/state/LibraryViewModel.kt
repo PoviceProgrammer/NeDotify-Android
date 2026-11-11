@@ -13,6 +13,7 @@ import ru.nedotify.app.ui.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class LibraryViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
     val tracks=repository.dao.observeTracks().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
+    val trackIndex=tracks.map {rows->rows.associateBy {it.id}}.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     private val _playlistsLoaded=MutableStateFlow(false)
     val playlistsLoaded:StateFlow<Boolean> = _playlistsLoaded.asStateFlow()
     val playlists=repository.dao.playlists().onEach {_playlistsLoaded.value=true}
@@ -21,11 +22,12 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     val playlistCovers=repository.dao.playlistCovers().map {rows->rows.associate {it.playlistId to it.coverUrl}}
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     val selectedPlaylistId=savedState.getStateFlow("playlist","")
-    val libraryFilter=savedState.getStateFlow("library_filter","all")
+    val libraryFilter=savedState.getStateFlow("library_filter","playlists")
     val sort=savedState.getStateFlow("library_sort","recent")
     val discovery=DiscoveryController(repository,viewModelScope)
-    val playlistSelection=selectedPlaylistId.flatMapLatest {id->if(id.isBlank())flowOf(null) else repository.dao.observePlaylist(id)}
-        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),null)
+    val playlistSelection=selectedPlaylistId.flatMapLatest {id->
+        if(id.isBlank())flowOf(PlaylistSelection(id)) else repository.dao.observePlaylist(id).map {PlaylistSelection(id,it)}.onStart {emit(PlaylistSelection(id))}
+    }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),PlaylistSelection(""))
     init {
         savedState.get<String>("smart_playlist")?.takeIf {it.isNotBlank()}?.let(discovery::openSmart)
         viewModelScope.launch {discovery.selectedSmartId.collect {savedState["smart_playlist"]=it.orEmpty()}}
@@ -52,3 +54,5 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     }
     fun deletePlaylist(id:String)=task {repository.dao.deletePlaylist(id);if(savedState.get<String>("playlist")==id)savedState["playlist"]=""}
 }
+
+data class PlaylistSelection(val id:String,val tracks:List<Track>?=null)

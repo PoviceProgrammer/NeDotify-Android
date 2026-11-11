@@ -34,19 +34,25 @@ import ru.nedotify.app.data.ProviderConnectionStatus
  */
 internal fun credentialSaveSettled(service:String,entered:String,status:ProviderConnectionStatus,revisionAtSave:Long):Boolean=when(service) {
     "yandex"->status.yandexConnected && status.yandexRevision!=revisionAtSave
-    "spotify"->status.spotifyConfigured && status.spotifyClientId.equals(entered.trim(),ignoreCase=true)
+    "spotify"->status.spotifyConfigured && status.spotifyRevision!=revisionAtSave && status.spotifyClientId.equals(entered.trim(),ignoreCase=true)
     else->false
+}
+
+/** Kept by ConnectionsViewModel in RAM; secret text never enters a saved-state Bundle. */
+class CredentialDraft {
+    var value by mutableStateOf("")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(String)->Unit,
-    onBeginSpotify:()->Unit,onSaveYandex:(String)->Unit,onLogout:(String)->Unit,onOpenCatalog:(String)->Unit) {
+    onBeginSpotify:()->Unit,onSaveYandex:(String)->Unit,onLogout:(String)->Unit,onOpenCatalog:(String)->Unit,
+    draft:CredentialDraft=remember {CredentialDraft()}) {
     // The editor itself survives a configuration change: the panel must not
     // close under the user because the screen was turned.
     var editor by rememberSaveable {mutableStateOf("")}
     // Credentials intentionally stay in memory only, never in a saved-state Bundle.
-    var value by remember {mutableStateOf("")}
+    var value by draft::value
     // The value is only dropped when the service has accepted it.
     var saving by rememberSaveable {mutableStateOf(false)}
     // The revision is a Long and stays unboxed: `mutableLongStateOf` needs an
@@ -94,10 +100,10 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                 Text("Укажите Client ID своего приложения в Spotify Developer Dashboard. В его настройках зарегистрируйте этот адрес возврата:",style=MaterialTheme.typography.bodySmall)
                 SelectionContainer {Text(AuthPkce.REDIRECT,style=MaterialTheme.typography.bodySmall)}
                 Text("Вход откроется в браузере. Client secret не требуется. Доступ зависит от ограничений вашего приложения Spotify.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(64)},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             } else {
                 Text("Введите собственный OAuth-токен Яндекс Музыки. Пароль от аккаунта вводить не нужно. Доступ к полным записям зависит от аккаунта и подписки.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(8192)},label={Text("OAuth-токен")},singleLine=true,
+                OutlinedTextField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
                     visualTransformation=if(revealed)VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),
                     trailingIcon={IconButton({revealed=!revealed}){Icon(if(revealed)Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -111,7 +117,7 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         }},confirmButton={TextButton({
             // The value is kept until the service has accepted it.
             val entered=value.trim();val service=editor
-            revision=if(service=="yandex")status.yandexRevision else 0L
+            revision=if(service=="yandex")status.yandexRevision else status.spotifyRevision
             saving=true
             if(service=="spotify")onConfigureSpotify(entered) else onSaveYandex(entered)
         },enabled=value.isNotBlank() && !status.busy){Text("Сохранить")}},

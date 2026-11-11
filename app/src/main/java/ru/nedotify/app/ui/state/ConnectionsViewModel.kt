@@ -9,6 +9,7 @@ import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.*
 
 class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
+    val credentialDraft=CredentialDraft()
     val connections=repository.providers.status
     private val _catalog=MutableStateFlow(CatalogBrowserState(provider=savedState.get<String>("catalog_provider").orEmpty(),query=savedState.get<String>("catalog_query").orEmpty()))
     val catalog=_catalog.asStateFlow()
@@ -49,7 +50,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         catalogJob?.cancel()
         _catalog.value=CatalogBrowserState(provider=provider,title=if(provider=="spotify")"Spotify" else "Яндекс Музыка")
         applyCatalogImportState(catalogImports.state.value)
-        catalogPlaylists()
+        if(!_catalog.value.let {it.importing || it.importPaused})catalogPlaylists()
     }
     fun dismissCatalog() {savedState["catalog_provider"]="";if(catalogPlayback)app.playbackConnection.cancelCatalog(this);catalogGeneration++;catalogJob?.cancel();_catalog.value=CatalogBrowserState()}
     fun catalogQuery(query:String) {savedState["catalog_query"]=query.take(200);_catalog.value=_catalog.value.copy(query=query.take(200))}
@@ -125,5 +126,5 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     private fun updateCatalog(generation:Long,change:(CatalogBrowserState)->CatalogBrowserState) {
         if(generation==catalogGeneration)_catalog.value=change(_catalog.value)
     }
-    override fun onCleared() {app.playbackConnection.cancelCatalog(this);super.onCleared()}
+    override fun onCleared() {credentialDraft.value="";app.playbackConnection.cancelCatalog(this);super.onCleared()}
 }

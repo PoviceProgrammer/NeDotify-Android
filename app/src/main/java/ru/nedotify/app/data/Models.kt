@@ -83,12 +83,13 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") fun observeTracks(): kotlinx.coroutines.flow.Flow<List<Track>>
     @Query("SELECT COUNT(*) FROM tracks WHERE favorite=1") fun observeFavoriteCount():kotlinx.coroutines.flow.Flow<Int>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
+    @Query("SELECT * FROM tracks WHERE source='local' AND localUri=:uri ORDER BY addedAt,id LIMIT 1") suspend fun localTrack(uri:String):Track?
     @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun tracks(ids:List<String>):List<Track>
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun ensureTracks(tracks:List<Track>)
     @Upsert suspend fun put(track: Track)
     @Transaction suspend fun remember(track:Track) {putTrack(track)}
     @Transaction suspend fun rememberSession(track:Track,session:ListeningSession) {
-        if(DeletedTracks.isDeleted(track.id))return
+        if(DeletedTracks.isDeleted(track.id) || !DeletedTracks.accepts(session))return
         remember(track);putSession(session)
     }
     @Upsert suspend fun putAll(tracks: List<Track>)
@@ -105,7 +106,7 @@ interface LibraryDao {
         putAll(alive.map {item->item.preservingLibraryState(old[item.id],refreshLocalMetadata=true)})
     }
     @Transaction suspend fun favorite(track:Track) {
-        if(DeletedTracks.isDeleted(track.id))return
+        DeletedTracks.restore(track.id)
         ensureTracks(listOf(track));toggleFavorite(track.id)
     }
     @Query("UPDATE tracks SET favorite=NOT favorite WHERE id=:id") suspend fun toggleFavorite(id: String)
@@ -179,7 +180,7 @@ interface LibraryDao {
     @Query("SELECT COALESCE(MAX(position),-1)+1 FROM playlist_tracks WHERE playlistId=:id") suspend fun nextPosition(id:String):Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addLink(link: PlaylistTrack)
     @Transaction suspend fun addToPlaylist(playlistId: String, track: Track) {
-        if(DeletedTracks.isDeleted(track.id))return
+        DeletedTracks.restore(track.id)
         putTrack(track)
         addLink(PlaylistTrack(playlistId,track.id,nextPosition(playlistId)))
     }
@@ -191,7 +192,7 @@ interface LibraryDao {
         if(position<0 || position.toLong()+distinct.size>Int.MAX_VALUE)
             throw SourceFailure("Слишком большой плейлист")
         distinct.forEach {track->
-            if(DeletedTracks.isDeleted(track.id))return@forEach
+            DeletedTracks.restore(track.id)
             putTrack(track)
             addLink(PlaylistTrack(playlist.id,track.id,position++))
         }

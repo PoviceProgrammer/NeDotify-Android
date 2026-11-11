@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boolean=true,canGoBack:Boolean=false,
     onBack:()->Unit={},onProfile:()->Unit={},onTab:(RootTab)->Unit,
+    showProfile:Boolean=true,onSettings:(()->Unit)?=null,onPlayer:(()->Unit)?=null,
     miniPlayer:@Composable ()->Unit={},snackbar:@Composable ()->Unit={},
     insets:WindowInsets=WindowInsets.safeDrawing,modifier:Modifier=Modifier,content:@Composable ()->Unit) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -35,7 +38,9 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
                 Text(title,Modifier.weight(1f).padding(start=if(title=="NeDotify")8.dp else 0.dp),
                     style=if(title=="NeDotify")MaterialTheme.typography.titleLarge.copy(fontSize=21.sp) else MaterialTheme.typography.headlineMedium,
                     fontWeight=FontWeight.Bold)
-                IconButton(onProfile,Modifier.size(48.dp).semantics {contentDescription="Профиль"}.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha=.22f))) {
+                onSettings?.let {action->IconButton(action){Icon(Icons.Outlined.Settings,"Настройки")}}
+                onPlayer?.let {action->IconButton(action){Icon(LiquidIcons.Music,"Открыть плеер")}}
+                if(showProfile)IconButton(onProfile,Modifier.size(48.dp).semantics {contentDescription="Профиль"}.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha=.22f))) {
                     Text("N",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurface)
                 }
             }},
@@ -46,7 +51,7 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
             }}) {padding->
             Row(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
                 if(rail)NavigationRail(containerColor=Color.Transparent) {
-                    liquidTabs.forEach {(tab,label,icon)->NavigationRailItem(selectedTab==tab,{onTab(tab)},icon={Icon(icon,label)},label={Text(label)})}
+                    liquidTabs.forEach {(tab,label,icon)->NavigationRailItem(selectedTab==tab,{onTab(tab)},icon={Icon(icon,null)},label={Text(label)})}
                 }
                 Box(Modifier.testTag("liquid-content").weight(1f).fillMaxHeight()){content()}
             }
@@ -66,7 +71,7 @@ internal fun LiquidBottomNavigation(selected:RootTab,onSelect:(RootTab)->Unit) {
                 .semantics {this.selected=selected==tab}.clickable(role=Role.Tab,onClick={onSelect(tab)}).padding(vertical=5.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Icon(icon,null,Modifier.size(21.dp),tint=if(selected==tab)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(label,fontSize=11.sp,lineHeight=14.sp,fontWeight=if(selected==tab)FontWeight.SemiBold else FontWeight.Medium,
+                Text(label,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,fontWeight=if(selected==tab)FontWeight.SemiBold else FontWeight.Medium,
                     color=if(selected==tab)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

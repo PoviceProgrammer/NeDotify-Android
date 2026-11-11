@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,7 +63,7 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
             }
         }
         item { SettingsHeading("Музыка и хранилище") }
-        item { ConnectionsControls(connections, connectionsModel::configureSpotify, connectionsModel::beginSpotifyLogin, connectionsModel::saveYandexToken, connectionsModel::logoutProvider, connectionsModel::openCatalog) }
+        item { ConnectionsControls(connections, connectionsModel::configureSpotify, connectionsModel::beginSpotifyLogin, connectionsModel::saveYandexToken, connectionsModel::logoutProvider, connectionsModel::openCatalog,connectionsModel.credentialDraft) }
         item { CatalogImportSummary(connectionsModel) }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,8 +145,8 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
         if(appearance.mode=="artwork" || appearance.mode=="material")Text("В выбранной теме цвета берутся из обложки или палитры обоев Android.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("cyan" to "Голубой", "blue" to "Синий", "violet" to "Фиолетовый", "mint" to "Мятный", "system" to "Из системы").forEach { (id, title) ->
-                FilterChip(appearance.accent == id, { onAccent(id) }, label = { Text(title) },
-                    leadingIcon = { Icon(Icons.Outlined.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.red < .3f).first, modifier = Modifier.size(14.dp)) })
+                FilterChip(appearance.accent == id, { onAccent(id) }, label = { Text(title) },modifier=Modifier.heightIn(min=48.dp),
+                    leadingIcon = { Icon(Icons.Outlined.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.luminance() < .5f).first, modifier = Modifier.size(14.dp)) })
             }
         }
         if (appearance.accent == "system") Text(

@@ -21,7 +21,7 @@ internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boo
     return NowPlaying(item?.mediaId.orEmpty(),item?.mediaMetadata?.title?.toString().orEmpty(),
         item?.mediaMetadata?.artist?.toString().orEmpty(),item?.mediaMetadata?.artworkUri?.toString().orEmpty(),
         player.isPlaying,player.playbackState==Player.STATE_BUFFERING,
-        player.duration.takeIf {it!=C.TIME_UNSET}?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
+        player.duration.takeIf {it!=C.TIME_UNSET && it>=0}?:item?.mediaMetadata?.durationMs?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
         player.currentMediaItemIndex,queue,player.playWhenReady,error)
 }
 

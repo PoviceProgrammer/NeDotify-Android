@@ -20,11 +20,16 @@ import androidx.core.net.toUri
 import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,14 +37,15 @@ import android.provider.Settings
 import ru.nedotify.app.data.AuthPkce
 import ru.nedotify.app.ui.*
 import ru.nedotify.app.ui.state.*
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * The OAuth callback that was already delivered.
  *
  * The marker lives in a ViewModel on purpose: it survives a configuration
- * change - the same callback must not be delivered twice - and it does not
- * survive a process death - the callback must be delivered again, or the login
- * it belongs to is lost.
+ * change. Consumed intent data is cleared and task-history launches are ignored,
+ * so an old one-time OAuth code cannot replay after process death.
  */
 class OAuthDeliveryViewModel:ViewModel() {
     private var delivered:String?=null
@@ -48,6 +54,10 @@ class OAuthDeliveryViewModel:ViewModel() {
 }
 
 class MainActivity:ComponentActivity() {
+    private fun whenReady(action:()->Unit) {lifecycleScope.launch {
+        (application as NeDotifyApp).awaitUiBootstrap()
+        action()
+    }}
     private val home:HomeViewModel by viewModels()
     private val library:LibraryViewModel by viewModels()
     private val search:SearchViewModel by viewModels()
@@ -64,62 +74,73 @@ class MainActivity:ComponentActivity() {
     /**
      * The OAuth callback of an intent.
      *
-     * The callback is read on **every** creation of the Activity: after a
-     * process death the intent is delivered again, and the login it carries
-     * must still be finishable. The marker of the delivery lives in a
-     * ViewModel, so a rotation does not deliver the same callback twice, while
-     * a process death does.
+     * Fresh browser callbacks are read on creation and onNewIntent. Task
+     * history is not a fresh browser delivery of a one-time authorization code.
      */
     private fun readOAuth(intent:Intent) {
+        if(intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)return
         val uri=intent.data?:return
         if(!AuthPkce.isRedirect(uri.toString()))return
-        if(delivery.take(uri.toString()))connections.handleSpotifyRedirect(uri.toString())
+        whenReady {
+            if(delivery.take(uri.toString()))connections.handleSpotifyRedirect(uri.toString())
+            intent.data=null
+        }
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         readOAuth(intent)
         setContent {
+            var ready by remember {mutableStateOf(false)}
+            var musicPermissionAsked by rememberSaveable {mutableStateOf(false)}
+            LaunchedEffect(Unit) {
+                (application as NeDotifyApp).awaitUiBootstrap()
+                val persistedAsked=withContext(Dispatchers.IO) {getPreferences(MODE_PRIVATE).getBoolean("music_permission_asked",false)}
+                musicPermissionAsked=musicPermissionAsked || persistedAsked
+                ready=true
+            }
             LaunchedEffect(events) {events.openExternalUrl.collect {url->
                 val uri=url.toUri()
                 if(uri.scheme=="https" && uri.host=="accounts.spotify.com")try {startActivity(Intent(Intent.ACTION_VIEW,uri))}
                 catch(_:Exception) {events.message.value="Не удалось открыть браузер для входа"}
             }}
-            val appearance by settings.appearance.collectAsStateWithLifecycle()
+            val appearance by if(ready)settings.appearance.collectAsStateWithLifecycle() else remember {mutableStateOf(ru.nedotify.app.data.Appearance())}
             val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
-            SideEffect {
+            LaunchedEffect(dark) {
                 val bars=if(dark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle=bars,navigationBarStyle=bars)
             }
+            var documentsOpen by rememberSaveable {mutableStateOf(false)}
             val documents=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                documentsOpen=false
                 val accepted=uris.filter { uri ->
                     try {contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);true}
                     catch(_:SecurityException){false}
                 }
                 if(accepted.size!=uris.size)events.message.value="Часть файлов нельзя сохранить. Выберите их через другое хранилище"
-                transfers.importUris(accepted)
+                whenReady {transfers.importUris(accepted)}
             }
             var backupPickerOpen by rememberSaveable {mutableStateOf(false)}
             val exportBackup=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {uri->
                 backupPickerOpen=false
-                uri?.let(transfers::exportBackup)
+                uri?.let {whenReady {transfers.exportBackup(it)}}
             }
             val importBackup=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
                 backupPickerOpen=false
-                uri?.let(transfers::inspectBackup)
+                uri?.let {whenReady {transfers.inspectBackup(it)}}
             }
             var desktopOrigin by rememberSaveable {mutableStateOf("")}
             val desktopImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {uris->
                 backupPickerOpen=false
-                if(uris.isNotEmpty())transfers.inspectDesktopBackup(uris,desktopOrigin)
+                if(uris.isNotEmpty())whenReady {transfers.inspectDesktopBackup(uris,desktopOrigin)}
             }
             var avatarPickerOpen by rememberSaveable {mutableStateOf(false)}
             val avatar=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
                 avatarPickerOpen=false
                 if(uri!=null)try {
                     contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    profile.attachAvatar(uri)
+                    whenReady {profile.attachAvatar(uri)}
                 } catch(_:SecurityException) {events.message.value="Хранилище не разрешило сохранить доступ к изображению"}
             }
             LaunchedEffect(events) {events.requestAvatar.collect {
@@ -136,7 +157,7 @@ class MainActivity:ComponentActivity() {
                 if(uri!=null && trackId!=null) {
                     try {
                         contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        transfers.attachLocalFile(trackId,uri)
+                        whenReady {transfers.attachLocalFile(trackId,uri)}
                     } catch(_:SecurityException) {
                         events.message.value="Хранилище не разрешило сохранить доступ к файлу. Выберите его через другое хранилище"
                     }
@@ -153,11 +174,11 @@ class MainActivity:ComponentActivity() {
                 }
             }}
             val musicPermission=if(Build.VERSION.SDK_INT>=33)Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-            val activityPreferences=remember {getPreferences(MODE_PRIVATE)}
-            var musicPermissionAsked by rememberSaveable {mutableStateOf(activityPreferences.getBoolean("music_permission_asked",false))}
             var scanAccessDialog by rememberSaveable {mutableStateOf(false)}
             val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-                if(allowed)transfers.scan() else events.message.value="Доступ к музыке не разрешён. Можно выбрать отдельные файлы"
+                musicPermissionAsked=true
+                lifecycleScope.launch(Dispatchers.IO) {getPreferences(MODE_PRIVATE).edit {putBoolean("music_permission_asked",true)}}
+                if(allowed)whenReady {transfers.scan()} else events.message.value="Доступ к музыке не разрешён. Можно выбрать отдельные файлы"
             }
             var notificationsAsked by rememberSaveable {mutableStateOf(false)}
             val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {allowed->
@@ -168,23 +189,31 @@ class MainActivity:ComponentActivity() {
                     notificationsAsked=true;notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }}
-            if(scanAccessDialog) {
+            if(scanAccessDialog && ready) {
                 val canRequest=shouldShowRequestPermissionRationale(musicPermission) || !musicPermissionAsked
-                NeDotifyTheme(dark,appearance.accent) {
+                val dialogArtwork by remember(playback) {playback.playback.map {it.artwork}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
+                val dialogAtmosphere=rememberCoverAtmosphere(if(appearance.mode=="artwork")dialogArtwork else "",appearance.offline)
+                NeDotifyTheme(dark,appearanceAccent(appearance),dialogAtmosphere?.accent) {
                 AlertDialog(onDismissRequest={scanAccessDialog=false},title={Text("Доступ к музыке")},
                     text={Text(if(canRequest)"Разрешите доступ к аудио, чтобы найти музыку в хранилище. Отдельные файлы можно выбрать без этого разрешения." else "Android больше не показывает запрос. Разрешите доступ к музыке в настройках приложения или выберите отдельные файлы.")},
                     confirmButton={TextButton({
                         scanAccessDialog=false
                         if(canRequest) {
-                            musicPermissionAsked=true;activityPreferences.edit {putBoolean("music_permission_asked",true)}
-                            permission.launch(musicPermission)
+                            try {permission.launch(musicPermission)}
+                            catch(_:Exception) {events.message.value="Не удалось запросить доступ к музыке"}
                         } else try {startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))}
                         catch(_:Exception) {events.message.value="Не удалось открыть настройки Android"}
                     }){Text(if(canRequest)"Разрешить" else "Настройки Android")}},
                     dismissButton={TextButton({scanAccessDialog=false}){Text("Отмена")}})
                 }
             }
-            MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={documents.launch(arrayOf("audio/*"))},onScan={
+            if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
+                if(!documentsOpen) {
+                    documentsOpen=true
+                    try {documents.launch(arrayOf("audio/*"))}
+                    catch(_:Exception) {documentsOpen=false;events.message.value="Не удалось открыть выбор аудиофайлов"}
+                }
+            },onScan={
                 if(ContextCompat.checkSelfPermission(this@MainActivity,musicPermission)==PackageManager.PERMISSION_GRANTED)transfers.scan()
                 else scanAccessDialog=true
             },onExportBackup={
@@ -206,6 +235,11 @@ class MainActivity:ComponentActivity() {
                     catch(_:Exception) {backupPickerOpen=false;events.message.value="Не удалось открыть выбор БД"}
                 }
             })
+            else NeDotifyTheme(true) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
+            }
         }
     }
 }

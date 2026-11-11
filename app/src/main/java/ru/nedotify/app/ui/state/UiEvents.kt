@@ -1,16 +1,23 @@
 package ru.nedotify.app.ui.state
 
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Process-wide delivery of platform requests and notices; contains no feature data. */
+class BufferedUiRequest<T>(private val channel:Channel<T> = Channel(Channel.BUFFERED)):Flow<T> by channel.receiveAsFlow() {
+    suspend fun emit(value:T) {channel.send(value)}
+    fun tryEmit(value:T):Boolean=channel.trySend(value).isSuccess
+}
+
 class UiEvents {
     val message = MutableStateFlow<String?>(null)
     val requestedRoute = MutableStateFlow<String?>(null)
-    val requestNotifications = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val requestLocalFile = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val requestAvatar = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val openExternalUrl = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val requestNotifications = BufferedUiRequest<Unit>()
+    val requestLocalFile = BufferedUiRequest<String>()
+    val requestAvatar = BufferedUiRequest<Unit>()
+    val openExternalUrl = BufferedUiRequest<String>()
     fun postMessage(text: String) { message.value = text }
     fun acknowledgeMessage(text: String) { if (message.value == text) message.value = null }
 }

@@ -31,6 +31,18 @@ class ProviderConnectionsTest {
     private fun loggedInStore(expires:Long=9_999_999)=MemoryStore().apply {
         write("spotify_config",clientId);write("spotify_token",ProviderToken("access-secret","refresh-secret",expires).json())
     }
+    @Test fun sameSpotifyConfigurationPublishesSuccessRevisionAndDirectCancelPublishesPendingFalse()=runBlocking {
+        MockWebServer().use {server->
+            server.start();val store=MemoryStore();val connection=connection(server,store)
+            connection.configureSpotify(clientId)
+            val revision=connection.status.value.spotifyRevision
+            connection.configureSpotify(clientId)
+            assertEquals(revision+1,connection.status.value.spotifyRevision)
+            connection.beginSpotifyLogin();assertTrue(connection.status.value.spotifyPending)
+            connection.cancelSpotifyLogin();assertFalse(connection.status.value.spotifyPending)
+            assertNull(connection.status.value.error);assertFalse(connection.status.value.busy)
+        }
+    }
     @Test fun `OAuth callback survives process recreation and is consumed only once`()=runBlocking {
         MockWebServer().use {server->
             server.start();val store=MemoryStore();val first=connection(server,store)

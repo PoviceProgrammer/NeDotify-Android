@@ -5,6 +5,7 @@ $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 . (Join-Path $PSScriptRoot 'SourceTasks.ps1')
 . (Join-Path $PSScriptRoot 'SourceSnapshot.ps1')
 . (Join-Path $PSScriptRoot 'SourceGatePolicy.ps1')
+. (Join-Path $PSScriptRoot 'JavaProperties.ps1')
 $passed = 0
 function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Case([string]$Name, [scriptblock]$Body) {
@@ -56,6 +57,18 @@ function Device-Report {
     }
 }
 try {
+    Case 'SDK Java properties decode Unicode and escaped Windows separators' {
+        $name = -join @(0x0410,0x0440,0x0442,0x0443,0x0440 | ForEach-Object { [char]$_ })
+        $decoded = ConvertFrom-JavaPropertyValue 'C\:\\Users\\\u0410\u0440\u0442\u0443\u0440\\AppData\\Local\\Android\\Sdk'
+        Assert-True ($decoded -ceq "C:\Users\$name\AppData\Local\Android\Sdk") 'SDK path did not decode like java.util.Properties.'
+        Assert-True ((ConvertFrom-JavaPropertyValue 'D\:/Android/Sdk') -ceq 'D:/Android/Sdk') 'Escaped colon changed.'
+        Must-Throw { ConvertFrom-JavaPropertyValue '\u12xz' }
+    }
+    Case 'catalog check returns zero in a fresh PowerShell process' {
+        $hostPath = (Get-Process -Id $PID).Path
+        & $hostPath -NoProfile -File (Join-Path $PSScriptRoot 'check-catalog-lock.ps1') -ProjectRoot $ProjectRoot | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'Catalog check did not return success.'
+    }
     Fixture-File 'design/design-tokens.json' ([IO.File]::ReadAllText((Join-Path $ProjectRoot 'design/design-tokens.json')))
     Case 'generator emits deterministic CSS and Kotlin' {
         $result = Generator

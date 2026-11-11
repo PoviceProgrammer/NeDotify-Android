@@ -20,7 +20,7 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
     fun pauseDownload(id:String)=task {downloadsManager.pause(id)}
     fun resumeDownload(id:String)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.resume(id)}
     fun removeDownload(id:String)=task {
-        app.playbackConnection.pauseIfCurrent(id)
+        app.playbackConnection.prepareForOfflineRemoval(id)
         downloadsManager.remove(id)
         repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
         events.postMessage("Скачанный файл удалён")

@@ -46,7 +46,7 @@ data class AppNavigationState(
 private fun String.isCompactArgument(limit:Int):Boolean = length<=limit && none {it.isISOControl()} &&
     !contains("://") && !startsWith("data:",ignoreCase=true) && !startsWith("file:",ignoreCase=true)
 
-private fun AppDestination.isValid():Boolean = itemId.isCompactArgument(128) && filter.isCompactArgument(32) &&
+private fun AppDestination.isValid():Boolean = itemId.isCompactArgument(256) && filter.isCompactArgument(32) &&
     if(page==AppPage.COLLECTION)itemId.isNotBlank() else itemId.isEmpty()
 
 /** Bounded JSON also permits restoration on API 26 without serializing domain objects. */

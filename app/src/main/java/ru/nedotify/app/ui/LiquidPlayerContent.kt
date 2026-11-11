@@ -30,6 +30,8 @@ internal fun LiquidPlayerContent(now: NowPlaying, favorite: Boolean?, onLike: ((
         PlayerHeader(now, favorite, onLike, onQueue, onLyrics, onClose, sourceLabel)
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val availableWidth=maxWidth
+            val compact=maxHeight<560.dp
+            val artworkHeight=if(compact)(maxHeight*.22f).coerceAtLeast(72.dp) else 300.dp
             val wide = maxWidth >= 560.dp && maxHeight < 600.dp
             if (wide) {
                 Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
@@ -46,14 +48,14 @@ internal fun LiquidPlayerContent(now: NowPlaying, favorite: Boolean?, onLike: ((
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Spacer(Modifier.height(18.dp))
-                    PlayerArtwork(now, artworkPainter, Modifier.size(minOf(300.dp, (availableWidth - 48.dp).coerceAtLeast(120.dp))))
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(if(compact)8.dp else 18.dp))
+                    PlayerArtwork(now, artworkPainter, Modifier.size(minOf(300.dp, (availableWidth - 48.dp).coerceAtLeast(72.dp),artworkHeight)))
+                    Spacer(Modifier.height(if(compact)8.dp else 22.dp))
                     PlayerDetails(now, favorite, onLike)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(if(compact)4.dp else 12.dp))
                     timeline()
                     PlayerTransport(now, onShuffle, onPrevious, onToggle, onNext, onRepeat)
-                    PlayerSecondaryActions(now.id.isNotBlank(), onQueue, onLyrics)
+                    if(!compact)PlayerSecondaryActions(now.id.isNotBlank(), onQueue, onLyrics)
                     Spacer(Modifier.height(16.dp))
                 }
             }
@@ -114,8 +116,6 @@ private fun PlayerDetails(now: NowPlaying, favorite: Boolean?, onLike: (() -> Un
                 tint = if (favorite == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    now.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
 }
 
 @Composable

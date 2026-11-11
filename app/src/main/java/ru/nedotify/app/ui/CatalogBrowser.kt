@@ -33,7 +33,7 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
     onPauseImport:()->Unit = {},onResumeImport:()->Unit = {},onDiscardImport:()->Unit = {}) {
     if(state.provider.isBlank())return
     val working=state.busy || state.importing
-    Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Surface(Modifier.fillMaxWidth().widthIn(max=840.dp).fillMaxHeight(.94f).safeDrawingPadding(),
             shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.background) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
