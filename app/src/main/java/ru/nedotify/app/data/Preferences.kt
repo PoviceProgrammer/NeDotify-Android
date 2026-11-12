@@ -38,7 +38,10 @@ internal fun savedQueue(current: String?, legacy: String?): String =
     current?.takeIf { it.isNotBlank() } ?: legacy ?: ""
 
 data class Appearance(val mode: String = "artwork", val glass: Boolean = true, val offline: Boolean = false,
-    val accent: String = "cyan", val background: Boolean = true, val lyricsAutoScroll: Boolean = true)
+    val accent: String = "cyan", val background: Boolean = true, val lyricsAutoScroll: Boolean = true,
+    val reduceMotion: Boolean = false)
+
+internal enum class WelcomeGateState { LOADING, SHOW_WIZARD, SHOW_APP }
 
 /**
  * The settings of the app.
@@ -149,6 +152,9 @@ class Preferences internal constructor(
 
     val appearance: Flow<Appearance> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> appearanceOf(values) }
     val profile: Flow<UserProfile> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> profileOf(values) }
+    val favoriteArtists: Flow<List<String>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
+        normalizeFavoriteArtists(values.stringOf(PreferenceFile.SETTINGS, FAVORITE_ARTISTS).orEmpty().lines())
+    }
     val searchHistory: Flow<List<String>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
         PreferenceValues.decodeSearchHistory(values.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty())
     }
@@ -191,14 +197,74 @@ class Preferences internal constructor(
         }
     }
 
-    suspend fun accent(value: String) {
+    /** An explicit selection in Settings activates a fixed theme in the current brightness. */
+    suspend fun accent(value: String, systemDark: Boolean? = null) {
         require(value in PreferenceValues.accents)
-        write { it[ACCENT] = value }
+        write { values ->
+            values[ACCENT] = value
+            if (systemDark != null) {
+                val mode = values.stringOf(PreferenceFile.SETTINGS, MODE)
+                values[MODE] = when (mode) {
+                    "light", "dark" -> mode
+                    "material", "system" -> if (systemDark) "dark" else "light"
+                    else -> "dark"
+                }
+            }
+        }
     }
 
     suspend fun background(value: Boolean) { write { it[BACKGROUND] = value } }
 
     suspend fun lyricsAutoScroll(value: Boolean) { write { it[LYRICS_FOLLOW] = value } }
+
+    suspend fun reduceMotion(value: Boolean) { write { it[REDUCE_MOTION] = value } }
+
+    internal suspend fun resolveWelcomeGate(hasUserData: suspend () -> Boolean): WelcomeGateState {
+        queueMigration.await()
+        val done = writeLock.withLock {
+            val settings = store.data.first()
+            settings.booleanOf(PreferenceFile.SETTINGS, WELCOME_DONE)?.let { return@withLock it }
+            val existing = settings.asMap().keys.any { it in legacyWelcomeKeys } ||
+                queueStore.data.first().asMap().isNotEmpty() || hasUserData()
+            val updated = store.edit { it[WELCOME_DONE] = existing }
+            synchronized(lock) { settingsValues.value = updated }
+            existing
+        }
+        return if (done) WelcomeGateState.SHOW_APP else WelcomeGateState.SHOW_WIZARD
+    }
+
+    internal suspend fun applyWelcomeSetup(
+        appearance: Appearance, name: String, artists: List<String>, scan: Boolean, playlistRequest: String?,
+    ) {
+        write { values ->
+            values[MODE] = appearance.mode
+            values[ACCENT] = appearance.accent
+            values[GLASS] = appearance.glass
+            values[BACKGROUND] = appearance.background
+            values[LYRICS_FOLLOW] = appearance.lyricsAutoScroll
+            values[REDUCE_MOTION] = appearance.reduceMotion
+            if (name.isNotBlank()) values[NAME] = PreferenceValues.profile(name, "").name
+            values[FAVORITE_ARTISTS] = normalizeFavoriteArtists(artists).joinToString("\n")
+            if (scan) values[PENDING_SCAN] = UUID.randomUUID().toString()
+            if (playlistRequest != null) values[PENDING_PLAYLIST] = playlistRequest
+            values[WELCOME_DONE] = true
+        }
+    }
+
+    internal suspend fun markWelcomeSkipped() { write { it[WELCOME_DONE] = true } }
+    internal suspend fun queuePlaylistImport(id: String) { write { it[PENDING_PLAYLIST] = id } }
+
+    internal suspend fun pendingWelcomeWork(): Pair<String?, String?> {
+        val values = currentSettings()
+        return values[PENDING_SCAN] to values[PENDING_PLAYLIST]
+    }
+
+    internal suspend fun acknowledgeWelcomeWork(scan: String?, playlist: String?) {
+        write { values ->
+            if (scan != null && values[PENDING_SCAN] == scan) values.remove(PENDING_SCAN)
+            if (playlist != null && values[PENDING_PLAYLIST] == playlist) values.remove(PENDING_PLAYLIST)
+        }
+    }
 
     suspend fun profile(name: String, bio: String) {
         val draft = PreferenceValues.profile(name, bio)
@@ -495,7 +561,8 @@ class Preferences internal constructor(
         values.booleanOf(PreferenceFile.SETTINGS, OFFLINE) ?: false,
         values.stringOf(PreferenceFile.SETTINGS, ACCENT)?.takeIf { value -> value in PreferenceValues.accents } ?: "cyan",
         values.booleanOf(PreferenceFile.SETTINGS, BACKGROUND) ?: true,
-        values.booleanOf(PreferenceFile.SETTINGS, LYRICS_FOLLOW) ?: true)
+        values.booleanOf(PreferenceFile.SETTINGS, LYRICS_FOLLOW) ?: true,
+        values.booleanOf(PreferenceFile.SETTINGS, REDUCE_MOTION) ?: false)
 
     private fun profileOf(values: Preferences) = UserProfile(
         values.stringOf(PreferenceFile.SETTINGS, NAME) ?: "Моя музыка",
@@ -518,5 +585,12 @@ class Preferences internal constructor(
         private val AVATAR = stringPreferencesKey("profile_avatar_v1")
         private val SEARCH_HISTORY = stringPreferencesKey("search_history_v1")
         private val LOCAL_EXCLUSIONS = stringPreferencesKey("local_scan_exclusions_v1")
+        private val WELCOME_DONE = booleanPreferencesKey("welcome_done_v1")
+        private val REDUCE_MOTION = booleanPreferencesKey("reduce_motion_v1")
+        private val FAVORITE_ARTISTS = stringPreferencesKey("favorite_artists_v1")
+        private val PENDING_SCAN = stringPreferencesKey("welcome_scan_v1")
+        private val PENDING_PLAYLIST = stringPreferencesKey("welcome_playlist_v1")
+        private val legacyWelcomeKeys = setOf(MODE, ACCENT, GLASS, OFFLINE, BACKGROUND, LYRICS_FOLLOW,
+            NAME, BIO, AVATAR, SEARCH_HISTORY, LOCAL_EXCLUSIONS, QUEUE, QUEUE_V2, LEGACY_LIBRARY_ID)
     }
 }

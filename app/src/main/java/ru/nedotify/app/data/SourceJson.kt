@@ -5,7 +5,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /** A byte-limited HTTP response can still contain enough nesting to overflow a DOM parser. */
-private fun sourceJson(body:String):Any {
+internal fun sourceJson(body:String):Any {
     if(body.length>4*1024*1024)throw SourceFailure("Ответ источника слишком большой")
     var depth=0;var quoted=false;var escaped=false
     body.forEach {char->

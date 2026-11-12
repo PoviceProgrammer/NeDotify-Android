@@ -68,8 +68,10 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         Text("Музыкальные сервисы",style=MaterialTheme.typography.titleMedium)
         Text("Spotify — поиск и перенос коллекции. Для воспроизведения подбирается версия в доступном источнике. Яндекс Музыка использует ваш аккаунт и доступные ему полные записи.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Spotify · "+when {status.spotifyConnected->"подключён";status.spotifyPending->"ожидает входа";status.spotifyConfigured->"готов к входу";else->"не настроен"},
-            modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        val spotifyState=when {status.spotifyConnected->"подключён";status.spotifyPending->"ожидает входа";status.spotifyConfigured->"готов к входу";else->"не настроен"}
+        LiquidSwap(spotifyState,label="spotify-connection") { message ->
+            Text("Spotify · $message",modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedButton({value=status.spotifyClientId;editor="spotify";saving=false;revealed=false},enabled=!status.busy){Text("Client ID")}
             if(status.spotifyConnected) {
@@ -81,19 +83,21 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
             if(status.spotifyPending)TextButton({onLogout("spotify-login")},enabled=!status.busy){Text("Отменить вход")}
         }
         HorizontalDivider()
-        Text("Яндекс Музыка · "+if(status.yandexConnected)status.yandexName.ifBlank {"подключена"} else "не подключена",
-            modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        val yandexState=if(status.yandexConnected)status.yandexName.ifBlank {"подключена"} else "не подключена"
+        LiquidSwap(yandexState,label="yandex-connection") { message ->
+            Text("Яндекс Музыка · $message",modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(status.yandexConnected) {
                 Button({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
                 TextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
             } else OutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
         }
-        if(status.busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        status.error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+        LiquidReveal(status.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
     }
-    if(editor.isNotEmpty())AlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
+    if(editor.isNotEmpty())LiquidAlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
         title={Text(if(editor=="spotify")"Настройка Spotify" else "Вход в Яндекс Музыку")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(editor=="spotify") {
@@ -112,7 +116,7 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                     modifier=Modifier.fillMaxWidth().semantics {password()})
             }
             // A failed save is reported here: the dialog covers the panel.
-            status.error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+            LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
         }},confirmButton={TextButton({
             // The value is kept until the service has accepted it.

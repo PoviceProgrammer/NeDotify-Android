@@ -24,6 +24,18 @@ data class SmartRules(
             it.addedWithinDays==null && it.downloaded==null && it.unplayed==null && it.notPlayedDays==null)
             invalidRules("выберите хотя бы одно условие")
     }
+
+    /** Whether new online tracks can satisfy this rule instead of recycling only local library rows. */
+    fun supportsOnlineDiscovery(): Boolean {
+        if (favorite == true || downloaded == true || source == "local" || minListenedMs > 0L || unplayed == false) {
+            return false
+        }
+        if (notPlayedDays != null && unplayed == null && artist.isBlank() && query.isBlank() &&
+            source == null && addedWithinDays == null) {
+            return false
+        }
+        return true
+    }
     fun checked(): SmartRules {
         if (source != null && source !in setOf("local", "soundcloud", "youtube", "yandex")) invalidRules("неизвестный источник")
         if (artist.length > 200 || query.length > 200 || (artist + query).any { it < ' ' || it == '\u007f' })

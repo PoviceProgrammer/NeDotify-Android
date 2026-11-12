@@ -10,18 +10,72 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.Appearance
+import ru.nedotify.app.data.Preferences
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 class AppearanceControlsTest {
     @get:Rule val compose=createComposeRule()
+
+    @Test fun changingSavedThemeAppliesTheMatchingPaletteEvenWithWallpaperAccent() {
+        val preferences=Preferences(InstrumentationRegistry.getInstrumentation().targetContext)
+        runBlocking {
+            preferences.mode("artwork")
+            preferences.accent("system")
+        }
+        val initial=runBlocking {preferences.appearance.first()}
+        val mode=AtomicReference("")
+        var palette=Color.Unspecified to Color.Unspecified
+        var wallpaperBackground=Color.Unspecified
+        val coverAccent=Color(0xFFFFBAC8)
+        compose.setContent {
+            val scope=rememberCoroutineScope()
+            val appearance=preferences.appearance.collectAsState(initial).value
+            val context=LocalContext.current
+            val wallpaper=dynamicLightColorScheme(context)
+            NeDotifyTheme(appearance,appearanceIsDark(appearance,systemDark=false),coverAccent) {
+                val colors=MaterialTheme.colorScheme
+                SideEffect {
+                    mode.set(appearance.mode)
+                    palette=colors.background to colors.primary
+                    wallpaperBackground=wallpaper.background
+                }
+                AppearanceControls(appearance,{scope.launch {preferences.mode(it)}},{},{},{})
+            }
+        }
+
+        compose.runOnIdle {assertEquals(Color(DesignTokens.Dark.background) to coverAccent,palette)}
+        for ((label,id) in listOf("Светлая" to "light","Тёмная" to "dark","Material You" to "material","Обложка" to "artwork")) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.waitUntil(5_000) {mode.get()==id}
+            compose.onNodeWithText(label).assertIsSelected()
+            compose.runOnIdle {
+                val expected=when(id) {
+                    "light"->Color(DesignTokens.Light.background)
+                    "material"->wallpaperBackground
+                    else->Color(DesignTokens.Dark.background)
+                }
+                assertEquals(expected,palette.first)
+                if(id=="artwork")assertEquals(coverAccent,palette.second)
+            }
+        }
+    }
+
     @Test fun batteryFallbackDoesNotAccessMissingBackdrop() {
         compose.setContent {
             NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides true,LocalPowerSave provides true) {

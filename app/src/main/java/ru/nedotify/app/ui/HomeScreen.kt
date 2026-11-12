@@ -1,6 +1,16 @@
 package ru.nedotify.app.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.ui.state.*
 
@@ -15,12 +25,48 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     val downloadsState by downloads.downloadStates.collectAsStateWithLifecycle()
     val now by playback.playback.collectAsStateWithLifecycle()
     val recommendations by model.discovery.recommendation.collectAsStateWithLifecycle()
+    var openedMixId by rememberSaveable {mutableStateOf<String?>(null)}
+    var mixSort by rememberSaveable(openedMixId) {mutableStateOf("recent")}
+    var mixSortMenu by remember {mutableStateOf(false)}
     LaunchedEffect(model.discovery) {model.discovery.loadRecommendations()}
+    val openedMix=openedMixId?.let {id->recommendations.dailyMixes.firstOrNull {it.id==id}}
+    if(openedMix!=null) {
+        BackHandler {openedMixId=null}
+        val mixTracks=remember(openedMix.tracks,mixSort) {
+            when(mixSort) {
+                "title"->openedMix.tracks.sortedBy {it.title.lowercase()}
+                "artist"->openedMix.tracks.sortedWith(compareBy({it.artist.lowercase()},{it.title.lowercase()}))
+                else->openedMix.tracks
+            }
+        }
+        val downloadable=remember(mixTracks,downloadsState) {mixTracks.filter {track->track.source!="local" && track.localUri.isBlank() && downloadsState[track.id] !in setOf("complete","queued","preparing","downloading","removing")}}
+        LiquidPlaylistContent(
+            LiquidPlaylistState(openedMix.title,mixTracks,openedMix.coverUrls.firstOrNull().orEmpty(),now.id,smart=false,loading=false,shuffled=now.shuffle),
+            LiquidPlaylistActions(
+                back={openedMixId=null},
+                more={mixSortMenu=true},
+                play={mixTracks.firstOrNull()?.let {playback.play(it,mixTracks)}},
+                shuffle={if(mixTracks.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(mixTracks.random(),mixTracks)}},
+                download=if(downloadable.isEmpty())null else ({downloadable.forEach {downloads.download(it)}}),
+                sort={mixSortMenu=true},
+                playTrack={playback.play(it,mixTracks)}
+            ),
+            trackRow={track,index->LibraryTrackRow(track,library,downloads,playback,mixTracks,allowDelete=false,number=index+1)}
+        )
+        if(mixSortMenu)LiquidAlertDialog(onDismissRequest={mixSortMenu=false},title={LiquidMenuHeader("Сортировка", openedMix.title, icon = LiquidIcons.Sort)},text={Column {
+            listOf("recent" to "Порядок микса","title" to "По названию","artist" to "По исполнителю").forEach {(id,title)->
+                LiquidMenuAction(title, {mixSort=id;mixSortMenu=false}, selected = mixSort==id)
+            }
+        }},confirmButton={TextButton({mixSortMenu=false}){Text("Закрыть")}})
+        return
+    }
     val favorites=remember(tracks){tracks.filter {it.favorite}}
     val hero=tracks.firstOrNull {it.id==now.id}?:recent.firstOrNull()?:favorites.firstOrNull()?:tracks.firstOrNull()
     LiquidHomeContent(
         LiquidHomeState(hero,recent,playlists.map {LiquidPlaylistCard(it.playlist.id,it.playlist.name,it.count,covers[it.playlist.id].orEmpty())},
-            favorites,downloadsState.count {it.value=="complete"},tracks.count {it.source=="local" || it.localUri.isNotBlank()},recommendations.tracks,recommendations.loading,recommendations.error),
-        LiquidHomeActions(playback::play,onOpenPlaylist,onLibrary,onImport,onSearch,playback::startFlow,model.discovery::refreshRecommendations)
+            favorites,downloadsState.count {it.value=="complete"},tracks.count {it.source=="local" || it.localUri.isNotBlank()},
+            recommendations.tracks,recommendations.loading,recommendations.error,recommendations.dailyMixes,recommendations.description),
+        LiquidHomeActions(playback::play,onOpenPlaylist,onLibrary,onImport,onSearch,playback::startFlow,
+            model.discovery::refreshRecommendations,{openedMixId=it.id})
     )
 }

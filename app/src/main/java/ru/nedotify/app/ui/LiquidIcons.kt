@@ -29,7 +29,7 @@ object LiquidIcons {
     }
     val Play:ImageVector by lazy {
         ImageVector.Builder(name="LiquidPlay",defaultWidth=24.dp,defaultHeight=24.dp,viewportWidth=24f,viewportHeight=24f,autoMirror=false).apply {
-            addPath(pathData=PathParser().parsePathString("m8.2 4.7 12 7.3-12 7.3z").toNodes(),fill=SolidColor(Color.Black),stroke=null,strokeLineWidth=1.9f,strokeLineCap=StrokeCap.Round,strokeLineJoin=StrokeJoin.Round)
+            addPath(pathData=PathParser().parsePathString("m6.5 4.7 12 7.3-12 7.3z").toNodes(),fill=SolidColor(Color.Black),stroke=null,strokeLineWidth=1.9f,strokeLineCap=StrokeCap.Round,strokeLineJoin=StrokeJoin.Round)
         }.build()
     }
     val Pause:ImageVector by lazy {

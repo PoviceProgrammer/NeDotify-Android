@@ -68,7 +68,7 @@ data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
     val links:List<PlaylistTrack>,val history:List<ListeningSession>,val smartPlaylists:List<SmartPlaylist> = emptyList(),
     val localAliases:List<LocalTrackAlias> = emptyList(),val totalSessions:Int=history.size)
 data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0)
-data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="")
+data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="",val source:String="local",val coverUrl:String="")
 
 @Entity(tableName="offline_downloads",foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)])
 data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,val state:String="queued",
@@ -80,6 +80,9 @@ data class DownloadWithTrack(@Embedded val download:OfflineDownload,
 
 @Dao
 interface LibraryDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM tracks LIMIT 1) OR EXISTS(SELECT 1 FROM playlists LIMIT 1)")
+    suspend fun hasUserData(): Boolean
+
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") fun observeTracks(): kotlinx.coroutines.flow.Flow<List<Track>>
     @Query("SELECT COUNT(*) FROM tracks WHERE favorite=1") fun observeFavoriteCount():kotlinx.coroutines.flow.Flow<Int>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
@@ -162,7 +165,7 @@ interface LibraryDao {
     }
     @Query("UPDATE tracks SET localUri=:uri,mimeType=:mime WHERE id=:id AND source='local'")
     suspend fun attachLocal(id:String,uri:String,mime:String):Int
-    @Query("SELECT id,title,artist,album FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
+    @Query("SELECT id,title,artist,album,source,coverUrl FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
     suspend fun searchPage(limit:Int,offset:Int):List<SearchTrack>
     @Query("SELECT p.*,COUNT(pt.trackId) AS count FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId=p.id GROUP BY p.id ORDER BY p.createdAt DESC,p.id")
     fun playlists(): kotlinx.coroutines.flow.Flow<List<PlaylistWithCount>>

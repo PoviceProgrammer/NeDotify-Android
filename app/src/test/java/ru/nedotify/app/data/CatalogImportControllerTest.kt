@@ -32,6 +32,32 @@ class CatalogImportControllerTest {
         assertEquals(listOf("youtube:a"),committed);assertNull(controller.state.value.error)
     }
 
+    @Test fun aStagedLinkResumesItsOwnCheckpointWithoutResolvingCommittedTracks() = runTest {
+        fun youtube(id: String) = CatalogTrack("youtube", id, "Title $id", listOf("Artist"),
+            pageUrl = "https://music.youtube.com/watch?v=$id")
+        val rows = listOf(youtube("video000001"), youtube("video000002"))
+        val request = CatalogImportCheckpoint("link-import", "youtube", "Imported", rows)
+        val journal = MemoryJournal().apply {
+            value = request.copy(next = 1, accepted = setOf(rows.first().key))
+        }
+        val resolved = mutableListOf<String>()
+        val controller = CatalogImportController(backgroundScope, journal, {
+            resolved += it.id
+            it.directPlaylistTrack()
+        }, { checkpoint, track ->
+            assertEquals(request.playlistId, checkpoint.playlistId)
+            assertEquals(rows.last().key, track.id)
+        })
+
+        val job = controller.startLink(request)
+        assertNull(controller.startLink(request))
+        runCurrent()
+        assertTrue(job?.isCompleted == true)
+        assertEquals(listOf(rows.last().id), resolved)
+        assertEquals(2, controller.state.value.completed)
+        assertNull(journal.value)
+    }
+
     @Test fun immediateStartAfterDiscardWaitsForTheDiscardAndKeepsNewJournal()=runTest {
         val journal=MemoryJournal().apply {value=CatalogImportCheckpoint("saved","spotify","Saved",listOf(item("a")))}
         val committed=mutableListOf<String>()

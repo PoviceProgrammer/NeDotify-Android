@@ -64,14 +64,14 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                 ReportPeriod.entries.forEach {value->FilterChip(period==value,{model.selectReportPeriod(value)},label={Text(reportPeriodLabel(value))})}
             }
         }
-        if(state.busy) item {
-            Column(Modifier.fillMaxWidth().glass().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        if(state.busy) item(key="profile-loading") {
+            Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 LinearProgressIndicator(Modifier.fillMaxWidth());Text("Считаем время прослушивания…",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else if(state.error!=null) item {EmptyState("Статистика недоступна",state.error.orEmpty(),"Повторить",model::retryReport)}
+        } else if(state.error!=null) item(key="profile-error") {LiquidListItem {EmptyState("Статистика недоступна",state.error.orEmpty(),"Повторить",model::retryReport)}}
         else if(report!=null) {
-            item {
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+            item(key="profile-totals") {
+                BoxWithConstraints(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth()) {
                     if(maxWidth<330.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale>=1.5f)Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         ProfileStatTile("Минут прослушано",(report.totalMs/60_000).toString(),Icons.Outlined.Headphones,Modifier.fillMaxWidth())
                         ProfileStatTile("Любимых треков",favoriteCount.toString(),Icons.Outlined.FavoriteBorder,Modifier.fillMaxWidth()){onLibrary("favorites")}
@@ -84,11 +84,11 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                 }
                 Text("Любимые и плейлисты — вся коллекция",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=7.dp))
             }
-            if(report.sessions==0) item {
-                EmptyState("Здесь появится ваша музыка","Слушайте треки: статистика считает фактически прослушанное время. Перемотка не добавляет минуты.","Открыть библиотеку",{onLibrary("all")})
+            if(report.sessions==0) item(key="profile-empty") {
+                LiquidListItem {EmptyState("Здесь появится ваша музыка","Слушайте треки: статистика считает фактически прослушанное время. Перемотка не добавляет минуты.","Открыть библиотеку",{onLibrary("all")})}
             } else {
-                item {
-                    Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                item(key="profile-chart") {
+                    Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         Text("В ритме музыки",style=MaterialTheme.typography.titleMedium)
                         Text("${report.sessions} прослушиваний · ${report.uniqueTracks} треков · ${report.completedSessions} завершённых",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         ReportComparison(report.previousMs,report.changePercent)
@@ -96,10 +96,10 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                     }
                 }
                 if(report.topTracks.isNotEmpty()) {
-                    item {Text("Топ треков",style=MaterialTheme.typography.titleLarge)}
+                    item(key="profile-top-heading") {LiquidListItem {Text("Топ треков",style=MaterialTheme.typography.titleLarge)}}
                     val topQueue=report.topTracks.map {it.track}
                     items(report.topTracks.take(5),key={"top:${it.track.id}"}) {ranked->
-                        Row(Modifier.fillMaxWidth().glass(14.dp).clickable {playback.play(ranked.track,topQueue)}.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass(14.dp).clickable {playback.play(ranked.track,topQueue)}.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
                             Cover(ranked.track.coverUrl,Modifier.size(48.dp))
                             Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                                 Text(ranked.track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
@@ -110,8 +110,8 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                         }
                     }
                 }
-                if(report.topArtists.isNotEmpty()) item {
-                    Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                if(report.topArtists.isNotEmpty()) item(key="profile-top-artists") {
+                    Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text("Топ исполнителей",style=MaterialTheme.typography.titleMedium)
                         report.topArtists.take(5).forEachIndexed {index,artist->
                             Row(verticalAlignment=Alignment.CenterVertically) {
@@ -133,11 +133,11 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
             }
         }
         if(!state.busy && state.error==null && report?.history?.isNotEmpty()==true) {
-            item {Text("История прослушивания",style=MaterialTheme.typography.titleLarge)}
+            item(key="profile-history-heading") {LiquidListItem {Text("История прослушивания",style=MaterialTheme.typography.titleLarge)}}
             val queue=report.history.mapNotNull {it.track}.distinctBy {it.id}
             items(report.history.take(historyLimit),key={"history:${it.session.id}"}) {entry->
                 val track=entry.track
-                Column(Modifier.fillMaxWidth().glass(14.dp).then(if(track!=null)Modifier.clickable {playback.play(track,queue)} else Modifier).padding(13.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass(14.dp).then(if(track!=null)Modifier.clickable {playback.play(track,queue)} else Modifier).padding(13.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                     Text(track?.title?:"Трек удалён из библиотеки",maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
                     if(track!=null)Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${historyDate(entry.session.startedAt)} · ${listeningTime(entry.session.listenedMs)} прослушано",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -153,7 +153,7 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
         val startedAt=rememberSaveable {saving.revision}
         val draft=ProfileDraft.of(name,bio)
         LaunchedEffect(saving.revision) {if(saving.revision>startedAt)editing=false}
-        AlertDialog(onDismissRequest={if(!saving.busy)editing=false},title={Text("Мой профиль")},text={
+        LiquidAlertDialog(onDismissRequest={if(!saving.busy)editing=false},title={Text("Мой профиль")},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(name,{name=ProfileDraft.of(it,bio).name},label={Text("Имя")},enabled=!saving.busy,singleLine=true,modifier=Modifier.fillMaxWidth(),supportingText={Text("${name.length}/40")})
                 OutlinedTextField(bio,{bio=ProfileDraft.of(name,it).bio},label={Text("О себе")},enabled=!saving.busy,minLines=2,maxLines=4,modifier=Modifier.fillMaxWidth(),supportingText={Text("${bio.length}/160")})

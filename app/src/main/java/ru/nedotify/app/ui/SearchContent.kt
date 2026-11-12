@@ -1,0 +1,261 @@
+package ru.nedotify.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ru.nedotify.app.data.*
+
+data class LiquidSearchState(
+    val query: String = "",
+    val section: SearchSection? = null,
+    val result: SearchState = SearchState(),
+    val history: List<String> = emptyList(),
+    val offline: Boolean = false,
+    val discoveries: List<Track> = emptyList(),
+)
+
+data class LiquidSearchActions(
+    val query: (String) -> Unit,
+    val submit: (String) -> Unit,
+    val clearHistory: () -> Unit,
+    val removeHistory: (String) -> Unit,
+    val play: (Track, List<Track>) -> Unit,
+    val openCatalog: (CatalogHit) -> Unit = {},
+    val showMore: (SearchSection) -> Unit = {},
+    val openDiscovery: (Track) -> Unit = {},
+    val retry: () -> Unit = {},
+)
+
+@Composable
+fun LiquidSearchContent(
+    state: LiquidSearchState,
+    actions: LiquidSearchActions,
+    modifier: Modifier = Modifier,
+    cover: @Composable (String, Modifier) -> Unit = { url, mod -> Cover(url, mod) },
+    listState: LazyListState = rememberLazyListState(),
+    trackRow: (@Composable (Track, List<Track>, Boolean) -> Unit)? = null,
+) {
+    val groups = remember(state.result.hits) { state.result.hits.groupBy { it.section } }
+    val queue = remember(state.result.hits) { state.result.hits.filterIsInstance<MusicSearchHit.Recording>().map { it.track } }
+    val row: @Composable (MusicSearchHit, Boolean) -> Unit = { hit, promoted ->
+        when (hit) {
+            is MusicSearchHit.Recording -> {
+                if (trackRow != null) trackRow(hit.track, queue, promoted)
+                else LiquidTrackListRow(hit.track, onPlay = { actions.play(hit.track, queue) }, onMore = null, cover = cover)
+            }
+            is MusicSearchHit.Catalog -> SearchCatalogRow(hit.entry, promoted, cover) { actions.openCatalog(hit.entry) }
+        }
+    }
+
+    Column(modifier.fillMaxSize()) {
+        SearchField(state.query, state.section == null, actions)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
+        ) {
+            if (state.offline) item(key = "offline") {
+                Text("Офлайн · музыка на устройстве", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+            }
+            if (state.query.isBlank() && state.section == null) {
+                searchLanding(state, actions, cover)
+            } else {
+                val hits = if (state.section == null) state.result.hits else groups[state.section].orEmpty()
+                if (state.section == null) {
+                    hits.firstOrNull()?.let { best ->
+                        item(key = "best-heading") { LiquidSectionHeading("Лучший результат") }
+                        item(key = "best") { row(best, true) }
+                    }
+                    SearchSection.entries.forEach { section ->
+                        val results = groups[section].orEmpty()
+                        if (results.isNotEmpty()) {
+                            item(key = "heading:${section.name}") {
+                                Box(Modifier.padding(top = 8.dp)) {
+                                    LiquidSectionHeading(section.label, "Показать больше") { actions.showMore(section) }
+                                }
+                            }
+                            searchRows(results.take(section.previewSize), row)
+                        }
+                    }
+                } else {
+                    searchRows(hits, row)
+                }
+                if (state.result.busy) item(key = "loading") { SearchSkeleton() }
+                state.result.error?.let { error ->
+                    item(key = "error") { EmptyState("Поиск не завершён", error, "Повторить", actions.retry) }
+                }
+                state.result.warning?.let { warning ->
+                    item(key = "warning") {
+                        Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp))
+                        TextButton(actions.retry) { Text("Повторить поиск") }
+                    }
+                }
+                if (!state.result.busy && state.result.error == null && hits.isEmpty()) item(key = "empty") {
+                    EmptyState("Ничего не найдено", if (state.section == null) "Попробуйте другое название или имя."
+                        else "По этому запросу в разделе пока нет результатов.")
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.searchRows(hits: List<MusicSearchHit>, row: @Composable (MusicSearchHit, Boolean) -> Unit) {
+    items(hits, key = { hit ->
+        when (hit) {
+            is MusicSearchHit.Recording -> "track:${hit.track.id}"
+            is MusicSearchHit.Catalog -> "${hit.section.name}:${hit.entry.key}"
+        }
+    }) { hit ->
+        Box(Modifier.animateItem(LiquidItemIn, LiquidPlacement, LiquidItemOut)) { row(hit, false) }
+    }
+}
+
+@Composable
+private fun SearchField(query: String, editable: Boolean, actions: LiquidSearchActions) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(min = 50.dp)
+            .clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .65f))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f), shape)
+            .padding(start = 14.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(LiquidIcons.Search, null, Modifier.size(22.dp))
+        if (editable) {
+            BasicTextField(query, actions.query, modifier = Modifier.weight(1f).padding(vertical = 12.dp)
+                .semantics { contentDescription = "Поиск музыки" }, singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { actions.submit(query) }),
+                decorationBox = { field ->
+                    Box {
+                        if (query.isBlank()) Text("Что хочешь послушать?", style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        field()
+                    }
+                },
+            )
+            if (query.isNotEmpty()) IconButton({ actions.query("") }) {
+                Icon(LiquidIcons.Close, "Очистить запрос", Modifier.size(20.dp))
+            }
+        } else Text(query, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun LazyListScope.searchLanding(
+    state: LiquidSearchState,
+    actions: LiquidSearchActions,
+    cover: @Composable (String, Modifier) -> Unit,
+) {
+    item(key = "history-heading") {
+        LiquidSectionHeading("Недавно искали", "Очистить".takeIf { state.history.isNotEmpty() }, actions.clearHistory)
+    }
+    items(state.history, key = { "history:$it" }) { query ->
+        Row(Modifier.animateItem(LiquidItemIn, LiquidPlacement, LiquidItemOut).fillMaxWidth().heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(LiquidIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton({ actions.removeHistory(query) }) {
+                Icon(LiquidIcons.Close, "Удалить запрос «$query»", Modifier.size(19.dp))
+            }
+        }
+    }
+    if (state.history.isEmpty()) item(key = "no-history") { SearchHint("Здесь появятся ваши поисковые запросы.") }
+    item(key = "library-heading") { LiquidSectionHeading("Из вашей музыки") }
+    if (state.discoveries.isEmpty()) item(key = "no-music") { SearchHint("Добавьте музыку в библиотеку, чтобы видеть её здесь.") }
+    items(state.discoveries.chunked(2), key = { "discovery:${it.first().id}" }) { pair ->
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            pair.forEach { track ->
+                LiquidDiscoveryCard(track.title, track.coverUrl, Modifier.weight(1f), { actions.openDiscovery(track) }, cover)
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SearchHint(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
+
+@Composable
+private fun SearchCatalogRow(hit: CatalogHit, promoted: Boolean, cover: @Composable (String, Modifier) -> Unit, onOpen: () -> Unit) {
+    val album = hit as? CatalogAlbum
+    val detail = album?.let {
+        val metadata = it.metadata()
+        if (it.type == ReleaseType.ALBUM && it.trackCount != null) "Альбом · $metadata" else metadata
+    }.orEmpty()
+    val shape = RoundedCornerShape(10.dp)
+    val size = if (promoted) 64.dp else 48.dp
+    Row(Modifier.fillMaxWidth().clip(shape)
+        .background(if (promoted) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .72f)
+            else androidx.compose.ui.graphics.Color.Transparent)
+        .clickable(role = Role.Button, onClick = onOpen).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        cover(hit.artwork, Modifier.size(size).clip(if (hit is CatalogArtist) CircleShape else shape))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(hit.title, Modifier.weight(1f, fill = false), fontWeight = FontWeight.Bold,
+                    style = if (promoted) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (hit is CatalogArtist && hit.verified) VerifiedArtist(16.dp)
+            }
+            if (album != null && album.artistLabel.isNotBlank()) SearchCaption(album.artistLabel)
+            SearchCaption(if (album == null) "Исполнитель" else if (detail.isNotBlank()) detail else "Релиз")
+        }
+        Icon(LiquidIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SearchCaption(text: String) = Text(text, style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+@Composable
+private fun SearchSkeleton() {
+    val shade = MaterialTheme.colorScheme.onSurface.copy(alpha = .09f)
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = "Ищем музыку" }.padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(3) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(46.dp).background(shade, RoundedCornerShape(9.dp)))
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Box(Modifier.fillMaxWidth(.65f).height(12.dp).background(shade, CircleShape))
+                    Box(Modifier.fillMaxWidth(.4f).height(9.dp).background(shade, CircleShape))
+                }
+            }
+        }
+    }
+}

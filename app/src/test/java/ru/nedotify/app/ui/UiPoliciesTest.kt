@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.*
 import org.junit.Test
 import ru.nedotify.app.data.LrcLine
+import ru.nedotify.app.data.LyricWord
 
 class UiPoliciesTest {
     @Test fun internalArtworkIsAllowedOfflineOnlyInsideThePrivateArtworkDirectory() {
@@ -138,5 +139,25 @@ class UiPoliciesTest {
             assertNotEquals("$dark surfaceVariant",baseline.surfaceVariant,colors.surfaceVariant)
             assertNotEquals("$dark outlineVariant",baseline.outlineVariant,colors.outlineVariant)
         }
+    }
+
+    @Test fun `word progress interpolates explicit intervals without guessing open endings`() {
+        assertEquals(0f,wordHighlightProgress(1_000L,1_500L,999L),0.0001f)
+        assertEquals(0f,wordHighlightProgress(1_000L,1_500L,1_000L),0.0001f)
+        assertEquals(0.5f,wordHighlightProgress(1_000L,1_500L,1_250L),0.0001f)
+        assertEquals(1f,wordHighlightProgress(1_000L,1_500L,1_500L),0.0001f)
+        assertEquals(1f,wordHighlightProgress(1_000L,1_500L,2_000L),0.0001f)
+        // Open-ended word timestamp snaps at start time instead of guessing duration.
+        assertEquals(0f,wordHighlightProgress(1_000L,-1L,999L),0.0001f)
+        assertEquals(1f,wordHighlightProgress(1_000L,-1L,1_000L),0.0001f)
+    }
+
+    @Test fun `word range alignment maps contiguous and space-separated words safely`() {
+        val contiguous=LrcLine(0,"Bingo baby",words=listOf(LyricWord(0,500,"Bingo "),LyricWord(500,1000,"baby")))
+        assertEquals(listOf(WordCharRange(0,6,0,500),WordCharRange(6,10,500,1000)),alignWordsToLine(contiguous))
+        val separated=LrcLine(0,"Bingo baby",words=listOf(LyricWord(0,400,"Bingo"),LyricWord(500,1000,"baby")))
+        assertEquals(listOf(WordCharRange(0,5,0,400),WordCharRange(6,10,500,1000)),alignWordsToLine(separated))
+        val mismatched=LrcLine(0,"Different",words=listOf(LyricWord(0,500,"Missing")))
+        assertTrue(alignWordsToLine(mismatched).isEmpty())
     }
 }

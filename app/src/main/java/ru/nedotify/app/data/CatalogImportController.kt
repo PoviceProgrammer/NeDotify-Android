@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class CatalogImportState(val provider:String="",val title:String="",val importing:Boolean=false,
     val paused:Boolean=false,val completed:Int=0,val total:Int=0,val unavailable:Int=0,
@@ -72,7 +73,7 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     @Synchronized fun start(provider:String,title:String,items:List<CatalogTrack>) {
         if(job?.isActive==true){output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return}
         if(discarding?.isActive!=true && checkpoint!=null){output.value=output.value.copy(error="Сначала продолжите или завершите сохранённый импорт",errorCode=null);return}
-        if(provider !in setOf("spotify","yandex") || items.isEmpty() || items.any {it.provider!=provider}){
+        if(provider !in setOf("spotify","yandex","youtube","soundcloud") || items.isEmpty() || items.any {it.provider!=provider}){
             output.value=output.value.copy(provider=provider,error="Выберите список треков одного сервиса",errorCode=null);return}
         // The cap is 500 items: 1000 is the worst-case number of provider *searches*
         // (500 items times two searchers), not a number of items.
@@ -91,6 +92,16 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     @Synchronized fun resume() {
         enqueue({checkpoint ?: throw SourceFailure("Нет сохранённого импорта")})
     }
+
+    @Synchronized internal fun startLink(request: CatalogImportCheckpoint): Job? =
+        enqueue({
+            val current = checkpoint
+            when {
+                current?.playlistId == request.playlistId -> current
+                current != null -> throw SourceFailure("Сначала продолжите или завершите сохранённый импорт")
+                else -> request.also { journal.write(it); checkpoint = it }
+            }
+        })
 
     @Synchronized fun pause() {job?.cancel()}
 
@@ -112,8 +123,8 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
         }
     }
 
-    private fun enqueue(select:()->CatalogImportCheckpoint,notice:String?=null) {
-        if(job?.isActive==true) {output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return}
+    private fun enqueue(select:()->CatalogImportCheckpoint,notice:String?=null): Job? {
+        if(job?.isActive==true) {output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return null}
         val pendingDiscard=discarding
         job=scope.launch(start=CoroutineStart.LAZY) {
             initialized.await()
@@ -150,6 +161,7 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                 }
             }
         }.also {it.start()}
+        return job
     }
 
     /**
@@ -218,8 +230,11 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                 FileCatalogImportJournal(File(repository.context.filesDir,"catalog-import-v1.json")),
                 resolve={item->
                     if(repository.preferences.appearance.first().offline)throw CatalogImportBlocked("Включён офлайн-режим. Импорт приостановлен")
-                    val track=if(item.provider=="yandex")repository.providers.yandex.playable(item)
-                    else CatalogMatcher.resolve(item,listOf(repository.soundCloud::search,repository.youtube::search)) {repository.resolve(it);Unit}
+                    val track=when (item.provider) {
+                        "yandex" -> repository.providers.yandex.playable(item)
+                        "youtube", "soundcloud" -> item.directPlaylistTrack()
+                        else -> CatalogMatcher.resolve(item,listOf(repository.soundCloud::search,repository.youtube::search)) {repository.resolve(it);Unit}
+                    }
                     if(item.provider=="yandex")repository.resolve(track)
                     track
                 },commit={request,track->repository.dao.importPlaylist(Playlist(request.playlistId,request.title,request.createdAt),listOf(track))},
@@ -230,6 +245,19 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                 })
         }
     }
+}
+
+internal fun CatalogTrack.directPlaylistTrack(): Track {
+    val link = pageUrl.toHttpUrlOrNull()
+    val valid = link != null && link.isHttps && link.port == 443 && link.username.isEmpty() && link.password.isEmpty() &&
+        when (provider) {
+            "youtube" -> id.matches(Regex("[A-Za-z0-9_-]{11}")) && link.host == "music.youtube.com" &&
+                link.encodedPath == "/watch" && link.queryParameter("v") == id
+            "soundcloud" -> id.matches(Regex("[0-9]{1,24}")) && link.host in setOf("soundcloud.com", "www.soundcloud.com")
+            else -> false
+        }
+    if (!valid || title.isBlank()) throw SourceFailure("У трека отсутствует корректная ссылка")
+    return Track(key, title, artist.ifBlank { "Неизвестный исполнитель" }, album, durationMs, provider, id, pageUrl, coverUrl = coverUrl)
 }
 
 internal class FileCatalogImportJournal(private val file:File):CatalogImportJournal {

@@ -1,5 +1,7 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,6 +9,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -42,7 +47,9 @@ internal fun ProfileStatTile(title:String,value:String,icon:ImageVector,modifier
     Column(modifier.glass(14.dp).then(if(onClick!=null)Modifier.clickable(onClick=onClick) else Modifier).padding(12.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Icon(icon,null,tint=Blue,modifier=Modifier.size(27.dp))
-        Text(value,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+        LiquidSwap(value,label="profile-stat") { count ->
+            Text(count,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+        }
         Text(title,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -79,14 +86,22 @@ internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifie
     val muted=MaterialTheme.colorScheme.outline.copy(alpha=.4f)
     val format=chartDateFormat
     val description=days.joinToString("; ") {"${format.format(it.date)}: ${listeningTime(it.listenedMs)}"}
+    val max=days.maxOf {it.listenedMs}.coerceAtLeast(1L)
+    val heights=days.mapIndexed { index, day ->
+        key(day.date) {
+            val height=remember { Animatable(0f) }
+            val target=(day.listenedMs.toDouble()/max).toFloat()
+            LaunchedEffect(target) { height.animateTo(target,tween(370,index*7,LiquidEase)) }
+            height.asState()
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         Text(if(daily.size>30)"Последние 30 дней" else "По дням",style=MaterialTheme.typography.labelMedium)
         Canvas(Modifier.fillMaxWidth().height(112.dp).padding(top=12.dp).semantics {contentDescription=description}) {
-            val max=days.maxOf {it.listenedMs}.coerceAtLeast(1L)
             val step=size.width/days.size
             val width=(step*.66f).coerceAtLeast(1f)
             days.forEachIndexed {index,day->
-                val height=(day.listenedMs.toDouble()/max*size.height).toFloat().coerceAtLeast(2f)
+                val height=(heights[index].value*size.height).coerceIn(0f,size.height).coerceAtLeast(2f)
                 drawRoundRect(if(day.listenedMs>0)accent else muted,Offset(index*step+(step-width)/2,size.height-height),Size(width,height),CornerRadius(3.dp.toPx()))
             }
         }

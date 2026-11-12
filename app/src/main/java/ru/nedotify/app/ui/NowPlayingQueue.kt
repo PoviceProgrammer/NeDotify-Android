@@ -5,7 +5,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.C
 
 /** Read-only Media3 projection used by the process connection and native fixture tests. */
-internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boolean,error:String?):NowPlaying {
+internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boolean,error:String?,playbackSpeed:Float=1f):NowPlaying {
     val item=player.currentMediaItem
     val queue=if(!rebuildQueue)previous.queue else {
         val rows=ArrayList<QueueRow>(player.mediaItemCount)
@@ -22,7 +22,7 @@ internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boo
         item?.mediaMetadata?.artist?.toString().orEmpty(),item?.mediaMetadata?.artworkUri?.toString().orEmpty(),
         player.isPlaying,player.playbackState==Player.STATE_BUFFERING,
         player.duration.takeIf {it!=C.TIME_UNSET && it>=0}?:item?.mediaMetadata?.durationMs?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
-        player.currentMediaItemIndex,queue,player.playWhenReady,error)
+        player.currentMediaItemIndex,queue,player.playWhenReady,error,playbackSpeed.takeIf {it.isFinite() && it>0f}?:1f)
 }
 
 /**

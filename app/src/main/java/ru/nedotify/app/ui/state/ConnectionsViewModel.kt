@@ -31,6 +31,15 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     }
     fun configureSpotify(clientId:String)=task {repository.providers.configureSpotify(clientId)}
     private suspend fun requireOnline() {if(repository.preferences.appearance.first().offline)throw SourceFailure("Выключите офлайн-режим для подключения к сервису")}
+    internal suspend fun previewPlaylistLink(url: String): ParsedPlaylistPreview =
+        withTimeoutOrNull(45_000) { repository.playlistLinks.preview(url) }
+            ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
+
+    internal suspend fun importPlaylistLink(preview: ParsedPlaylistPreview) {
+        val id = stagePlaylist(app, preview)
+        repository.preferences.queuePlaylistImport(id)
+        if (!enqueueWelcomeWork(repository)) throw SourceFailure("Другой плейлист уже импортируется")
+    }
     fun beginSpotifyLogin()=task {requireOnline();events.openExternalUrl.emit(repository.providers.beginSpotifyLogin())}
     fun handleSpotifyRedirect(uri:String) {
         events.requestedRoute.value="settings"

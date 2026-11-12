@@ -21,6 +21,12 @@ import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import android.provider.Settings
 import ru.nedotify.app.data.AuthPkce
+import ru.nedotify.app.data.WelcomeGateState
 import ru.nedotify.app.ui.*
 import ru.nedotify.app.ui.state.*
 import kotlinx.coroutines.flow.map
@@ -67,6 +74,7 @@ class MainActivity:ComponentActivity() {
     private val lyrics:LyricsViewModel by viewModels()
     private val connections:ConnectionsViewModel by viewModels()
     private val transfers:TransfersViewModel by viewModels()
+    private val welcome:WelcomeViewModel by viewModels()
     private val events get()=(application as NeDotifyApp).uiEvents
     private val playback get()=(application as NeDotifyApp).playbackConnection
     private val delivery:OAuthDeliveryViewModel by viewModels()
@@ -91,13 +99,15 @@ class MainActivity:ComponentActivity() {
         enableEdgeToEdge()
         readOAuth(intent)
         setContent {
-            var ready by remember {mutableStateOf(false)}
+            val gate by welcome.gate.collectAsStateWithLifecycle()
+            val draft by welcome.draft.collectAsStateWithLifecycle()
+            val startupError by welcome.startupError.collectAsStateWithLifecycle()
+            val ready = gate == WelcomeGateState.SHOW_APP
             var musicPermissionAsked by rememberSaveable {mutableStateOf(false)}
             LaunchedEffect(Unit) {
-                (application as NeDotifyApp).awaitUiBootstrap()
+                welcome.load()
                 val persistedAsked=withContext(Dispatchers.IO) {getPreferences(MODE_PRIVATE).getBoolean("music_permission_asked",false)}
                 musicPermissionAsked=musicPermissionAsked || persistedAsked
-                ready=true
             }
             LaunchedEffect(events) {events.openExternalUrl.collect {url->
                 val uri=url.toUri()
@@ -105,7 +115,7 @@ class MainActivity:ComponentActivity() {
                 catch(_:Exception) {events.message.value="Не удалось открыть браузер для входа"}
             }}
             val appearance by if(ready)settings.appearance.collectAsStateWithLifecycle() else remember {mutableStateOf(ru.nedotify.app.data.Appearance())}
-            val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
+            val dark=appearanceIsDark(draft?.appearance ?: appearance,isSystemInDarkTheme())
             LaunchedEffect(dark) {
                 val bars=if(dark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)
@@ -174,6 +184,7 @@ class MainActivity:ComponentActivity() {
                 }
             }}
             val musicPermission=if(Build.VERSION.SDK_INT>=33)Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+            val welcomePermissions = rememberWelcomePermissions(this@MainActivity, musicPermission, musicPermissionAsked, events::postMessage)
             var scanAccessDialog by rememberSaveable {mutableStateOf(false)}
             val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                 musicPermissionAsked=true
@@ -193,8 +204,8 @@ class MainActivity:ComponentActivity() {
                 val canRequest=shouldShowRequestPermissionRationale(musicPermission) || !musicPermissionAsked
                 val dialogArtwork by remember(playback) {playback.playback.map {it.artwork}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
                 val dialogAtmosphere=rememberCoverAtmosphere(if(appearance.mode=="artwork")dialogArtwork else "",appearance.offline)
-                NeDotifyTheme(dark,appearanceAccent(appearance),dialogAtmosphere?.accent) {
-                AlertDialog(onDismissRequest={scanAccessDialog=false},title={Text("Доступ к музыке")},
+                NeDotifyTheme(appearance,dark,dialogAtmosphere?.accent) {
+                LiquidAlertDialog(onDismissRequest={scanAccessDialog=false},title={Text("Доступ к музыке")},
                     text={Text(if(canRequest)"Разрешите доступ к аудио, чтобы найти музыку в хранилище. Отдельные файлы можно выбрать без этого разрешения." else "Android больше не показывает запрос. Разрешите доступ к музыке в настройках приложения или выберите отдельные файлы.")},
                     confirmButton={TextButton({
                         scanAccessDialog=false
@@ -234,11 +245,25 @@ class MainActivity:ComponentActivity() {
                     try {desktopImport.launch(arrayOf("application/vnd.sqlite3","application/x-sqlite3","application/octet-stream","*/*"))}
                     catch(_:Exception) {backupPickerOpen=false;events.message.value="Не удалось открыть выбор БД"}
                 }
-            })
-            else NeDotifyTheme(true) {
-                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator()
+            }, onReopenWelcome = welcome::reopen)
+            if (gate == WelcomeGateState.LOADING) NeDotifyTheme(dark) {
+                androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                    Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        val error = startupError
+                        if (error == null) androidx.compose.material3.CircularProgressIndicator()
+                        else {
+                            Text(error)
+                            TextButton(welcome::load) { Text("Повторить") }
+                        }
+                    }
                 }
+            }
+            draft?.let { current ->
+                if (gate == WelcomeGateState.SHOW_WIZARD) WelcomeWizardScreen(welcome, current, welcomePermissions)
+                else if (ready) Dialog(
+                    onDismissRequest = welcome::skip,
+                    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+                ) { WelcomeWizardScreen(welcome, current, welcomePermissions) }
             }
         }
     }

@@ -6,6 +6,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppNavigationTest {
+    @Test fun expandedSearchRestoresItsCategoryAndBackReturnsToOverview() {
+        val root = AppNavigationState().openTabRoot(RootTab.SEARCH)
+        val expanded = root.open(AppDestination(AppPage.SEARCH_RESULTS, filter = "ALBUMS"))
+        val details = expanded.open(AppDestination(AppPage.ALBUM, "youtube:MPREb_tmsKxsTDlyL"))
+        assertEquals(details, decodeNavigation(encodeNavigation(details)))
+        assertEquals(expanded, details.back())
+        assertEquals(root, details.back().back())
+        assertEquals(root, root.open(AppDestination(AppPage.SEARCH_RESULTS, filter = "unknown")))
+    }
+    @Test fun catalogRoutesRestoreProviderIdentityAndBackStack() {
+        val search = AppNavigationState().openTabRoot(RootTab.SEARCH)
+        val artist = search.open(AppDestination(AppPage.ARTIST, "youtube:UCnAcxgRZ065f_eXK1o85c1w"))
+        val album = artist.open(AppDestination(AppPage.ALBUM, "youtube:MPREb_tmsKxsTDlyL"))
+        assertEquals(album, decodeNavigation(encodeNavigation(album)))
+        assertEquals(artist, album.back())
+        assertEquals(search, album.back().back())
+        assertEquals(search, search.open(AppDestination(AppPage.ALBUM, "youtube:VLOLAKnotanalbum")))
+    }
+    @Test fun tappingLibraryAfterSettingsOpensItsOverviewEvenFromLegacyFilteredRoots() {
+        val before=AppNavigationState().open(AppDestination(AppPage.PROFILE))
+            .open(AppDestination(AppPage.LIBRARY,filter="favorites"))
+            .open(AppDestination(AppPage.SETTINGS))
+        val restored=decodeNavigation(encodeNavigation(before))
+
+        for (navigation in listOf(restored,restored.selectTab(RootTab.HOME))) {
+            val after=navigation.openTabRoot(RootTab.LIBRARY)
+            assertEquals(RootTab.LIBRARY,after.selectedTab)
+            assertEquals(AppDestination(AppPage.LIBRARY),after.current)
+            assertEquals(navigation.stacks.getValue(RootTab.HOME),after.stacks.getValue(RootTab.HOME))
+            assertEquals(AppPage.PROFILE,after.back().current.page)
+        }
+    }
+
+    @Test fun libraryCardsKeepAnOverviewAndPlaylistBackReturnsToItsSection() {
+        val home=AppNavigationState()
+        for(filter in listOf("playlists","favorites","downloads","smart","local","all")) {
+            val section=home.openLibrarySection(filter)
+            assertEquals(RootTab.LIBRARY,section.selectedTab)
+            assertEquals(AppDestination(AppPage.LIBRARY_SECTION,filter=filter),section.current)
+            assertEquals(section,decodeNavigation(encodeNavigation(section)))
+            assertEquals(AppDestination(AppPage.LIBRARY),section.back().current)
+            assertEquals(section,section.openLibrarySection(filter))
+        }
+        val playlists=home.openLibrarySection("playlists")
+        assertEquals(playlists,playlists.open(AppDestination(AppPage.COLLECTION,"p1")).back())
+        assertEquals(home,home.openLibrarySection("unknown"))
+    }
+
     @Test fun independentTabHistorySurvivesSwitchingAndBackReturnsToItsActualParent() {
         val search=AppNavigationState().selectTab(RootTab.SEARCH)
             .open(AppDestination(AppPage.PROFILE)).open(AppDestination(AppPage.SETTINGS))

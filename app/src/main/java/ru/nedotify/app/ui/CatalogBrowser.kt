@@ -1,6 +1,7 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -34,14 +35,17 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
     if(state.provider.isBlank())return
     val working=state.busy || state.importing
     Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        Surface(Modifier.fillMaxWidth().widthIn(max=840.dp).fillMaxHeight(.94f).safeDrawingPadding(),
-            shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxWidth().widthIn(max=840.dp).fillMaxHeight(.94f).safeDrawingPadding().then(liquidEntrance()),
+            shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.surfaceContainerHigh,
+            border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     IconButton(onDismiss){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"Закрыть коллекцию")}
                     Column(Modifier.weight(1f)) {
                         Text(if(state.provider=="spotify")"Spotify" else "Яндекс Музыка",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
-                        Text(state.title,style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        LiquidSwap(state.title,label="catalog-title") { title ->
+                            Text(title,style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 OutlinedTextField(state.query,onQuery,enabled=!working,singleLine=true,label={Text("Трек или исполнитель")},
@@ -51,31 +55,31 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
                     OutlinedButton(onLiked,enabled=!working){Text("Избранное")}
                 }
                 if(state.provider=="spotify")Text("При запуске будет найдено совпадение в SoundCloud или YouTube. Версия записи может отличаться; неточные совпадения не добавляются.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                if(working)LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(state.progress.isNotBlank())Text(state.progress,style=MaterialTheme.typography.bodySmall,
-                    modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
-                if(state.importing) {
+                LiquidReveal(working) {LinearProgressIndicator(Modifier.fillMaxWidth())}
+                LiquidReveal(state.progress.isNotBlank()) {Text(state.progress,style=MaterialTheme.typography.bodySmall,
+                    modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
+                LiquidReveal(state.importing) {
                     Text("Импорт продолжится после закрытия окна. Добавленные треки сохраняются по мере обработки.",style=MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onPauseImport) {Text("Приостановить импорт")}
                         TextButton(onDiscardImport) {Text("Отменить импорт")}
                     }
                 }
-                if(state.importPaused)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                LiquidReveal(state.importPaused) {Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     Button(onResumeImport) {Text("Продолжить импорт")}
                     OutlinedButton(onDiscardImport) {Text("Отменить импорт")}
-                }
-                state.error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+                }}
+                LiquidReveal(state.error!=null) {Text(state.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
                 if(state.tracks.isNotEmpty())Button(onImport,enabled=!working && !state.importPaused,modifier=Modifier.fillMaxWidth()){Text("Импортировать список · ${state.tracks.size}")}
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    items(state.playlists.distinctBy {it.key},key={it.key}) {playlist->
+                    items(state.playlists.distinctBy {it.key},key={"playlist:${it.key}"}) {playlist->
                         ListItem(headlineContent={Text(playlist.title,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text("${playlist.count} треков")},
-                            modifier=Modifier.glass().clickable(enabled=!working){onPlaylist(playlist)})
+                            modifier=Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).glass().clickable(enabled=!working){onPlaylist(playlist)})
                     }
-                    items(state.tracks.distinctBy {it.key},key={it.key}) {track->
+                    items(state.tracks.distinctBy {it.key},key={"track:${it.key}"}) {track->
                         ListItem(headlineContent={Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                            trailingContent={IconButton({onPlay(track)},enabled=!working){Icon(Icons.Filled.PlayArrow,if(state.provider=="spotify")"Найти и воспроизвести" else "Воспроизвести")}},modifier=Modifier.glass())
+                            trailingContent={IconButton({onPlay(track)},enabled=!working){Icon(Icons.Filled.PlayArrow,if(state.provider=="spotify")"Найти и воспроизвести" else "Воспроизвести")}},modifier=Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).glass())
                     }
                     if(!working && state.tracks.isEmpty() && state.playlists.isEmpty() && state.error==null)item {
                         Text(if(state.hasSearched)"В этом списке треки не найдены. Попробуйте поиск или откройте другой список." else "Откройте плейлисты, избранное или найдите музыку.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(16.dp))

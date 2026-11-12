@@ -1,25 +1,49 @@
-# NeDotify Android
+<h1 align="center">NeDotify Android</h1>
+<p align="center"><b>Beta_Version_1 для Android 12 и новее</b><br>Локальная медиатека, онлайн-источники, рекомендации и тексты песен.</p>
 
-Самостоятельный репозиторий: https://github.com/PoviceProgrammer/NeDotify-Android.
-Новый интерфейс реализуется по этапам: [фактический прогресс](docs/implementation/PROGRESS.md),
-[владение состоянием](docs/implementation/STATE_OWNERSHIP.md), [аудит ядра](docs/audit/README.md).
-Текущий дизайн — Liquid Music v3.2.1 по архиву пользователя от 2026-11-10: [реализация](docs/ui/LIQUID_MUSIC_3_2_1.md). Compose-экраны подключены
-к отдельным владельцам состояния, общий MusicViewModel удалён. Текущие результаты
-проверок привязаны к снимку в review. 2026-11-06 разрешена debug-сборка APK
-для ручного тестирования пользователем; приёмка на устройстве ещё не выполнена.
+<p align="center">
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Скачать APK"></a>
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
+</p>
+<p align="center"><a href="#скриншоты">Интерфейс</a> · <a href="#возможности">Возможности</a> · <a href="#установка">Установка</a> · <a href="#сборка-из-исходников">Из исходников</a></p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square" alt="Android 12+">
+  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square" alt="Kotlin и Jetpack Compose">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Лицензия-MIT-24292f?style=flat-square" alt="Лицензия MIT"></a>
+</p>
 
-Нативный Kotlin / Compose / Room / Media3-порт, без Python и WebView.
-Мобильный референс: [design/reference.png](design/reference.png).
-Состояние всех этапов и ограничения: [PORTING_STATUS.md](PORTING_STATUS.md).
-Проверки исходников: [review/VALIDATION.md](review/VALIDATION.md).
+## Скриншоты
 
-**Debug APK разрешён для ручного тестирования.** Его исходный commit, SHA-256
-и параметры фиксируются в [APK.json](review/implementation/APK.json).
-Сборка: `./gradlew :app:assembleDebug`; результат — `app/build/outputs/apk/debug/app-debug.apk`.
-Это пакет `ru.nedotify.app.debug`, Android 12+. Успешная упаковка не подтверждает звук и device-приёмку.
-`Run-Android.bat` **не устанавливает** этот старый APK: `run-emulator.ps1`
-требует явный `-ApkPath` и без него завершается с ошибкой. Для тестирования
-нового кода используйте только свежий APK с известным hash.
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="screenshots/home.png" alt="Главная"><br><sub>Главная</sub></td>
+    <td width="33%" align="center"><img src="screenshots/search.png" alt="Поиск"><br><sub>Поиск</sub></td>
+    <td width="33%" align="center"><img src="screenshots/player.png" alt="Плеер"><br><sub>Плеер</sub></td>
+  </tr>
+</table>
+
+## Возможности
+
+- Преднастройка с выбором артистов для первой подборки «Для тебя».
+- Поиск треков, артистов и альбомов, локальная медиатека, онлайн-воспроизведение и офлайн-загрузки.
+- Импорт плейлистов по ссылке и импорт отдельных видео YouTube. У Spotify предпросмотр загружает список треков, а импорт добавляет только записи, для которых найден воспроизводимый источник.
+- Настраиваемое оформление, очередь, мини-плеер и синхронизированные тексты песен.
+
+## Установка
+
+1. Откройте [Beta_Version_1](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1) и скачайте `Beta_Version_1.apk` из раздела **Assets**.
+2. Откройте APK на Android 12 или новее и подтвердите установку.
+3. Запустите приложение и выберите любимых артистов в мастере преднастройки.
+
+Это тестовая сборка с идентификатором `ru.nedotify.app.debug`. Контрольная сумма и известные ограничения указаны в описании релиза.
+
+[NeDotify для Windows](https://github.com/PoviceProgrammer/NeDotify) · [Состояние Android-версии](PORTING_STATUS.md)
+
+## Сборка из исходников
+
+NeDotify Android использует Kotlin, Jetpack Compose, Room и Media3. Для сборки APK выполните `./gradlew :app:assembleDebug`. Файл появится в `app/build/outputs/apk/debug/app-debug.apk`.
+
+[Прогресс разработки](docs/implementation/PROGRESS.md) · [Дизайн Liquid Music](docs/ui/LIQUID_MUSIC_3_2_1.md) · [Проверки исходников](review/VALIDATION.md)
 
 ## Проверка исходников без APK
 

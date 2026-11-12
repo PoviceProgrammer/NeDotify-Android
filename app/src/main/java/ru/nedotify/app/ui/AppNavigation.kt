@@ -2,9 +2,14 @@ package ru.nedotify.app.ui
 
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.nedotify.app.data.CatalogKey
+import ru.nedotify.app.data.CatalogKind
+import ru.nedotify.app.data.SearchSection
 
 enum class RootTab { HOME, SEARCH, LIBRARY }
-enum class AppPage { HOME, SEARCH, LIBRARY, PROFILE, SETTINGS, DOWNLOADS, COLLECTION }
+enum class AppPage { HOME, SEARCH, LIBRARY, PROFILE, SETTINGS, DOWNLOADS, COLLECTION, LIBRARY_SECTION, ARTIST, ALBUM, SEARCH_RESULTS }
+
+private val librarySectionFilters = setOf("playlists", "favorites", "downloads", "smart", "local", "all")
 
 /** Navigation carries durable identifiers, never tracks, credentials or stream URLs. */
 data class AppDestination(val page:AppPage,val itemId:String="",val filter:String="")
@@ -23,8 +28,22 @@ data class AppNavigationState(
 
     fun selectTab(tab:RootTab):AppNavigationState=copy(selectedTab=tab)
 
+    fun openTabRoot(tab:RootTab):AppNavigationState {
+        if(tab==RootTab.LIBRARY)return open(AppDestination(AppPage.LIBRARY))
+        val root=stacks[tab]?.firstOrNull()?:AppDestination(AppPage.valueOf(tab.name))
+        return open(root)
+    }
+
+    fun openLibrarySection(filter:String):AppNavigationState {
+        if(filter !in librarySectionFilters)return this
+        val destination=AppDestination(AppPage.LIBRARY_SECTION,filter=filter)
+        if(current==destination)return this
+        return openTabRoot(RootTab.LIBRARY).open(destination)
+    }
+
     fun open(destination:AppDestination):AppNavigationState {
         if(!destination.isValid())return this
+        if(destination.page==AppPage.SEARCH_RESULTS && selectedTab!=RootTab.SEARCH)return this
         val root=RootTab.entries.firstOrNull {it.name==destination.page.name}
         if(root!=null)return copy(selectedTab=root,stacks=stacks+(root to listOf(destination)))
         val previous=stacks[selectedTab].orEmpty().ifEmpty {rootStacks().getValue(selectedTab)}
@@ -47,7 +66,14 @@ private fun String.isCompactArgument(limit:Int):Boolean = length<=limit && none 
     !contains("://") && !startsWith("data:",ignoreCase=true) && !startsWith("file:",ignoreCase=true)
 
 private fun AppDestination.isValid():Boolean = itemId.isCompactArgument(256) && filter.isCompactArgument(32) &&
-    if(page==AppPage.COLLECTION)itemId.isNotBlank() else itemId.isEmpty()
+    (page!=AppPage.LIBRARY_SECTION || filter in librarySectionFilters) &&
+    when (page) {
+        AppPage.COLLECTION -> itemId.isNotBlank()
+        AppPage.ARTIST -> CatalogKey.parse(itemId, CatalogKind.ARTIST) != null && filter.isEmpty()
+        AppPage.ALBUM -> CatalogKey.parse(itemId, CatalogKind.ALBUM) != null && filter.isEmpty()
+        AppPage.SEARCH_RESULTS -> itemId.isEmpty() && SearchSection.entries.any { it.name == filter }
+        else -> itemId.isEmpty()
+    }
 
 /** Bounded JSON also permits restoration on API 26 without serializing domain objects. */
 fun encodeNavigation(state:AppNavigationState):String {
@@ -76,6 +102,7 @@ fun decodeNavigation(raw:String):AppNavigationState=runCatching {
             val row=rows.getJSONObject(index)
             AppDestination(AppPage.valueOf(row.getString("page")),row.getString("id"),row.getString("filter")).also {
                 require(it.isValid())
+                require(it.page!=AppPage.SEARCH_RESULTS || tab==RootTab.SEARCH)
                 if(index==0)require(it.page.name==tab.name)
                 else require(it.page.name !in RootTab.entries.map(RootTab::name))
             }

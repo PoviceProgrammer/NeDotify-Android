@@ -1,6 +1,8 @@
 package ru.nedotify.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -12,14 +14,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.message
+import ru.nedotify.app.data.CatalogAlbum
+import ru.nedotify.app.data.CatalogKey
+import ru.nedotify.app.data.CatalogKind
+import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
@@ -31,14 +39,21 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     lyrics:LyricsViewModel,connections:ConnectionsViewModel,transfers:TransfersViewModel,
     playback:PlaybackConnection,events:UiEvents,
     onImport:()->Unit,onScan:()->Unit,onExportBackup:()->Unit,onImportBackup:()->Unit,
-    backupPickerOpen:Boolean=false,onImportDesktop:(String)->Unit={}) {
+    backupPickerOpen:Boolean=false,onImportDesktop:(String)->Unit={},onReopenWelcome:(()->Unit)?=null) {
     val appearance by settings.appearance.collectAsStateWithLifecycle()
     val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
     val powerSave=rememberPowerSaveMode()
+    var linkImportOpen by rememberSaveable { mutableStateOf(false) }
+    val openLinkImport = { linkImportOpen = true }
     var encodedNavigation by rememberSaveable {mutableStateOf(encodeNavigation(AppNavigationState()))}
     val navigation=remember(encodedNavigation) {decodeNavigation(encodedNavigation)}
     fun navigate(next:AppNavigationState) {encodedNavigation=encodeNavigation(next)}
     val destination=navigation.current
+    val searchActive = navigation.selectedTab == RootTab.SEARCH
+    DisposableEffect(search, searchActive) {
+        search.onActive(searchActive)
+        onDispose { search.onActive(false) }
+    }
     val screenStates=rememberSaveableStateHolder()
     val requestedRoute by events.requestedRoute.collectAsStateWithLifecycle()
     LaunchedEffect(requestedRoute) {requestedRoute?.let {route->
@@ -50,7 +65,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         when(destination.page) {
             AppPage.COLLECTION->library.openPlaylist(destination.itemId)
             AppPage.DOWNLOADS->library.setLibraryFilter("downloads")
-            AppPage.LIBRARY->library.setLibraryFilter(destination.filter.ifEmpty {"playlists"})
+            AppPage.LIBRARY,AppPage.LIBRARY_SECTION->library.setLibraryFilter(destination.filter.ifEmpty {"playlists"})
             else->Unit
         }
     }
@@ -65,13 +80,23 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     LaunchedEffect(message) {message?.let {snack.showSnackbar(it);events.acknowledgeMessage(it)}}
     val reset by settings.preferenceReset.collectAsStateWithLifecycle()
     LaunchedEffect(reset) {reset?.let {snack.showSnackbar(it.message());settings.acknowledgePreferenceReset(it)}}
-    BackHandler(navigation.canGoBack) {navigate(navigation.back())}
+    val smartOpen=destination.filter=="smart" && library.discovery.selectedSmartId.collectAsStateWithLifecycle().value!=null
+    fun goBack() {
+        val legacyLibrary=destination.page==AppPage.LIBRARY && destination.filter.isNotBlank()
+        when {
+            navigation.playerOpen -> navigate(navigation.back())
+            smartOpen -> library.discovery.closeSmart()
+            legacyLibrary -> navigate(navigation.openTabRoot(RootTab.LIBRARY))
+            else -> navigate(navigation.back())
+        }
+    }
+    BackHandler(navigation.canGoBack) {goBack()}
     var newPlaylist by rememberSaveable {mutableStateOf(false)}
     var name by rememberSaveable {mutableStateOf("")}
     val haze=remember {HazeState()}
     val openLibrary:(String)->Unit={filter->
-        library.setLibraryFilter(filter)
-        navigate(navigation.open(AppDestination(AppPage.LIBRARY,filter=filter)))
+        if(filter=="smart" && destination.filter!="smart")library.discovery.closeSmart()
+        navigate(navigation.openLibrarySection(filter))
     }
     val openPlaylist:(String)->Unit={id->
         library.openPlaylist(id)
@@ -83,75 +108,150 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     val backgroundArtwork=if(destination.page==AppPage.COLLECTION)playlistCovers[destination.itemId].orEmpty().ifBlank {nowArtwork} else nowArtwork.ifBlank {firstArtwork}
     val atmosphere=rememberCoverAtmosphere(if(appearance.background || appearance.mode=="artwork")backgroundArtwork else "",appearance.offline)
     var widePlayerVisible by rememberSaveable {mutableStateOf(true)}
-    NeDotifyTheme(dark,appearanceAccent(appearance),if(appearance.mode=="artwork")atmosphere?.accent?:Color(0xFFDFBCCD) else null) {
+    NeDotifyTheme(appearance,dark,atmosphere?.accent) {
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
             LocalOffline provides appearance.offline,LocalPowerSave provides powerSave) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val playerPane=maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp && widePlayerVisible
-                LaunchedEffect(playerPane,navigation.playerOpen) {
-                    if(playerPane && navigation.playerOpen)navigate(navigation.showPlayer(false))
-                }
-                LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),appearance.background)
-                val onOpenPlayer:()->Unit={
-                    if(maxWidth>=840.dp && maxHeight>=480.dp)widePlayerVisible=true else navigate(navigation.showPlayer())
-                }
-                LiquidAppChrome(navigation.selectedTab,title=when(destination.page){AppPage.SEARCH->"Поиск";AppPage.PROFILE->"Профиль";AppPage.SETTINGS->"Настройки";AppPage.LIBRARY,AppPage.DOWNLOADS->"Библиотека";else->"NeDotify"},
-                    showProfile=destination.page !in setOf(AppPage.PROFILE,AppPage.SETTINGS),
-                    onPlayer=if(!widePlayerVisible && maxWidth>=840.dp && maxHeight>=480.dp)onOpenPlayer else null,
-                    onSettings=if(destination.page!=AppPage.SETTINGS){{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}}else null,
-                    showHeader=destination.page!=AppPage.COLLECTION,
-                    canGoBack=destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS),onBack={navigate(navigation.back())},
-                    onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={navigate(navigation.selectTab(it))},
-                    miniPlayer={if(!playerPane)MiniPlayerHost(playback,library,onOpenPlayer)},
-                    snackbar={if(!navigation.playerOpen)SnackbarHost(snack)}) {
-                    Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            val key="${destination.page}:${destination.itemId}:${destination.filter}"
-                            SideEffect {visited.add(key)}
-                            screenStates.SaveableStateProvider(key) {
-                                when(destination.page) {
-                                    AppPage.HOME->HomeScreen(home,library,downloads,playback,onImport,{navigate(navigation.selectTab(RootTab.SEARCH))},openLibrary,openPlaylist)
-                                    AppPage.SEARCH->SearchScreen(search,library,downloads,playback)
-                                    AppPage.LIBRARY,AppPage.COLLECTION,AppPage.DOWNLOADS->LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack={navigate(navigation.back())})
-                                    AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
-                                    AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop)
+            SharedTransitionLayout(Modifier.fillMaxSize()) {
+                val playerMotion = this
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val libraryOverview=destination.page==AppPage.LIBRARY && destination.filter.isBlank()
+                    val supportsPlayerPane=!libraryOverview && maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp
+                    val playerPane=supportsPlayerPane && widePlayerVisible
+                    val playerOverlay=navigation.playerOpen && !playerPane
+                    LaunchedEffect(playerPane,navigation.playerOpen) {
+                        if(playerPane && navigation.playerOpen)navigate(navigation.showPlayer(false))
+                    }
+                    LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),appearance.background,
+                        prominentArtwork=destination.page==AppPage.HOME)
+                    val onOpenPlayer:()->Unit={
+                        if(supportsPlayerPane)widePlayerVisible=true else navigate(navigation.showPlayer())
+                    }
+                    val librarySection=destination.page==AppPage.LIBRARY_SECTION || destination.page==AppPage.DOWNLOADS ||
+                        destination.page==AppPage.LIBRARY && destination.filter.isNotBlank()
+                    val title=when(destination.page) {
+                        AppPage.SEARCH -> "Поиск"
+                        AppPage.SEARCH_RESULTS -> SearchSection.valueOf(destination.filter).label
+                        AppPage.ARTIST -> "Артист"
+                        AppPage.ALBUM -> "Альбом"
+                        AppPage.PROFILE -> "Профиль"
+                        AppPage.SETTINGS -> "Настройки"
+                        AppPage.LIBRARY, AppPage.LIBRARY_SECTION -> librarySectionTitle(destination.filter)
+                        AppPage.DOWNLOADS -> "Офлайн"
+                        else -> "NeDotify"
+                    }
+                    LiquidAppChrome(navigation.selectedTab,title=title,
+                        showProfile=destination.page !in setOf(AppPage.PROFILE,AppPage.SETTINGS),
+                        onPlayer=if(!widePlayerVisible && supportsPlayerPane)onOpenPlayer else null,
+                        onSettings=if(destination.page!=AppPage.SETTINGS){{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}}else null,
+                        showHeader=destination.page!=AppPage.COLLECTION,
+                        canGoBack=librarySection || destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS,AppPage.ARTIST,AppPage.ALBUM,AppPage.SEARCH_RESULTS),onBack=::goBack,
+                        onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={
+                            if(it==navigation.selectedTab && navigation.canGoBack) goBack()
+                            else navigate(navigation.openTabRoot(it))
+                        },
+                        modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
+                        miniPlayer={MiniPlayerHost(playback,library,onOpenPlayer,visible=!playerPane && !playerOverlay,sharedMotion=playerMotion)},
+                        snackbar={if(!navigation.playerOpen)SnackbarHost(snack)}) {
+                        Row(Modifier.fillMaxSize()) {
+                            LiquidSwap(destination,Modifier.weight(1f).fillMaxHeight(),label="app-page",
+                                direction={from,to-> if(to.page.ordinal>=from.page.ordinal)1 else -1}) { destination ->
+                                val key="${destination.page}:${destination.itemId}:${destination.filter}"
+                                SideEffect {visited.add(key)}
+                                screenStates.SaveableStateProvider(key) {
+                                    when(destination.page) {
+                                        AppPage.HOME->HomeScreen(home,library,downloads,playback,onImport,{navigate(navigation.openTabRoot(RootTab.SEARCH))},openLibrary,openPlaylist)
+                                        AppPage.SEARCH, AppPage.SEARCH_RESULTS -> SearchScreen(search, library, downloads, playback,
+                                            section = if (destination.page == AppPage.SEARCH_RESULTS) SearchSection.valueOf(destination.filter) else null,
+                                            onShowMore = { navigate(navigation.open(AppDestination(AppPage.SEARCH_RESULTS, filter = it.name))) },
+                                            onOpenPlayer = onOpenPlayer,
+                                            onOpen = { hit ->
+                                                val page = if (hit is CatalogAlbum) AppPage.ALBUM else AppPage.ARTIST
+                                                navigate(navigation.open(AppDestination(page, hit.key.toString())))
+                                            })
+                                        AppPage.ARTIST -> CatalogKey.parse(destination.itemId, CatalogKind.ARTIST)?.let { id ->
+                                            ArtistScreen(id, search, library, downloads, playback,
+                                                onSearch = { navigate(navigation.openTabRoot(RootTab.SEARCH)) }) { album ->
+                                                navigate(navigation.open(AppDestination(AppPage.ALBUM, album.toString())))
+                                            }
+                                        }
+                                        AppPage.ALBUM -> CatalogKey.parse(destination.itemId, CatalogKind.ALBUM)?.let { id ->
+                                            AlbumScreen(id, search, library, downloads, playback,
+                                                onSearch = { navigate(navigation.openTabRoot(RootTab.SEARCH)) }) { artist ->
+                                                navigate(navigation.open(AppDestination(AppPage.ARTIST, artist.toString())))
+                                            }
+                                        }
+                                        AppPage.LIBRARY,AppPage.LIBRARY_SECTION,AppPage.COLLECTION,AppPage.DOWNLOADS->
+                                            if(destination.page==AppPage.LIBRARY && destination.filter.isBlank()) LibraryOverview(openLibrary) {
+                                                LibrarySetupProgress(transfers, connections)
+                                            }
+                                            else LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack={navigate(navigation.back())},destination=destination,
+                                                playlistHeader = {
+                                                    LibrarySetupProgress(transfers, connections)
+                                                    OutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт по ссылке") }
+                                                })
+                                        AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
+                                        AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop,onReopenWelcome,openLinkImport)
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(playerPane,enter=expandHorizontally(tween(360,easing=LiquidEase),expandFrom=Alignment.End)+fadeIn(tween(240)),
+                                exit=shrinkHorizontally(tween(290,easing=LiquidEase),shrinkTowards=Alignment.End)+fadeOut(tween(170))) {
+                                Row {
+                                    VerticalDivider()
+                                    Box(Modifier.width(340.dp).fillMaxHeight()) {
+                                        var paneLyricsOpen by rememberSaveable {mutableStateOf(false)}
+                                        PlayerAtmosphere(rememberCoverAtmosphere(if(appearance.background || paneLyricsOpen)nowArtwork else "",appearance.offline),appearance.background || paneLyricsOpen,lyricsScrim=paneLyricsOpen && dark) {
+                                            PlayerScreen(playback,library,lyrics,settings,onClose={widePlayerVisible=false},handleBack=false,onLyricsVisibleChange={paneLyricsOpen=it})
+                                        }
+                                    }
                                 }
                             }
                         }
-                        if(playerPane){
-                            VerticalDivider()
-                            Box(Modifier.width(340.dp).fillMaxHeight()){PlayerScreen(playback,library,lyrics,settings,onClose={widePlayerVisible=false},handleBack=false)}
-                        }
                     }
-                }
-                if(navigation.playerOpen && !playerPane)Dialog(onDismissRequest={navigate(navigation.showPlayer(false))},
-                    properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-                    val view=androidx.compose.ui.platform.LocalView.current
-                    DisposableEffect(view,dark) {
-                        val window=(view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                        window?.let {androidx.core.view.WindowCompat.getInsetsController(it,view).apply {isAppearanceLightStatusBars=!dark;isAppearanceLightNavigationBars=!dark}}
-                        onDispose {}
-                    }
-                    val playerAtmosphere=rememberCoverAtmosphere(nowArtwork,appearance.offline)
-                    NeDotifyTheme(dark,appearanceAccent(appearance),if(appearance.mode=="artwork")playerAtmosphere?.accent else null) {
-                        Box(Modifier.fillMaxSize()) {
-                            LiquidBackdrop(playerAtmosphere,Modifier.fillMaxSize(),appearance.background)
-                            Scaffold(containerColor=Color.Transparent,contentWindowInsets=WindowInsets.safeDrawing,snackbarHost={SnackbarHost(snack)}) {padding->
-                                Box(Modifier.fillMaxSize().padding(padding)) {
-                                    PlayerScreen(playback,library,lyrics,settings,onClose={navigate(navigation.showPlayer(false))})
+                    val playerOrigin=TransformOrigin(.5f,.95f)
+                    AnimatedVisibility(playerOverlay,Modifier.fillMaxSize(),
+                        enter=slideInVertically(tween(455,easing=LiquidEase)){it/2} +
+                            scaleIn(tween(455,easing=LiquidEase),initialScale=.87f,transformOrigin=playerOrigin) + fadeIn(tween(245)),
+                        exit=slideOutVertically(tween(335,easing=LiquidEase)){it/2} +
+                            scaleOut(tween(335,easing=LiquidEase),targetScale=.87f,transformOrigin=playerOrigin) + fadeOut(tween(185,65))) {
+                        val playerAtmosphere=rememberCoverAtmosphere(nowArtwork,appearance.offline)
+                        val expandedMotion=PlayerSharedMotion(playerMotion,this)
+                        var overlayLyricsOpen by rememberSaveable {mutableStateOf(false)}
+                        NeDotifyTheme(appearance,dark,playerAtmosphere?.accent) {
+                            Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                                awaitPointerEventScope { while (true) awaitPointerEvent() }
+                            }) {
+                                PlayerAtmosphere(playerAtmosphere,appearance.background || overlayLyricsOpen,lyricsScrim=overlayLyricsOpen && dark) {
+                                    Scaffold(containerColor=Color.Transparent,contentWindowInsets=WindowInsets.safeDrawing,snackbarHost={SnackbarHost(snack)}) {padding->
+                                        Box(Modifier.fillMaxSize().padding(padding)) {
+                                            CompositionLocalProvider(LocalPlayerSharedMotion provides expandedMotion) {
+                                                PlayerScreen(playback,library,lyrics,settings,onClose={navigate(navigation.showPlayer(false))},handleBack=playerOverlay,onLyricsVisibleChange={overlayLyricsOpen=it})
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    if(newPlaylist)LiquidAlertDialog(onDismissRequest={newPlaylist=false},title={Text("Новый плейлист")},
+                        text={OutlinedTextField(name,{name=it.take(120)},label={Text("Название")},singleLine=true)},
+                        confirmButton={TextButton({library.createPlaylist(name);name="";newPlaylist=false},enabled=name.isNotBlank()){Text("Создать")}},
+                        dismissButton={TextButton({newPlaylist=false}){Text("Отмена")}})
+                    BackupPreviewHost(transfers)
+                    CatalogBrowserHost(connections)
+                    if (linkImportOpen) PlaylistLinkDialog(connections) { linkImportOpen = false }
                 }
-                if(newPlaylist)AlertDialog(onDismissRequest={newPlaylist=false},title={Text("Новый плейлист")},
-                    text={OutlinedTextField(name,{name=it.take(120)},label={Text("Название")},singleLine=true)},
-                    confirmButton={TextButton({library.createPlaylist(name);name="";newPlaylist=false},enabled=name.isNotBlank()){Text("Создать")}},
-                    dismissButton={TextButton({newPlaylist=false}){Text("Отмена")}})
-                BackupPreviewHost(transfers)
-                CatalogBrowserHost(connections)
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerAtmosphere(atmosphere:CoverAtmosphere?,enabled:Boolean,lyricsScrim:Boolean=false,content:@Composable ()->Unit) {
+    val backdrop=remember {HazeState()}
+    Box(Modifier.fillMaxSize()) {
+        LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(backdrop),enabled,prominentArtwork=true,lyricsScrim=lyricsScrim)
+        CompositionLocalProvider(LocalBackdrop provides backdrop,content=content)
     }
 }
 
@@ -163,11 +263,18 @@ internal fun RootNavigation(selected:RootTab,rail:Boolean,onSelect:(RootTab)->Un
 }
 
 @Composable
-private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,onOpen:()->Unit) {
+private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,onOpen:()->Unit,visible:Boolean,sharedMotion:SharedTransitionScope) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val tracks by library.tracks.collectAsStateWithLifecycle()
     val active=remember(tracks,now.id) {tracks.firstOrNull {it.id==now.id}}
-    if(now.id.isNotBlank())MiniPlayer(playback,now,active?.favorite==true,onOpen,playback::toggle,{active?.let(library::favorite)})
+    var lastTrack by remember {mutableStateOf(now)}
+    SideEffect {if(now.id.isNotBlank())lastTrack=now}
+    AnimatedVisibility(visible && now.id.isNotBlank(), enter=expandVertically(tween(350,easing=LiquidEase))+fadeIn(tween(225)),
+        exit=shrinkVertically(tween(260,easing=LiquidEase))+fadeOut(tween(155))) {
+        CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion,this)) {
+            MiniPlayer(playback,if(now.id.isBlank())lastTrack else now,active?.favorite==true,onOpen,playback::toggle,{active?.let(library::favorite)})
+        }
+    }
 }
 
 @Composable

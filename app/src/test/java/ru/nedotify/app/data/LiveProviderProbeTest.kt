@@ -12,6 +12,45 @@ import java.net.URI
 
 /** Opt-in diagnostic, not part of the deterministic regression gate. */
 class LiveProviderProbeTest {
+    @Test fun liveUniversalYouTubeSearch() = runBlocking {
+        assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
+        val youtube = InnerTubeClient(MusicNetwork())
+        for (query in listOf("портреты", "портрет", "Moonlight")) {
+            val tracks = youtube.searchMusicPage(query, null, null).results.filterIsInstance<MusicSearchHit.Recording>()
+            check(tracks.any { it.track.title.contains(query, true) }) { "No matching tracks for $query" }
+            check(tracks.any { it.track.durationMs > 0 }) { "No durations for $query" }
+        }
+        val artists = youtube.searchMusicPage("XXXTENTACION", CatalogKind.ARTIST, null).results
+        val albums = youtube.searchMusicPage("10:13", CatalogKind.ALBUM, null).results
+        check(artists.filterIsInstance<MusicSearchHit.Catalog>().any { it.entry is CatalogArtist && it.entry.title == "XXXTENTACION" })
+        check(albums.filterIsInstance<MusicSearchHit.Catalog>().any { it.entry is CatalogAlbum && it.entry.title == "10:13" })
+        println("YouTube Music: Russian exact and partial tracks, English tracks, artists and albums")
+    }
+
+    @Test fun liveYouTubeMusicCatalog() = runBlocking {
+        assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
+        val youtube = InnerTubeClient(MusicNetwork())
+        val artist = youtube.searchCatalog("XXXTENTACION", CatalogKind.ARTIST).filterIsInstance<CatalogArtist>()
+            .first { it.title.equals("XXXTENTACION", true) }
+        val page = youtube.artistPage(artist.key)
+        check(page.profile.artist.key == artist.key && page.profile.artist.artwork.isNotBlank())
+        check(page.profile.description.isNotBlank() && page.profile.tracks.isNotEmpty())
+        check(page.profile.tracks.any { it.durationMs > 0 })
+        val discography = youtube.artistReleases(page)
+        check(discography.any { it.type == ReleaseType.ALBUM })
+        val artistAlbum = youtube.albumPage(discography.first { it.type == ReleaseType.ALBUM }.key)
+        check(artistAlbum.album.artists.any { it.key == artist.key } && artistAlbum.tracks.isNotEmpty())
+        val results = youtube.searchCatalog("10:13", CatalogKind.ALBUM).filterIsInstance<CatalogAlbum>()
+        val sameTitle = results.filter { it.title == "10:13" }
+        check(sameTitle.map { it.artistLabel }.distinct().size > 1)
+        val album = sameTitle.first { it.artistLabel.equals("Pharaoh", true) }
+        val release = youtube.albumPage(album.key)
+        check(release.album.artwork.isNotBlank() && release.album.artistLabel.equals("Pharaoh", true))
+        check(release.album.year == 2025 && release.album.trackCount == 20 && release.tracks.size == 20)
+        check(release.tracks.all { it.durationMs > 0 })
+        println("YouTube Music: ${page.profile.tracks.size} artist tracks, ${discography.size} releases, ${sameTitle.size} exact album-title matches, ${release.tracks.size} ordered album tracks")
+    }
+
     @Test fun liveSourceReadiness()=runBlocking {
         assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
         val trace=JSONArray()

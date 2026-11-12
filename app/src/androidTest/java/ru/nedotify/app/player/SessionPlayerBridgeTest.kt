@@ -63,7 +63,7 @@ class SessionPlayerBridgeTest {
                 MediaItemData.Builder(id).setMediaItem(MediaItem.Builder().setMediaId(id).build())
                     .setDurationUs(120_000_000).setIsSeekable(true).build()
             })
-            .setCurrentMediaItemIndex(index).setContentPositionMs(position)
+            .setCurrentMediaItemIndex(index).setContentPositionMs(PositionSupplier.getConstant(position))
             .setPlaybackState(Player.STATE_READY).setPlayWhenReady(true,Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setShuffleModeEnabled(true).setRepeatMode(Player.REPEAT_MODE_ALL).build()
         override fun getState()=value

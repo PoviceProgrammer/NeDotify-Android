@@ -157,4 +157,23 @@ class LyricsCascadeTest {
         assertEquals("Первый\nВторой",LyricsCascade.geniusText("<div data-lyrics-container='true'>Первый<script>secret()</script><br>Второй</div>"))
         assertEquals("А & 🌊",LyricsCascade.decodeEntities("&#1040; &amp; &#x1F30A;"))
     }
+
+    @Test fun neteasePreservesVerbatimWordTimingsWhenAvailable()=runBlocking {
+        MockWebServer().use {server->
+            server.dispatcher=object:Dispatcher(){override fun dispatch(request:RecordedRequest):MockResponse {
+                val url=request.requestUrl!!
+                return when(url.encodedPath) {
+                    "/netease/search"->json(JSONObject().put("code",200).put("result",JSONObject().put("songs",JSONArray().put(netease(7)))))
+                    "/netease/lyric"->json(JSONObject()
+                        .put("lrc",JSONObject().put("lyric","[00:01.00]Тихий океан"))
+                        .put("yrc",JSONObject().put("lyric","[1000,1500](1000,500,0)Тихий (1500,1000,0)океан")))
+                    else->fallback(url.encodedPath)
+                }
+            }}
+            server.start()
+            val result=LyricsCascade(MusicNetwork(),endpoints(server)).lookup(track,LyricsResult())
+            assertEquals(1,result.lines.size)
+            assertEquals(listOf(LyricWord(1000L,1500L,"Тихий "),LyricWord(1500L,2500L,"океан")),result.lines.single().words)
+        }
+    }
 }

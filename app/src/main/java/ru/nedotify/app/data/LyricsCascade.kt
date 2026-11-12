@@ -89,8 +89,8 @@ object LyricsIdentity {
     }
 
     fun accept(track: Track, offeredTitle: String, offeredArtist: String, durationMs: Long,
-        synced: String, plain: String, instrumental: Boolean = false): LyricsResult? {
-        if (offeredTitle.length > 2_048 || offeredArtist.length > 2_048 || synced.length > 256_000 || plain.length > 256_000) return null
+        synced: String, plain: String, instrumental: Boolean = false, yrc: String = ""): LyricsResult? {
+        if (offeredTitle.length > 2_048 || offeredArtist.length > 2_048 || synced.length > 256_000 || plain.length > 256_000 || yrc.length > 256_000) return null
         val lookup = lookupTrack(track)
         val wanted = title(lookup.title); val offered = title(lookupTrack(lookup.copy(title = offeredTitle, artist = offeredArtist)).title)
         val base = baseFallback(wanted, offered)
@@ -102,13 +102,22 @@ object LyricsIdentity {
         if (actualArtists.isEmpty() || (expectedArtists.isNotEmpty() && actualArtists.intersect(expectedArtists).isEmpty())) return null
         if (expectedArtists.isEmpty() && (wanted.base != offered.base || !matchingDuration)) return null
         if (instrumental) return if (base || wanted.version.any { !it.contains("instrumental") }) null else LyricsResult(instrumental = true)
-        val text = plain.trim().ifBlank { stripLrc(synced) }
+        val yrcLines = if (matchingDuration && !base && yrc.isNotBlank()) runCatching { parseYrc(yrc) }.getOrDefault(emptyList()) else emptyList()
+        val yrcPlain = if (yrcLines.isNotEmpty()) yrcLines.joinToString("\n") { it.text } else ""
+        val text = plain.trim().ifBlank { stripLrc(synced) }.ifBlank { yrcPlain }
         if (text.isBlank()) return null
-        val lines = if (matchingDuration && !base) runCatching { parseLrc(synced) }.getOrDefault(emptyList()) else emptyList()
+        val lines = when {
+            yrcLines.isNotEmpty() -> yrcLines
+            matchingDuration && !base -> runCatching { parseLrc(synced) }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
         return LyricsResult(text, lines)
     }
 
-    internal fun stripLrc(value: String): String = value.replace(Regex("\\[[^]\\r\\n]{0,300}]"), "").trim()
+    internal fun stripLrc(value: String): String = value
+        .replace(Regex("\\[[^]\\r\\n]{0,300}]"), "")
+        .replace(Regex("<\\d{1,9}:\\d{2}(?:[.:]\\d{1,3})?>"), "")
+        .trim()
 }
 
 /** Best verified plain text survives later source failures. Cancellation is never swallowed. */
@@ -185,9 +194,10 @@ class LyricsCascade(private val network: MusicNetwork, private val endpoints: Ly
             val id = song.opt("id")?.toString().orEmpty()
             if (!id.matches(Regex("[1-9][0-9]{0,19}"))) continue
             if (++verified > 4) return
-            val result = sourceObject(read(url(endpoints.neteaseLyrics, "id" to id, "lv" to "1", "kv" to "1", "tv" to "-1"), "https://music.163.com/"))
+            val result = sourceObject(read(url(endpoints.neteaseLyrics, "id" to id, "lv" to "1", "kv" to "1", "tv" to "-1", "yv" to "1"), "https://music.163.com/"))
             val synced = result.optJSONObject("lrc")?.let { text(it,"lyric") }.orEmpty()
-            val accepted = LyricsIdentity.accept(track, title, artists, duration, synced, LyricsIdentity.stripLrc(synced))
+            val yrc = result.optJSONObject("yrc")?.let { text(it,"lyric") }.orEmpty()
+            val accepted = LyricsIdentity.accept(track, title, artists, duration, synced, LyricsIdentity.stripLrc(synced), yrc = yrc)
             offer(accepted)
             if (accepted?.lines?.isNotEmpty() == true) return
         }

@@ -107,6 +107,7 @@ class TransfersViewModel(application:Application,savedState:SavedStateHandle):Fe
         }
     }
     fun scan()=task {repository.scanLocal()}
+    val localScanState = repository.localScanState
     private fun discardPendingBackup() {
         val preview=pendingBackup?:return
         pendingBackup=null

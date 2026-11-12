@@ -33,7 +33,7 @@ import ru.nedotify.app.ui.state.PlaybackConnection
 fun MiniPlayer(model: PlaybackConnection, now: NowPlaying, favorite: Boolean,
     onOpen: () -> Unit, onToggle: () -> Unit, onLike: () -> Unit) {
     if (now.id.isBlank()) return
-    MiniPlayerLayout(now, onOpen, onToggle) { MiniProgress(model, now.duration) }
+    MiniPlayerLayout(now, onOpen, onToggle) { MiniProgress(model, now) }
 }
 
 /** Pure production layout used by native screenshot and interaction fixtures. */
@@ -54,18 +54,20 @@ private fun MiniPlayerLayout(now: NowPlaying, onOpen: () -> Unit, onToggle: () -
         .testTag("liquid-mini-player")
         .glass(18.dp, frosted = true)
         .border(1.dp, palette.outline.copy(alpha = .38f), RoundedCornerShape(18.dp))) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 61.dp).padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 48.dp).testTag("liquid-mini-open")
                 .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (artworkPainter == null) Cover(now.artwork, Modifier.size(44.dp))
+                if (artworkPainter == null) Cover(now.artwork, Modifier.sharedPlayerArtwork(now.id).size(44.dp))
                 else Image(artworkPainter, null, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
-                Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
-                    Text(now.title.ifBlank { "Без названия" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                    Text(now.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
+                LiquidSwap(now.title to now.artist,Modifier.weight(1f).padding(start = 10.dp, end = 8.dp).sharedPlayerTitle(now.id),label="mini-track") { (title,artist) ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(title.ifBlank { "Без названия" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
+                    }
                 }
             }
             LiquidPlayPause(now, onToggle)
@@ -74,16 +76,16 @@ private fun MiniPlayerLayout(now: NowPlaying, onOpen: () -> Unit, onToggle: () -
     }
 }
 
-/** The 56x48dp touch area stays fixed while the longer pause pill morphs into a circle. */
+/** The 64x48dp touch area stays fixed while the longer pause pill morphs into a circle. */
 @Composable
 private fun LiquidPlayPause(now: NowPlaying, onToggle: () -> Unit) {
     val pause = now.playing || now.buffering && now.playWhenReady
     val reducedMotion = rememberReducedMotion()
     val animation = tween<androidx.compose.ui.unit.Dp>(if (reducedMotion) 0 else 210, easing = FastOutSlowInEasing)
-    val width by animateDpAsState(if (pause) 54.dp else 42.dp, animation, label = "mini-control-width")
-    val height by animateDpAsState(if (pause) 34.dp else 42.dp, animation, label = "mini-control-height")
-    val radius by animateDpAsState(if (pause) 11.dp else 21.dp, animation, label = "mini-control-radius")
-    Box(Modifier.size(width=56.dp,height=48.dp).testTag("liquid-mini-toggle")
+    val width by animateDpAsState(if (pause) 64.dp else 48.dp, animation, label = "mini-control-width")
+    val height by animateDpAsState(if (pause) 44.dp else 48.dp, animation, label = "mini-control-height")
+    val radius by animateDpAsState(if (pause) 14.dp else 24.dp, animation, label = "mini-control-radius")
+    Box(Modifier.size(width=64.dp,height=48.dp).testTag("liquid-mini-toggle")
         .semantics {
             contentDescription = toggleLabel(now.playing, now.buffering, now.playWhenReady)
             stateDescription = if (now.buffering) "Буферизация" else if (pause) "Воспроизведение" else "На паузе"
@@ -91,29 +93,32 @@ private fun LiquidPlayPause(now: NowPlaying, onToggle: () -> Unit) {
         .clickable(role = Role.Button, onClick = onToggle), contentAlignment = Alignment.Center) {
         Box(Modifier.size(width = width, height = height).testTag("liquid-mini-toggle-shape")
             .clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-            if(now.buffering) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp),color=MaterialTheme.colorScheme.onPrimary,strokeWidth=1.dp)
-            Icon(if (pause) LiquidIcons.Pause else LiquidIcons.Play, null, Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onPrimary)
+            TransportGlyph(pause,now.buffering,MaterialTheme.colorScheme.onPrimary,26.dp,34.dp)
         }
     }
 }
 
 @Composable
-private fun MiniProgress(model: PlaybackConnection, duration: Long) {
+private fun MiniProgress(model: PlaybackConnection, now: NowPlaying) {
     val position by model.positionMs.collectAsStateWithLifecycle()
-    MiniProgressBar(position, duration)
+    MiniProgressBar(position, now.duration, rememberAnimatedPosition(now.id,position,now.playing))
 }
 
 @Composable
-private fun MiniProgressBar(position: Long, duration: Long) {
+private fun MiniProgressBar(position: Long, duration: Long, animated: State<Float>? = null) {
     val fraction = if (duration > 0) (position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
     val palette = MaterialTheme.colorScheme
-    Canvas(Modifier.padding(horizontal = 10.dp).fillMaxWidth().height(2.dp).semantics {
+    Canvas(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 3.dp).fillMaxWidth().height(4.dp)
+        .testTag("liquid-mini-progress").semantics {
         contentDescription = "Прогресс воспроизведения"
         progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
         stateDescription = if (duration > 0) "${clock(position)} из ${clock(duration)}" else "Длительность неизвестна"
     }) {
-        drawRect(palette.onSurface.copy(alpha = .22f))
-        drawRect(palette.primary, size = androidx.compose.ui.geometry.Size(size.width * fraction, size.height))
+        val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(palette.onSurface.copy(alpha = .24f), cornerRadius = radius)
+        val drawn = if (duration > 0 && animated != null) (animated.value / duration).coerceIn(0f, 1f) else fraction
+        if (drawn > 0f) {
+            drawRoundRect(palette.primary, size = androidx.compose.ui.geometry.Size(size.width * drawn, size.height), cornerRadius = radius)
+        }
     }
 }

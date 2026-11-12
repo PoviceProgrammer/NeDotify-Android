@@ -95,6 +95,55 @@ class PreferencesStoreTest {
 
     private fun identityFile(name: String) = File(folder.root, "identity-$name")
 
+    @Test fun welcomeDecisionIsPersistedAndSetupAppliesAsOneSettingsWrite() = runBlocking {
+        val (scope, job) = scope()
+        try {
+            val store = diskStore(File(folder.root, "welcome.preferences_pb"), scope)
+            val queue = diskStore(File(folder.root, "welcome-queue.preferences_pb"), scope, PreferenceFile.QUEUE)
+            val prefs = Preferences(store, queue, identityFile("welcome"), PreferenceResets(), scope)
+            assertEquals(WelcomeGateState.SHOW_WIZARD, prefs.resolveWelcomeGate { false })
+            assertEquals(false, store.data.first()[booleanPreferencesKey("welcome_done_v1")])
+            assertEquals(WelcomeGateState.SHOW_WIZARD, prefs.resolveWelcomeGate { error("Already decided") })
+
+            prefs.applyWelcomeSetup(Appearance(mode = "light", accent = "mint", reduceMotion = true),
+                "Ника", listOf("9mice", "9MICE", "  Radiohead  ", "KINO"), true, "staged-playlist")
+
+            val saved = store.data.first()
+            assertEquals(true, saved[booleanPreferencesKey("welcome_done_v1")])
+            assertEquals("light", saved[stringPreferencesKey("mode")])
+            assertEquals("Ника", saved[stringPreferencesKey("profile_name_v1")])
+            assertEquals(true, saved[booleanPreferencesKey("reduce_motion_v1")])
+            assertEquals(listOf("9mice", "Radiohead", "KINO"), prefs.favoriteArtists.first())
+            val pending = prefs.pendingWelcomeWork()
+            assertNotNull(pending.first)
+            assertEquals("staged-playlist", pending.second)
+            assertEquals(WelcomeGateState.SHOW_APP, prefs.resolveWelcomeGate { error("Already completed") })
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun welcomeMigrationKeepsSettingsQueueAndLibraryForExistingInstalls() = runBlocking {
+        val (scope, job) = scope()
+        try {
+            val cases = listOf("settings", "legacy-queue", "library", "fresh")
+            for (case in cases) {
+                val store = diskStore(File(folder.root, "$case.preferences_pb"), scope)
+                val queue = diskStore(File(folder.root, "$case-queue.preferences_pb"), scope, PreferenceFile.QUEUE)
+                if (case == "settings") store.edit { it[stringPreferencesKey("mode")] = "dark" }
+                if (case == "legacy-queue") store.edit { it[stringPreferencesKey("queue_v1")] = "old queue" }
+                val prefs = Preferences(store, queue, identityFile(case), PreferenceResets(), scope)
+                val expected = if (case == "fresh") WelcomeGateState.SHOW_WIZARD else WelcomeGateState.SHOW_APP
+                assertEquals(expected, prefs.resolveWelcomeGate { case == "library" })
+                if (case == "legacy-queue") assertEquals("old queue", prefs.queue())
+                val before = store.data.first().asMap()
+                prefs.markWelcomeSkipped()
+                val done = booleanPreferencesKey("welcome_done_v1")
+                val after = store.data.first()
+                assertEquals(true, after[done])
+                assertEquals(before.filterKeys { it != done }, after.asMap().filterKeys { it != done })
+            }
+        } finally { job.cancelAndJoin() }
+    }
+
     @Test fun localScanExclusionSurvivesRestartAndExplicitSelectionClearsIt()=runBlocking {
         val settingsFile=File(folder.root,"exclusions.preferences_pb")
         val queueFile=File(folder.root,"exclusions-queue.preferences_pb")
@@ -281,6 +330,12 @@ class PreferencesStoreTest {
             assertTrue(preferences.appearance.first().offline)
             preferences.accent("violet")
             assertEquals("violet", preferences.appearance.first().accent)
+            preferences.mode("material")
+            preferences.accent("mint", systemDark = false)
+            assertEquals("light" to "mint", preferences.appearance.first().let { it.mode to it.accent })
+            preferences.mode("artwork")
+            preferences.accent("blue", systemDark = false)
+            assertEquals("dark" to "blue", preferences.appearance.first().let { it.mode to it.accent })
             preferences.glass(false)
             assertFalse(preferences.appearance.first().glass)
             preferences.background(false)

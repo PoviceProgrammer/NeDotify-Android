@@ -41,7 +41,7 @@ class Media3LiquidMirrorTest {
         compose.onNodeWithContentDescription("Воспроизвести").assertExists()
         onMain {assertEquals(1,player.pauseCalls);assertSame(queue,mirror.value.queue);assertTrue(events>0)}
         val paused=compose.onNodeWithTag("liquid-mini-toggle-shape",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-        assertEquals(42f,paused.height,.5f)
+        assertEquals(48f,paused.height,.5f)
         compose.onNodeWithContentDescription("Воспроизвести").performClick()
         compose.waitUntil(5_000) {mirror.value.playing}
         compose.mainClock.advanceTimeBy(300)
@@ -94,6 +94,14 @@ class Media3LiquidMirrorTest {
         assertTrue(mirror.value.buffering)
     }
 
+    @Test fun playbackParametersPropagatePlaybackSpeedIntoNowPlayingMirror() {
+        createPlayer()
+        assertEquals(1f,mirror.value.playbackSpeed,0.001f)
+        onMain {player.setPlaybackSpeed(1.5f)}
+        compose.waitUntil(5_000) {kotlin.math.abs(mirror.value.playbackSpeed-1.5f)<0.001f}
+        assertEquals(1.5f,mirror.value.playbackSpeed,0.001f)
+    }
+
     private fun mini()=frame {
         MiniPlayerBar(mirror.value,116_000,false,{}, {if(player.playWhenReady)player.pause() else player.play()}, {},
             artworkPainter=LiquidNativeFixtures.painter())
@@ -110,7 +118,7 @@ class Media3LiquidMirrorTest {
         mirror.value=playbackSnapshot(player,NowPlaying(),true,null)
         player.addListener(object:Player.Listener {
             override fun onEvents(player:Player,event:Player.Events) {
-                mirror.value=playbackSnapshot(player,mirror.value,event.containsAny(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_MEDIA_METADATA_CHANGED),null)
+                mirror.value=playbackSnapshot(player,mirror.value,event.containsAny(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_MEDIA_METADATA_CHANGED),null,player.playbackParameters.speed)
                 events++
             }
         })
@@ -134,6 +142,10 @@ class Media3LiquidMirrorTest {
         override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*> {
             seekCalls++
             value=value.buildUpon().setCurrentMediaItemIndex(mediaItemIndex).setContentPositionMs(positionMs.takeIf {it!=C.TIME_UNSET}?:0L).build()
+            invalidateState();return Futures.immediateVoidFuture()
+        }
+        override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*> {
+            value=value.buildUpon().setPlaybackParameters(playbackParameters).build()
             invalidateState();return Futures.immediateVoidFuture()
         }
         override fun handleRelease():ListenableFuture<*> = Futures.immediateVoidFuture()

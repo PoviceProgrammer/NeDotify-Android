@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -38,7 +39,10 @@ class LiquidNativeScreenshotTest(private val screen:String,private val theme:Str
     @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
 
     @Test fun captureProductionNativeContent() {
-        compose.activityRule.scenario.onActivity {WindowCompat.setDecorFitsSystemWindows(it.window,false)}
+        compose.activityRule.scenario.onActivity {
+            WindowCompat.setDecorFitsSystemWindows(it.window, false)
+            WindowCompat.getInsetsController(it.window, it.window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
         compose.setContent {LiquidFixtureScene(screen,theme,fontScale)}
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
@@ -57,7 +61,7 @@ class LiquidNativeScreenshotTest(private val screen:String,private val theme:Str
         @JvmStatic
         @Parameterized.Parameters(name="{0}_{1}_font{2}")
         fun cases():List<Array<Any>> {
-            val screens=listOf("home","library","playlist","search","player")
+            val screens=listOf("home","library","playlists","playlist","search","player")
             if(InstrumentationRegistry.getArguments().getString("compactMatrix")=="true")return screens.map {arrayOf<Any>(it,"artwork",1f)}
             return screens.flatMap {screen->listOf("artwork","material","dark","light").map {theme->arrayOf<Any>(screen,theme,1f)}}+
                 screens.map {arrayOf<Any>(it,"artwork",2f)}+
@@ -80,7 +84,7 @@ internal fun LiquidFixtureScene(screen:String,theme:String="artwork",fontScale:F
         LocalPowerSave provides false,LocalOffline provides true,LocalBackdrop provides haze) {
         NeDotifyTheme(dark,accent,artworkColor=tint) {
             Box(Modifier.requiredSize(fixtureWidth().dp,fixtureHeight().dp).testTag("liquid-native-canvas").background(MaterialTheme.colorScheme.background)) {
-                LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),tint=tint)
+                LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),tint=tint,prominentArtwork=screen=="home" || screen=="player")
                 if(screen=="player") {
                     val now=LiquidNativeFixtures.now()
                     LiquidPlayerContent(now,true,{}, {},{},{},{},{},{},{},{},
@@ -88,16 +92,17 @@ internal fun LiquidFixtureScene(screen:String,theme:String="artwork",fontScale:F
                         modifier=Modifier.fillMaxSize().windowInsetsPadding(WindowInsets(top=24.dp,bottom=24.dp)),
                         artworkPainter=LiquidNativeFixtures.painter(),sourceLabel="Из вашей музыки")
                 } else {
-                    val tab=when(screen){"library","playlist"->RootTab.LIBRARY;"search"->RootTab.SEARCH;else->RootTab.HOME}
-                    LiquidAppChrome(tab,title=when(screen){"library"->"Библиотека";"search"->"Поиск";else->"NeDotify"},
+                    val tab=when(screen){"library","playlists","playlist"->RootTab.LIBRARY;"search"->RootTab.SEARCH;else->RootTab.HOME}
+                    LiquidAppChrome(tab,title=when(screen){"library"->"Библиотека";"playlists"->"Плейлисты";"search"->"Поиск";else->"NeDotify"},
                         showHeader=screen!="playlist",onTab={},insets=WindowInsets(top=24.dp,bottom=24.dp),
                         miniPlayer={MiniPlayerBar(LiquidNativeFixtures.now(playing=screen!="mini-paused"),LiquidNativeFixtures.positionMs,true,{},{},{},
                             artworkPainter=LiquidNativeFixtures.painter())}) {
                         when(screen) {
-                            "library"->LiquidLibraryContent(LiquidNativeFixtures.library,LiquidLibraryActions({},{},{},{},{},{}),cover=LiquidNativeFixtures::Cover)
+                            "library"->LibraryOverview({})
+                            "playlists"->LiquidLibraryContent(LiquidNativeFixtures.library,LiquidLibraryActions({},{},{},{},{}),cover=LiquidNativeFixtures::Cover)
                             "playlist"->LiquidPlaylistContent(LiquidNativeFixtures.playlist,LiquidPlaylistActions({},{},{},{},download={},sort={},playTrack={},trackMore={}),cover=LiquidNativeFixtures::Cover)
                             "search"->LiquidSearchContent(LiquidSearchState(history=listOf("Liora Vale","Late Night Drive","Ocean Mind"),discoveries=LiquidNativeFixtures.tracks),
-                                LiquidSearchActions({},{},{},{},{},{},{},{_,_->},{}),cover=LiquidNativeFixtures::Cover)
+                                LiquidSearchActions({},{},{},{},{_,_->}),cover=LiquidNativeFixtures::Cover)
                             else->LiquidHomeContent(LiquidNativeFixtures.home,LiquidHomeActions({_,_->},{},{},{},{},{}),cover=LiquidNativeFixtures::Cover)
                         }
                     }

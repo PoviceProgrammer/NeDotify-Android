@@ -19,22 +19,24 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
   `app/build/reports/source-gate/run.json`. Изменение дерева во время или после
   запуска делает доказательство непригодным для этого отчёта.
 
-- **JVM: 669 тестов, 0 failures, 0 errors, 0 skipped**
-  (90 файлов JUnit XML).
+- **JVM: 688 тестов, 0 failures, 0 errors, 0 skipped**
+  (92 файлов JUnit XML).
   * Пропущенных тестов **нет**: сетевой `LiveProviderProbeTest` не «пропущен»,
     а **исключён** из прогона (`app/build.gradle`, `tasks.withType(Test)`,
     `exclude '**/LiveProviderProbeTest*'`). Он запускается только с
     `-PliveProviderProbes=true`.
-- **Lint: 0 errors, 7 warnings, 0 hints.**
+- **Lint: 0 errors, 10 warnings, 0 hints.**
   Разбивка по идентификаторам (из
   `app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt`):
 
   | Issue | Count |
   |---|---|
 | ExportedService | 1 |
+| ModifierFactoryExtensionFunction | 1 |
 | ModifierParameter | 1 |
 | ObsoleteSdkInt | 4 |
 | UseKtx | 1 |
+| UseOfNonLambdaOffsetOverload | 2 |
 
   Подавлены только две вещи, и обе поименно:
   * **PropertyEscape** — для одного машинно-локального файла
@@ -47,12 +49,12 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
     версиях вынесен в отдельную, **не блокирующую** задачу
     `:reportNewerVersions`.
   Все остальные проверки включены, и lint останавливает сборку на ошибке.
-- **107 инструментальных тестов скомпилированы, НЕ выполнены**
-  (29 файлов в `app/src/androidTest`). Instrumentation не запускался
+- **117 инструментальных тестов скомпилированы, НЕ выполнены**
+  (30 файлов в `app/src/androidTest`). Instrumentation не запускался
   ни на устройстве, ни на эмуляторе.
 - **Свежесть.** Все числа взяты из прогона, который **новее** самого свежего
-  исходника дерева (`app/src/main/java/ru/nedotify/app/MainActivity.kt`).
-- **Снимок исходников**: файлов в манифесте — 373; расхождений —
+  исходника дерева (`app/src/androidTest/java/ru/nedotify/app/ui/Media3LiquidMirrorTest.kt`).
+- **Снимок исходников**: файлов в манифесте — 381; расхождений —
   новых 0, изменённых 0, удалённых 0, не перечисленных 0.
 
 ## Ограничения

@@ -16,7 +16,10 @@ class LyricsViewModel(application:Application,savedState:SavedStateHandle):Featu
     private var lyricsJob:Job?=null
     init {
         viewModelScope.launch {playback.map {it.id}.distinctUntilChanged().collect {id->
-            lyricsJob?.cancel();_lyricsState.value=LyricsState(trackId=id)
+            if(_lyricsState.value.trackId!=id) {
+                lyricsJob?.cancel()
+                _lyricsState.value=LyricsState(trackId=id)
+            }
         }}
         viewModelScope.launch {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collect {offline->
             if(offline && _lyricsState.value.loading){lyricsJob?.cancel();_lyricsState.value=LyricsState(playback.value.id,error="Для поиска текста нужно подключение к сети")}

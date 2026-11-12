@@ -20,19 +20,20 @@ import org.junit.Test
 class LiquidMiniPlayerNativeTest {
     @get:Rule val compose=createComposeRule()
 
-    @Test fun pausedMiniHasACircular42dpShapeInsideA56By48dpTouchTarget() {
+    @Test fun pausedMiniHasACircular48dpShapeInsideA64By48dpTouchTarget() {
         content {MiniPlayerBar(LiquidNativeFixtures.now(false),LiquidNativeFixtures.positionMs,false,{},{},{},artworkPainter=LiquidNativeFixtures.painter())}
         compose.onNodeWithContentDescription("Воспроизвести").assertHasClickAction()
-        dimensions("liquid-mini-toggle",56f,48f)
-        dimensions("liquid-mini-toggle-shape",42f,42f)
+        dimensions("liquid-mini-toggle",64f,48f)
+        dimensions("liquid-mini-toggle-shape",48f,48f)
+        assertEquals(4f,compose.onNodeWithTag("liquid-mini-progress",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot.height,.5f)
         assertEquals(68f,compose.onNodeWithTag("liquid-mini-player").fetchSemanticsNode().boundsInRoot.height,.5f)
     }
 
-    @Test fun playingMiniHasA54By34dpRoundedPauseShapeAndNoAdditionalTransport() {
+    @Test fun playingMiniHasA64By44dpRoundedPauseShapeAndNoAdditionalTransport() {
         content {MiniPlayerBar(LiquidNativeFixtures.now(),LiquidNativeFixtures.positionMs,true,{},{},{},artworkPainter=LiquidNativeFixtures.painter())}
         compose.onNodeWithContentDescription("Пауза").assertHasClickAction()
-        dimensions("liquid-mini-toggle",56f,48f)
-        dimensions("liquid-mini-toggle-shape",54f,34f)
+        dimensions("liquid-mini-toggle",64f,48f)
+        dimensions("liquid-mini-toggle-shape",64f,44f)
         compose.onNodeWithContentDescription("В избранное").assertDoesNotExist()
         compose.onNodeWithContentDescription("Убрать из избранного").assertDoesNotExist()
         compose.onNodeWithContentDescription("Следующий трек").assertDoesNotExist()
@@ -42,13 +43,13 @@ class LiquidMiniPlayerNativeTest {
         content {MiniPlayerBar(LiquidNativeFixtures.now(false,true,true),0,false,{},{},{},artworkPainter=LiquidNativeFixtures.painter())}
         compose.onNodeWithContentDescription("Пауза")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Буферизация"))
-        dimensions("liquid-mini-toggle-shape",54f,34f)
+        dimensions("liquid-mini-toggle-shape",64f,44f)
     }
 
     @Test fun bufferingAfterAUserPauseOffersPlayAndTheCircularShape() {
         content {MiniPlayerBar(LiquidNativeFixtures.now(false,true,false),0,false,{},{},{},artworkPainter=LiquidNativeFixtures.painter())}
         compose.onNodeWithContentDescription("Воспроизвести").assertIsEnabled()
-        dimensions("liquid-mini-toggle-shape",42f,42f)
+        dimensions("liquid-mini-toggle-shape",48f,48f)
     }
 
     @Test fun noTrackCreatesNoMiniAndSendsNoActions() {
@@ -67,10 +68,10 @@ class LiquidMiniPlayerNativeTest {
         compose.runOnIdle {assertEquals(1,opened);assertEquals(1,toggled);assertEquals(0,liked)}
     }
 
-    @Test fun largeFontAndLongMetadataKeepThe56By48dpTransportReachable() {
+    @Test fun largeFontAndLongMetadataKeepThe64By48dpTransportReachable() {
         content(2f) {MiniPlayerBar(LiquidNativeFixtures.now().copy(title="Очень длинное название музыкальной записи на русском языке",artist="Очень длинное имя исполнителя"),0,false,{},{},{},artworkPainter=LiquidNativeFixtures.painter())}
         compose.onNodeWithTag("liquid-mini-toggle").assertIsDisplayed().assertHasClickAction()
-        dimensions("liquid-mini-toggle",56f,48f)
+        dimensions("liquid-mini-toggle",64f,48f)
         assertTrue(compose.onNodeWithTag("liquid-mini-player").fetchSemanticsNode().boundsInRoot.height>=68f)
     }
 

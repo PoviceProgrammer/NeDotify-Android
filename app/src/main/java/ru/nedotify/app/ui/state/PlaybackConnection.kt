@@ -39,7 +39,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private var shownMediaError:String?=null
     private var flowJob:Job?=null
     private var selectionOwner:Any?=null
-    private data class PreparedPlayback(val items:List<Track>,val trackId:String)
+    private data class PreparedPlayback(val items:List<Track>,val trackId:String,val ordered:Boolean)
     private var selectionGeneration=0L
     private val playRequests=PlaybackPreparation<PreparedPlayback>(scope)
     private val listener=object:Player.Listener {
@@ -119,7 +119,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         scope.launch {
             combine(_positionMs.subscriptionCount,playback.map {it.playing}.distinctUntilChanged()){count,playing->count>0 && playing}
                 .collectLatest {poll->if(poll)while(currentCoroutineContext().isActive) {
-                    controller?.let {_positionMs.value=it.currentPosition.coerceAtLeast(0)};delay(500)
+                    controller?.let {_positionMs.value=it.currentPosition.coerceAtLeast(0)};delay(250)
                 }}
         }
         task {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collectLatest {offline->
@@ -146,7 +146,8 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         val mediaError=player.playerError?.let {playbackFailureMessage(it)}
         playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
         shownMediaError=mediaError
-        _playback.value=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError))
+        val speed=player.playbackParameters.speed.takeIf {it.isFinite() && it>0f}?:1f
+        _playback.value=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError),speed)
     }
     /** Publish the player error without waiting for the next player event. */
     private fun publishPlayerError() {
@@ -162,12 +163,17 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         // A new selection supersedes the preparation that is running.
         commands.run(PlaybackCommand.SELECT) {playSelected(track,queue)}
     }
-    private suspend fun preparePlayback(track:Track,queue:List<Track>):PreparedPlayback {
+    fun playCollection(tracks:List<Track>,shuffled:Boolean=false) {
+        val queue = if (shuffled) tracks.shuffled() else tracks
+        val start = queue.firstOrNull() ?: return
+        commands.run(PlaybackCommand.SELECT) { playSelected(start, queue, ordered = true) }
+    }
+    private suspend fun preparePlayback(track:Track,queue:List<Track>,ordered:Boolean=false):PreparedPlayback {
         app.awaitUiBootstrap()
         val items=playbackQueue(track,queue)
         repository.stageQueue(items);repository.preparePlayback(items)
         awaitController()
-        return PreparedPlayback(items,track.id)
+        return PreparedPlayback(items,track.id,ordered)
     }
     private fun startPrepared(request:PreparedPlayback) {
         val player=controller?:throw SourceFailure("Плеер недоступен. Повторите действие")
@@ -175,12 +181,13 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         // The items are built by the shared factory: an item without a URI would
         // make the source factory throw. The service rebuilds them with the
         // resolved sources anyway.
+        if (request.ordered) player.shuffleModeEnabled = false
         player.setMediaItems(items.map {trackMediaItem(it,null)},
             items.indexOfFirst {it.id==request.trackId}.coerceAtLeast(0),0)
         player.prepare();player.play()
     }
-    private fun playSelected(track:Track,queue:List<Track>) {
-        playRequests.submit(load={preparePlayback(track,queue)},onReady=::startPrepared,
+    private fun playSelected(track:Track,queue:List<Track>,ordered:Boolean=false) {
+        playRequests.submit(load={preparePlayback(track,queue,ordered)},onReady=::startPrepared,
             onFailure={error->message.value=error.message?:"Не удалось начать воспроизведение"})
     }
     /**
@@ -270,7 +277,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         // The flow is a new selection: it supersedes a running preparation.
         commands.run(PlaybackCommand.SELECT) {
         flowJob=task {
-            val queue=DiscoveryEngine(repository).selectFlow(emptySet(),30)
+            val queue=repository.flowCandidates(emptySet(),30)
             currentCoroutineContext().ensureActive()
             if(queue.isEmpty())throw SourceFailure("Для Flow пока нет доступных треков. Добавьте музыку или выполните поиск")
             val prepared=preparePlayback(queue.first(),queue)

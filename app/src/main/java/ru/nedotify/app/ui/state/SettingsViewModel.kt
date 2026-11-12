@@ -19,8 +19,9 @@ class SettingsViewModel(application:Application,savedState:SavedStateHandle):Fea
     fun acknowledgePreferenceReset(reset:PreferenceReset) {viewModelScope.launch(Dispatchers.IO) {repository.preferences.acknowledgeReset(reset)}}
     fun mode(mode:String)=task {repository.preferences.mode(mode)}
     fun glass(value:Boolean)=task {repository.preferences.glass(value)}
+    fun reduceMotion(value:Boolean)=task {repository.preferences.reduceMotion(value)}
     fun updateAudio(transform:(AudioSettings)->AudioSettings)=task {repository.audioSettings.update(transform)}
-    fun accent(value:String)=task {repository.preferences.accent(value)}
+    fun accent(value:String,systemDark:Boolean)=task {repository.preferences.accent(value,systemDark)}
     fun background(value:Boolean)=task {repository.preferences.background(value)}
     fun lyricsAutoScroll(value:Boolean)=task {repository.preferences.lyricsAutoScroll(value)}
     fun offline(value:Boolean)=task {repository.offline(value)}

@@ -40,6 +40,16 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
         // query before the first frame: the recovery is worth doing, but not
         // on the thread that draws the window.
         bootstrap.start()
+        ioScope.launch {
+            try {
+                awaitUiBootstrap()
+                enqueueWelcomeWork(repository)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("NeDotify", "Could not schedule setup work", error)
+            }
+        }
     }
     override fun newImageLoader(context:android.content.Context):coil3.ImageLoader=ImageHttp.loader(context)
     val audioCache by lazy {

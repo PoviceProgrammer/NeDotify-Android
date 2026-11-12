@@ -1,5 +1,12 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,7 +39,8 @@ import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
 import ru.nedotify.app.ui.tokens.DesignTokens
 
-data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlists:List<PlaylistWithCount> = emptyList(),val downloadState:String?=null,val number:Int?=null)
+data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlists:List<PlaylistWithCount> = emptyList(),
+    val downloadState:String?=null,val number:Int?=null,val showDuration:Boolean=false,val promoted:Boolean=false)
 data class TrackRowActions(
     val play:()->Unit,val favorite:()->Unit,val addToPlaylist:(String)->Unit,
     val download:(()->Unit)?=null,val chooseLocalFile:(()->Unit)?=null,
@@ -41,7 +50,8 @@ data class TrackRowActions(
 /** Route adapter for library operations; the visible row only receives state and actions. */
 @Composable
 fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsViewModel,playback:PlaybackConnection,
-    queue:List<Track>,onPlay:(()->Unit)?=null,onRemoveFromPlaylist:(()->Unit)?=null,allowDelete:Boolean=false,number:Int?=null) {
+    queue:List<Track>,onPlay:(()->Unit)?=null,onRemoveFromPlaylist:(()->Unit)?=null,allowDelete:Boolean=false,number:Int?=null,
+    showDuration:Boolean=false,promoted:Boolean=false) {
     val active by remember(playback,track.id) {playback.playback.map {it.id==track.id}.distinctUntilChanged()}.collectAsStateWithLifecycle(false)
     val favorite by remember(library,track.id,track.favorite) {
         library.trackIndex.map {rows->rows[track.id]?.favorite?:track.favorite}.distinctUntilChanged()
@@ -49,7 +59,7 @@ fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsView
     val download by remember(downloads,track.id) {downloads.downloadStates.map {it[track.id]}.distinctUntilChanged()}.collectAsStateWithLifecycle(null)
     val playlists by library.playlists.collectAsStateWithLifecycle()
     val displayed=remember(track,favorite){track.copy(favorite=favorite)}
-    TrackRowContent(TrackRowUiState(displayed,active,playlists,download,number),TrackRowActions(
+    TrackRowContent(TrackRowUiState(displayed,active,playlists,download,number,showDuration,promoted),TrackRowActions(
         play=onPlay?:{playback.play(track,queue)},favorite={library.favorite(track)},addToPlaylist={library.addToPlaylist(it,track)},
         download=if(track.source!="local" && track.localUri.isBlank())({downloads.download(track)}) else null,
         chooseLocalFile=if(track.source=="local")({library.selectLocalFile(track)}) else null,
@@ -63,43 +73,69 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions) {
     var menu by remember {mutableStateOf(false)}
     var choosePlaylist by rememberSaveable(track.id) {mutableStateOf(false)}
     var confirmDelete by rememberSaveable(track.id) {mutableStateOf(false)}
+    val highlight by animateColorAsState(MaterialTheme.colorScheme.onSurface.copy(alpha=if(state.active).065f else 0f),tween(250,easing=LiquidEase),label="track-highlight")
+    val titleColor by animateColorAsState(if(state.active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,tween(250,easing=LiquidEase),label="track-title")
+    val card = if (state.promoted) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .72f))
+        .padding(start = 9.dp) else Modifier
     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).clip(RoundedCornerShape(10.dp))
-        .background(if(state.active)MaterialTheme.colorScheme.onSurface.copy(alpha=.065f) else Color.Transparent),verticalAlignment=Alignment.CenterVertically) {
+        .then(card).background(highlight),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=60.dp).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=actions.play)
             .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             state.number?.let {Text(it.toString(),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.width(26.dp))}
-            Cover(track.coverUrl,Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+            Cover(track.coverUrl,Modifier.size(if (state.promoted) 64.dp else 44.dp).clip(RoundedCornerShape(8.dp)))
             Column(Modifier.weight(1f).padding(start=10.dp,end=2.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,
-                    color=if(state.active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold)
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false),
+                        color=titleColor,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold)
+                    AnimatedVisibility(track.favorite,
+                        enter=expandHorizontally(tween(300,easing=LiquidEase))+fadeIn(tween(200)),
+                        exit=shrinkHorizontally(tween(235,easing=LiquidEase))+fadeOut(tween(130))) {
+                        Icon(Icons.Filled.Favorite,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
+                    }
+                }
                 Text(track.artist,maxLines=2,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,fontSize=13.sp,lineHeight=18.sp)
-                if(state.downloadState=="complete")Text("Скачано",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.promoted) Text(if (track.durationMs > 0) "Трек · ${clock(track.durationMs)}" else "Трек",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LiquidReveal(state.downloadState=="complete") {Text("Скачано",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
                 if(track.source=="local" && track.localUri.isBlank())Text("Нужно выбрать аудиофайл",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (state.showDuration && !state.promoted && track.durationMs > 0) Text(clock(track.durationMs), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
         }
         Box {
             IconButton({menu=true},Modifier.size(48.dp)){Icon(LiquidIcons.More,"Действия с треком",Modifier.size(20.dp))}
-            DropdownMenu(menu,{menu=false}) {
-                DropdownMenuItem(text={Text(if(track.favorite)"Убрать из избранного" else "В избранное")},leadingIcon={Icon(LiquidIcons.Favorite,null)},onClick={actions.favorite();menu=false})
-                DropdownMenuItem(text={Text("Добавить в плейлист")},leadingIcon={Icon(Icons.AutoMirrored.Outlined.PlaylistAdd,null)},onClick={choosePlaylist=true;menu=false})
-                actions.removeFromPlaylist?.let {remove->DropdownMenuItem(text={Text("Убрать из плейлиста")},onClick={menu=false;remove()})}
-                actions.chooseLocalFile?.let {choose->DropdownMenuItem(text={Text("Указать файл")},leadingIcon={Icon(Icons.Outlined.FolderOpen,null)},onClick={choose();menu=false})}
-                if(state.downloadState=="complete")DropdownMenuItem(text={Text("Скачано на устройство")},enabled=false,onClick={})
-                else if(state.downloadState !in setOf("queued","preparing","downloading","removing"))actions.download?.let {download->
-                    DropdownMenuItem(text={Text("Скачать для офлайн")},leadingIcon={Icon(LiquidIcons.Download,null)},onClick={download();menu=false})
+            LiquidMenu(menu,{menu=false}) {
+                LiquidMenuHeader(track.title, track.artist, artwork = track.coverUrl)
+                LiquidMenuAction(if(track.favorite)"Убрать из избранного" else "В избранное", { actions.favorite();menu=false },
+                    if(track.favorite)Icons.Filled.Favorite else LiquidIcons.Favorite)
+                LiquidMenuAction("Добавить в плейлист", { choosePlaylist=true;menu=false }, Icons.AutoMirrored.Outlined.PlaylistAdd)
+                actions.removeFromPlaylist?.let { remove ->
+                    LiquidMenuAction("Убрать из плейлиста", { menu=false;remove() }, Icons.Outlined.RemoveCircleOutline)
                 }
-                actions.delete?.let {DropdownMenuItem(text={Text("Удалить из библиотеки")},leadingIcon={Icon(Icons.Outlined.DeleteOutline,null)},onClick={menu=false;confirmDelete=true})}
+                val downloaded = state.downloadState == "complete"
+                val download = actions.download?.takeIf { state.downloadState !in setOf("complete","queued","preparing","downloading","removing") }
+                if (actions.chooseLocalFile != null || downloaded || download != null) LiquidMenuDivider()
+                actions.chooseLocalFile?.let { choose ->
+                    LiquidMenuAction("Указать файл", { choose();menu=false }, Icons.Outlined.FolderOpen)
+                }
+                if (downloaded) LiquidMenuAction("Скачано на устройство", {}, LiquidIcons.Check, enabled = false)
+                download?.let { LiquidMenuAction("Скачать для офлайн", { it();menu=false }, LiquidIcons.Download) }
+                if (actions.delete != null) {
+                    LiquidMenuDivider()
+                    LiquidMenuAction("Удалить из библиотеки", { menu=false;confirmDelete=true }, Icons.Outlined.DeleteOutline, destructive = true)
+                }
             }
         }
     }
-    if(confirmDelete)AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить трек из библиотеки?")},
+    if(confirmDelete)LiquidAlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить трек из библиотеки?")},
         text={Text("${track.title} будет удалён из библиотеки, плейлистов, истории и очереди. Исходный аудиофайл останется на устройстве.")},
         confirmButton={TextButton({actions.delete?.invoke();confirmDelete=false}){Text("Удалить")}},dismissButton={TextButton({confirmDelete=false}){Text("Отмена")}})
-    if(choosePlaylist)AlertDialog(onDismissRequest={choosePlaylist=false},title={Text("Выберите плейлист")},text={
+    if(choosePlaylist)LiquidAlertDialog(onDismissRequest={choosePlaylist=false},title={Text("Выберите плейлист")},text={
         Column(Modifier.fillMaxWidth().heightIn(max=380.dp).verticalScroll(rememberScrollState())) {
             if(state.playlists.isEmpty())Text("Создайте плейлист в библиотеке")
-            state.playlists.forEach {item->TextButton({actions.addToPlaylist(item.playlist.id);choosePlaylist=false},Modifier.fillMaxWidth().heightIn(min=48.dp)){Text(item.playlist.name)}}
+            state.playlists.forEach {item->
+                LiquidMenuAction(item.playlist.name, {actions.addToPlaylist(item.playlist.id);choosePlaylist=false}, LiquidIcons.Library)
+            }
         }
     },confirmButton={TextButton({choosePlaylist=false}){Text("Закрыть")}})
 }
