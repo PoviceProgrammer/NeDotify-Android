@@ -14,7 +14,7 @@
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
 </p>
-<p align="center"><a href="#особенности">Особенности</a> • <a href="#аудиосистема">Аудиосистема</a> • <a href="#интерфейс">Интерфейс</a> • <a href="#установка">Установка</a> • <a href="#сборка">Сборка</a></p>
+<p align="center"><a href="#особенности">Особенности</a> • <a href="#аудиосистема">Аудиосистема</a> • <a href="#интерфейс">Интерфейс</a> • <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases">Установка</a> • <a href="#сборка">Сборка</a></p>
 <p align="center">
   <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square" alt="Android 12+">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square" alt="Kotlin и Jetpack Compose">
