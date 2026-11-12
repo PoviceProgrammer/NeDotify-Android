@@ -1,8 +1,13 @@
+<p align="center"><img src="screenshots/project-banner.png" width="100%" alt="NeDotify — Your music space"></p>
+
+<p align="center"><img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Android 12+"></p>
+<p align="center"><img src="screenshots/icon.png" width="48" height="48" alt="Логотип NeDotify"></p>
+
 <h1 align="center">NeDotify Android</h1>
 <p align="center"><b>Beta_Version_1 для Android 12 и новее</b><br>Локальная медиатека, онлайн-источники, рекомендации и тексты песен.</p>
 
 <p align="center">
-  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-3DDC84?style=for-the-badge&amp;logo=android&amp;logoColor=white" alt="Скачать APK"></a>
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
 </p>
 <p align="center"><a href="#скриншоты">Интерфейс</a> · <a href="#возможности">Возможности</a> · <a href="#установка">Установка</a> · <a href="#сборка-из-исходников">Из исходников</a></p>
