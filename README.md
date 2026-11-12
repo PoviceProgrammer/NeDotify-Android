@@ -4,20 +4,57 @@
 <p align="center"><img src="screenshots/icon.png" width="48" height="48" alt="Логотип NeDotify"></p>
 
 <h1 align="center">NeDotify Android</h1>
-<p align="center"><b>Beta_Version_1 для Android 12 и новее</b><br>Локальная медиатека, онлайн-источники, рекомендации и тексты песен.</p>
+<p align="center">
+  <b>Музыкальный проигрыватель с открытым исходным кодом для Android.</b><br>
+  YouTube Music, SoundCloud и локальная медиатека.<br>
+  Персональные подборки, офлайн-загрузки и синхронизированные тексты песен.
+</p>
 
 <p align="center">
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
 </p>
-<p align="center"><a href="#скриншоты">Интерфейс</a> · <a href="#возможности">Возможности</a> · <a href="#установка">Установка</a> · <a href="#сборка-из-исходников">Из исходников</a></p>
+<p align="center"><a href="#особенности">Особенности</a> • <a href="#аудиосистема">Аудиосистема</a> • <a href="#интерфейс">Интерфейс</a> • <a href="#установка">Установка</a> • <a href="#сборка">Сборка</a></p>
 <p align="center">
   <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square" alt="Android 12+">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square" alt="Kotlin и Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Лицензия-MIT-24292f?style=flat-square" alt="Лицензия MIT"></a>
 </p>
 
-## Скриншоты
+---
+
+## Android Beta_Version_1
+
+- Мастер преднастройки с выбором любимых артистов. Первая подборка «Для тебя» появляется даже при пустой истории.
+- Импорт коротких ссылок YouTube. Отдельное видео добавляется в плейлист из одного трека.
+- Поиск треков, артистов и альбомов по каталогу.
+
+[Описание релиза](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1)
+
+## Особенности
+
+### Стриминг и источники
+
+- Онлайн-воспроизведение с YouTube Music и SoundCloud. Локальные файлы можно добавить через системный выбор файлов или сканирование устройства.
+- Импорт плейлистов по ссылкам YouTube, YouTube Music, SoundCloud и Spotify. Для треков Spotify приложение подбирает доступную запись из источников воспроизведения.
+
+### Воспроизведение и звук
+
+- Очередь, повтор и перемешивание, мини-плеер и фоновое воспроизведение.
+- Офлайн-загрузки и тексты песен с построчной синхронизацией, когда источник предоставляет таймкоды.
+
+### Рекомендации и списки
+
+- Подборка «Для тебя» учитывает выбранных артистов, историю прослушиваний и избранное.
+- Плейлисты, любимые треки и отдельный раздел загрузок.
+
+## Аудиосистема
+
+Media3 воспроизводит аудио из онлайн-источника, файла на устройстве или офлайн-загрузки. Android MediaSession даёт управление с экрана блокировки и из системного уведомления, пока приложение работает в фоне.
+
+---
+
+## Интерфейс
 
 <table>
   <tr>
@@ -26,13 +63,6 @@
     <td width="33%" align="center"><img src="screenshots/player.png" alt="Плеер"><br><sub>Плеер</sub></td>
   </tr>
 </table>
-
-## Возможности
-
-- Преднастройка с выбором артистов для первой подборки «Для тебя».
-- Поиск треков, артистов и альбомов, локальная медиатека, онлайн-воспроизведение и офлайн-загрузки.
-- Импорт плейлистов по ссылке и импорт отдельных видео YouTube. У Spotify предпросмотр загружает список треков, а импорт добавляет только записи, для которых найден воспроизводимый источник.
-- Настраиваемое оформление, очередь, мини-плеер и синхронизированные тексты песен.
 
 ## Установка
 
@@ -44,7 +74,7 @@
 
 [NeDotify для Windows](https://github.com/PoviceProgrammer/NeDotify) · [Состояние Android-версии](PORTING_STATUS.md)
 
-## Сборка из исходников
+## Сборка
 
 NeDotify Android использует Kotlin, Jetpack Compose, Room и Media3. Для сборки APK выполните `./gradlew :app:assembleDebug`. Файл появится в `app/build/outputs/apk/debug/app-debug.apk`.
 
