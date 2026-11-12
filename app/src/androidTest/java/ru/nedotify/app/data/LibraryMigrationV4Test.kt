@@ -19,8 +19,6 @@ import org.junit.Test
  * (`TableInfo`), the rollback of a failed migration and the foreign keys of the new tables are
  * Room's behaviour and need a device.
  *
- * The case compiles; it has never been executed here, because an APK build is forbidden in
- * this environment. That limitation is recorded in the report of the area.
  */
 class LibraryMigrationV4Test {
     @get:Rule val helper=MigrationTestHelper(InstrumentationRegistry.getInstrumentation(),LibraryDatabase::class.java)
@@ -66,6 +64,9 @@ class LibraryMigrationV4Test {
             db.execSQL("INSERT INTO tracks VALUES ('local:1','Песня','Исполнитель','Альбом',120000,'local','','','content://media/1','',1,42,'audio/mpeg')")
         }
         helper.runMigrationsAndValidate(name,4,true,LibraryDatabase.MIGRATION_3_4).use { db ->
+            // MigrationTestHelper returns a raw SQLite connection. The production
+            // Room open callback enables foreign keys on its own connections.
+            db.setForeignKeyConstraintsEnabled(true)
             db.execSQL("INSERT INTO provider_mappings VALUES ('local:1','youtube','abc','Песня','Исполнитель','Альбом',120000)")
             db.execSQL("INSERT INTO local_track_aliases VALUES ('portable-local:abc','local:1')")
             db.execSQL("DELETE FROM tracks WHERE id='local:1'")

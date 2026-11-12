@@ -1,6 +1,29 @@
 package ru.nedotify.app.ui
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.C
+
+/** Read-only Media3 projection used by the process connection and native fixture tests. */
+internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boolean,error:String?,playbackSpeed:Float=1f):NowPlaying {
+    val item=player.currentMediaItem
+    val queue=if(!rebuildQueue)previous.queue else {
+        val rows=ArrayList<QueueRow>(player.mediaItemCount)
+        var changed=previous.queue.size!=player.mediaItemCount
+        for(index in 0 until player.mediaItemCount) {
+            val old=previous.queue.getOrNull(index)
+            val row=queueRow(player.getMediaItemAt(index),old)
+            if(row!==old)changed=true
+            rows+=row
+        }
+        if(changed)rows else previous.queue
+    }
+    return NowPlaying(item?.mediaId.orEmpty(),item?.mediaMetadata?.title?.toString().orEmpty(),
+        item?.mediaMetadata?.artist?.toString().orEmpty(),item?.mediaMetadata?.artworkUri?.toString().orEmpty(),
+        player.isPlaying,player.playbackState==Player.STATE_BUFFERING,
+        player.duration.takeIf {it!=C.TIME_UNSET && it>=0}?:item?.mediaMetadata?.durationMs?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
+        player.currentMediaItemIndex,queue,player.playWhenReady,error,playbackSpeed.takeIf {it.isFinite() && it>0f}?:1f)
+}
 
 /**
  * The row of a queue item, reusing the previous row when nothing changed: the

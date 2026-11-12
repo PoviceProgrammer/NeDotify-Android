@@ -24,6 +24,70 @@ class CatalogImportControllerTest {
         }
         override fun clear(){value=null}
     }
+    @Test fun coldResumeWaitsForJournalRecovery()=runTest {
+        val journal=MemoryJournal().apply {value=CatalogImportCheckpoint("saved","spotify","Saved",listOf(item("a")))}
+        val committed=mutableListOf<String>()
+        val controller=CatalogImportController(backgroundScope,journal,::track,{_,track->committed+=track.id})
+        controller.resume();runCurrent()
+        assertEquals(listOf("youtube:a"),committed);assertNull(controller.state.value.error)
+    }
+
+    @Test fun aStagedLinkResumesItsOwnCheckpointWithoutResolvingCommittedTracks() = runTest {
+        fun youtube(id: String) = CatalogTrack("youtube", id, "Title $id", listOf("Artist"),
+            pageUrl = "https://music.youtube.com/watch?v=$id")
+        val rows = listOf(youtube("video000001"), youtube("video000002"))
+        val request = CatalogImportCheckpoint("link-import", "youtube", "Imported", rows)
+        val journal = MemoryJournal().apply {
+            value = request.copy(next = 1, accepted = setOf(rows.first().key))
+        }
+        val resolved = mutableListOf<String>()
+        val controller = CatalogImportController(backgroundScope, journal, {
+            resolved += it.id
+            it.directPlaylistTrack()
+        }, { checkpoint, track ->
+            assertEquals(request.playlistId, checkpoint.playlistId)
+            assertEquals(rows.last().key, track.id)
+        })
+
+        val job = controller.startLink(request)
+        assertNull(controller.startLink(request))
+        runCurrent()
+        assertTrue(job?.isCompleted == true)
+        assertEquals(listOf(rows.last().id), resolved)
+        assertEquals(2, controller.state.value.completed)
+        assertNull(journal.value)
+    }
+
+    @Test fun immediateStartAfterDiscardWaitsForTheDiscardAndKeepsNewJournal()=runTest {
+        val journal=MemoryJournal().apply {value=CatalogImportCheckpoint("saved","spotify","Saved",listOf(item("a")))}
+        val committed=mutableListOf<String>()
+        val controller=CatalogImportController(backgroundScope,journal,::track,{_,track->committed+=track.id})
+        runCurrent();controller.discard();controller.start("spotify","Replacement",listOf(item("b")));runCurrent()
+        assertEquals(listOf("youtube:b"),committed);assertEquals("Replacement",controller.state.value.title)
+        assertNull(controller.state.value.error);assertNull(journal.value)
+    }
+    @Test fun aStartBeforeJournalRecoveryCannotReplaceTheUnfinishedImport()=runTest {
+        val saved=CatalogImportCheckpoint("saved-playlist","spotify","Saved list",
+            listOf(item("a"),item("b")),next=1,accepted=setOf("youtube:a"),createdAt=1234)
+        val journal=MemoryJournal().apply {value=saved}
+        val resolved=mutableListOf<String>()
+        val committed=mutableListOf<String>()
+        val controller=CatalogImportController(backgroundScope,journal,{entry->
+            resolved+=entry.id;track(entry)
+        },{_,value->committed+=value.id})
+
+        // Deliberately do not run the initialization coroutine first: this is a
+        // new request arriving while a process is recovering its saved import.
+        controller.start("spotify","Replacement list",listOf(item("replacement")))
+        runCurrent()
+
+        assertEquals("A new request must not overwrite the recovering journal",saved,journal.value)
+        assertTrue("The replacement must not resolve any tracks",resolved.isEmpty())
+        assertTrue("The replacement must not commit any tracks",committed.isEmpty())
+        assertEquals("Saved list",controller.state.value.title)
+        assertTrue(controller.state.value.paused)
+        assertTrue(controller.state.value.error.orEmpty().contains("сохранённый импорт"))
+    }
     @Test fun completedItemsAreDurableBeforeCancellationAndProcessRecreationResumesRemainingItems()=runTest {
         val journal=MemoryJournal();val commits=linkedSetOf<String>();val requests=mutableListOf<String>()
         val firstScope=CoroutineScope(SupervisorJob()+StandardTestDispatcher(testScheduler))

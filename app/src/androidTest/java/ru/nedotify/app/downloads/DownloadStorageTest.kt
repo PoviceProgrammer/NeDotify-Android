@@ -30,6 +30,7 @@ class DownloadStorageTest {
     private var empty=false
     private var captionsOnly=false
     private var hugeManifest=false
+    private var fragmented=false
     private val host="https://playback.media-streaming.soundcloud.cloud/test/"
     @Before fun setup() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
@@ -49,6 +50,7 @@ class DownloadStorageTest {
             val playlist="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n${host}one.aac?Signature=${request.url.queryParameter("Signature")}\n#EXTINF:5,\n${host}two.aac?Signature=${request.url.queryParameter("Signature")}\n"+(if(live)"" else "#EXT-X-ENDLIST\n")
             val denied=path.endsWith("two.aac") && rejectSecond
             val text=when {
+                fragmented->"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:5\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:5,\none.m4s\n#EXT-X-ENDLIST\n"
                 hugeManifest->"#EXTM3U\n"+"#padding\n".repeat(270_000)
                 captionsOnly->"#EXTM3U\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",INSTREAM-ID=\"CC1\"\n"
                 empty->"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-ENDLIST\n"
@@ -60,6 +62,24 @@ class DownloadStorageTest {
         }.build()),provider)
     }
     @After fun close() {storage.cache.release();database.close();directory.deleteRecursively()}
+    @Test fun hlsPackageIncludesInitializationAndEncryptionResources()=runBlocking {
+        fragmented=true
+        val resources=storage.verifyVod("${host}index.m3u8").segments
+        assertEquals(setOf("${host}init.mp4","${host}key.bin","${host}one.m4s"),resources.toSet())
+    }
+
+    @Test fun knownResourceLengthRejectsPartialCachedSpans() {
+        val key="partial"
+        val hole=storage.cache.startReadWrite(key,0,100)
+        try {
+            val file=storage.cache.startFile(key,0,100)
+            file.writeBytes(ByteArray(5){1});storage.cache.commitFile(file,5)
+            val metadata=androidx.media3.datasource.cache.ContentMetadataMutations()
+            androidx.media3.datasource.cache.ContentMetadataMutations.setContentLength(metadata,100)
+            storage.cache.applyContentMetadataMutations(key,metadata)
+            assertEquals(5L,storage.cachedBytes(key));assertFalse(storage.resourceComplete(key))
+        } finally {storage.cache.releaseHoleSpan(hole)}
+    }
     @Test fun hlsFailureCanResumeWithFreshSignaturesAndCompletedFilesReadWithoutNetwork()=runBlocking {
         val id="test:track";val old="${host}index.m3u8?Signature=old"
         storage.verifyVod(old)

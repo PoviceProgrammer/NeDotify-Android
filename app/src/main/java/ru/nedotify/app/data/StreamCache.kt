@@ -14,12 +14,13 @@ import kotlinx.coroutines.sync.withLock
  * is cancelled when the last one leaves.
  */
 class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
-    private val now:()->Long=System::currentTimeMillis,private val loader:suspend (String)->ResolvedStream) {
+    private val now:()->Long=System::currentTimeMillis,private val expiryMarginMs:Long=5_000,
+    private val loader:suspend (String)->ResolvedStream) {
     private val lock=Mutex()
     private val values=linkedMapOf<String,ResolvedStream>()
     private class Flight(val token:Any,val task:Deferred<ResolvedStream>,var waiters:Int)
     private val inflight=mutableMapOf<String,Flight>()
-    init {require(capacity>0)}
+    init {require(capacity>0);require(expiryMarginMs>=0)}
     suspend fun invalidate(id:String) {
         val old=lock.withLock {values.remove(id);inflight.remove(id)}
         old?.task?.cancel()
@@ -37,7 +38,7 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     }
     suspend fun get(id:String):ResolvedStream {
         val flight=lock.withLock {
-            values.remove(id)?.takeIf {it.expiresAt>now()}?.let {values[id]=it;return it}
+            values.remove(id)?.takeIf {it.expiresAt>0 && it.expiresAt-now()>expiryMarginMs}?.let {values[id]=it;return it}
             val existing=inflight[id]
             if(existing!=null){existing.waiters++;existing}
             else {

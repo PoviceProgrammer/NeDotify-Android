@@ -32,15 +32,23 @@ fun AudioSettingsControls(
     failure: AudioWriteFailure? = null,
 ) {
     val value = settings.normalized()
+    val canConfigureEq = !status.sessionActive || status.eqSupported
     // The drafts are keyed on the persisted value; the generation is bumped
     // when a write fails, so the drafts fall back to the persisted value.
     var generation by remember { mutableIntStateOf(0) }
-    var bands by remember(value.bandGainsDb, generation) { mutableStateOf(value.bandGainsDb) }
+    var activeBand by remember {mutableStateOf<Int?>(null)}
+    var bands by remember(generation) { mutableStateOf(value.bandGainsDb) }
+    LaunchedEffect(value.bandGainsDb,generation) {bands=value.bandGainsDb.mapIndexed {index,gain->if(index==activeBand)bands[index] else gain}}
     var seconds by remember(value.crossfadeSeconds, generation) { mutableFloatStateOf(value.crossfadeSeconds.toFloat()) }
-    LaunchedEffect(failure?.id) { if (failure != null) generation++ }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LaunchedEffect(failure?.id) {
         if (failure != null) {
-            Text(failure.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            activeBand = null
+            generation++
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LiquidReveal(failure != null) {
+            Text(failure?.message.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Качество потока", style = MaterialTheme.typography.titleMedium)
@@ -56,12 +64,18 @@ fun AudioSettingsControls(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.GraphicEq, null, tint = Blue)
                 Text("Эквалайзер", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 10.dp))
-                Switch(value.eqEnabled, { enabled -> onChange { it.copy(eqEnabled = enabled) } }, enabled = status.eqSupported, modifier = Modifier.semantics { contentDescription = "Эквалайзер" })
+                Switch(value.eqEnabled, { enabled -> onChange { it.copy(eqEnabled = enabled) } }, enabled = canConfigureEq, modifier = Modifier.semantics { contentDescription = "Эквалайзер" })
             }
-            Text(status.notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (status.sessionActive) status.notice else "Настройки сохраняются. Доступность эффектов определяется при воспроизведении.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Ровно" to List(5) { 0f }, "Бас" to listOf(5f, 3f, 0f, -1f, 1f), "Вокал" to listOf(-2f, 0f, 4f, 3f, 0f)).forEach { (name, gains) ->
-                    FilterChip(bands == gains, { bands = gains.map {it.coerceIn(status.bandMinDb,status.bandMaxDb)}; onChange { it.copy(eqEnabled = true, bandGainsDb = bands) } }, enabled = status.eqSupported, label = { Text(name) })
+                    val effective=gains.map {it.coerceIn(status.bandMinDb,status.bandMaxDb)}
+                    FilterChip(bands == effective, {
+                        activeBand = null
+                        bands = effective
+                        onChange { it.copy(eqEnabled = true, bandGainsDb = effective) }
+                    }, enabled = canConfigureEq, label = { Text(name) })
                 }
             }
             val minimum = maxOf(-12f, status.bandMinDb).coerceAtMost(12f)
@@ -73,27 +87,30 @@ fun AudioSettingsControls(
                         Text(listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц")[index], style = MaterialTheme.typography.labelMedium)
                         Text("${if (gain > 0) "+" else ""}${gain.roundToInt()} дБ", style = MaterialTheme.typography.labelMedium)
                     }
-                    Slider(gain.coerceIn(minimum, maximum), { new -> bands = bands.toMutableList().also { it[index] = new } },
+                    Slider(gain.coerceIn(minimum, maximum), { new -> activeBand=index;bands = bands.toMutableList().also { it[index] = new } },
                         onValueChangeFinished = {
                             val requested = bands[index]
+                            activeBand=null
                             onChange { latest -> latest.copy(bandGainsDb = latest.normalized().bandGainsDb.toMutableList().also { it[index] = requested }) }
-                        }, enabled = value.eqEnabled && status.eqSupported,
+                        }, enabled = value.eqEnabled && canConfigureEq,
                         valueRange = minimum..maximum, steps = ((maximum - minimum).roundToInt() - 1).coerceAtLeast(0),
                         modifier = Modifier.semantics { contentDescription = "Полоса эквалайзера ${AudioSettings.frequenciesHz[index].roundToInt()} герц" })
                 }
             }
             Text("Показаны значения с учётом диапазона аудиовыхода; пресеты ограничиваются этим диапазоном. Частоты подстраиваются под полосы устройства. При усилении резервируется запас громкости.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        EffectStrength("Усиление баса", value.bassEnabled, value.bassStrength, status.bassSupported, generation,
+        EffectStrength("Усиление баса", value.bassEnabled, value.bassStrength, !status.sessionActive || status.bassSupported, generation,
             { enabled -> onChange { it.copy(bassEnabled = enabled) } }, { strength -> onChange { it.copy(bassStrength = strength) } })
-        EffectStrength("Пространственный звук", value.virtualizerEnabled, value.virtualizerStrength, status.virtualizerSupported, generation,
+        EffectStrength("Пространственный звук", value.virtualizerEnabled, value.virtualizerStrength, !status.sessionActive || status.virtualizerSupported, generation,
             { enabled -> onChange { it.copy(virtualizerEnabled = enabled) } }, { strength -> onChange { it.copy(virtualizerStrength = strength) } })
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Плавный переход", style = MaterialTheme.typography.titleMedium)
             Text(if (seconds < .5f) "Выключен" else "${seconds.roundToInt()} с", color = Blue)
             Slider(seconds, { seconds = it }, onValueChangeFinished = { val requested = seconds.roundToInt(); onChange { it.copy(crossfadeSeconds = requested) } },
                 valueRange = 0f..12f, steps = 11, modifier = Modifier.semantics { contentDescription = "Длительность плавного перехода" })
-            Text(if (status.crossfadeActive) "Сейчас звучит переход между треками" else "Следующий трек мягко вступает перед окончанием текущего. Если он не готов, музыка продолжает играть без затухания.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LiquidSwap(status.crossfadeActive,label="audio-crossfade") { active ->
+                Text(if (active) "Сейчас звучит переход между треками" else "Следующий трек мягко вступает перед окончанием текущего. Если он не готов, музыка продолжает играть без затухания.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Row(Modifier.fillMaxWidth().glass().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -110,7 +127,7 @@ fun AudioSettingsControls(
                         label = { Text(if (mb == 1024) "1 ГБ" else "$mb МБ") })
                 }
             }
-            Text("Лимит вступит в силу после перезапуска приложения. Скачанная музыка хранится отдельно и не удаляется при очистке кэша.",
+            Text("Лимит применяется после сохранения. Скачанная музыка хранится отдельно от кэша потоков.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

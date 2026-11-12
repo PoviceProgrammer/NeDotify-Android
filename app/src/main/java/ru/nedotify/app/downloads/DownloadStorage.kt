@@ -79,6 +79,10 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
         .setFlags(if(online)CacheDataSource.FLAG_BLOCK_ON_CACHE else 0)
     /** The bytes of one resource of the package. */
     fun cachedBytes(key:String):Long=cache.getCachedBytes(key,0,C.LENGTH_UNSET.toLong())
+    fun resourceComplete(key:String):Boolean {
+        val length=ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        return if(length!=C.LENGTH_UNSET.toLong())length>0 && cache.isCached(key,0,length) else cachedBytes(key)>0
+    }
     /**
      * The free space of the volume the packages are stored on.
      *
@@ -107,7 +111,9 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                 // The general metadata client reads unrestricted response bodies;
                 // a manifest must be bounded before its parser allocates lines.
                 val text=ProviderHttp(network.mediaHttp).text(okhttp3.Request.Builder().url(uri).build(),2*1024*1024)
-                return HlsPlaylistParser().parse(uri.toUri(),ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
+                return try {HlsPlaylistParser().parse(uri.toUri(),ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))}
+                catch(error:androidx.media3.common.ParserException) {throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also {it.initCause(error)}}
+                catch(error:IllegalArgumentException) {throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also {it.initCause(error)}}
             }
             fun validate(playlist:HlsPlaylist) {
                 if(playlist !is HlsMediaPlaylist || !playlist.hasEndTag)throw SourceFailure(streamVerdictMessage(StreamVerdict.Live))
@@ -143,7 +149,16 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
     private fun segmentUrls(playlist:HlsPlaylist):List<String> {
         if(playlist !is HlsMediaPlaylist)return emptyList()
         val base=playlist.baseUri
-        return playlist.segments.map {UriUtil.resolveToUri(base,it.url).toString()}
+        return buildList {
+            for(segment in playlist.segments) {
+                add(UriUtil.resolveToUri(base,segment.url).toString())
+                segment.initializationSegment?.let {init->
+                    add(UriUtil.resolveToUri(base,init.url).toString())
+                    init.fullSegmentEncryptionKeyUri?.let {add(UriUtil.resolveToUri(base,it).toString())}
+                }
+                segment.fullSegmentEncryptionKeyUri?.let {add(UriUtil.resolveToUri(base,it).toString())}
+            }
+        }.distinct()
     }
     fun downloader(id:String,url:String,mime:String,observed:ObservedKeys):Downloader {
         val item=MediaItem.Builder().setUri(url).setMimeType(mime.ifBlank {null}).build()

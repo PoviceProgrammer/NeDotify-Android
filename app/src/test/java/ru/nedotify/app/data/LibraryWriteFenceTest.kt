@@ -272,12 +272,12 @@ class LibraryWriteFenceTest {
             body(models,"suspend fun rememberSession(").contains("DeletedTracks.isDeleted"))
         assertTrue("the scan of the media store must ask the tombstone",
             body(models,"suspend fun refresh(").contains("DeletedTracks.isDeleted"))
-        assertTrue("the favourite toggle must ask the tombstone",
-            body(models,"suspend fun favorite(").contains("DeletedTracks.isDeleted"))
-        assertTrue("the playlist write must ask the tombstone",
-            body(models,"suspend fun addToPlaylist(").contains("DeletedTracks.isDeleted"))
-        assertTrue("the import of a playlist must ask the tombstone",
-            body(models,"suspend fun importPlaylist(").contains("DeletedTracks.isDeleted"))
+        assertTrue("an explicit favourite selection restores the track",
+            body(models,"suspend fun favorite(").contains("DeletedTracks.restore"))
+        assertTrue("an explicit playlist selection restores the track",
+            body(models,"suspend fun addToPlaylist(").contains("DeletedTracks.restore"))
+        assertTrue("an explicit catalogue import restores selected tracks",
+            body(models,"suspend fun importPlaylist(").contains("DeletedTracks.restore"))
     }
 
     /**

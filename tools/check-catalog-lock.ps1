@@ -174,3 +174,4 @@ if ($problems.Count) {
 foreach ($note in $notes) { Write-Output "  note: $note" }
 Write-Output ("The version catalog and the dependency lock state agree ({0} libraries with their own version, {1} managed by a BOM, {2} plugins, {3} libraries in the catalog)." -f `
     $compared, $bomManaged, $pluginCount, $libraries.Count)
+exit 0

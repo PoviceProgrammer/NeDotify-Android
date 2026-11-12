@@ -43,7 +43,8 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 // twenty workers at once: entering the foreground first would
                 // let all of them hold a foreground-service quota while they
                 // wait for one of the two permits.
-                downloadGate(downloads.slots,{setForeground(notification(track.title))}) {
+                var foreground=false
+                downloadGate(downloads.slots,{foreground=tryDownloadForeground {setForeground(notification(track.title))}}) {
                     if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
                     val stream=app.repository.resolveForDownload(track)
                     val mime=stream.mimeType.orEmpty()
@@ -86,8 +87,8 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             var lastNotification=0L
                             for((bytes,total,percent) in updates) {
                                 dao.downloadProgress(trackId,generation,bytes,total,percent)
-                                if(SystemClock.elapsedRealtime()-lastNotification>2000) {
-                                    setForeground(notification(track.title,percent));lastNotification=SystemClock.elapsedRealtime()
+                                if(foreground && SystemClock.elapsedRealtime()-lastNotification>2000) {
+                                    foreground=tryDownloadForeground {setForeground(notification(track.title,percent))};lastNotification=SystemClock.elapsedRealtime()
                                 }
                             }
                         }
@@ -109,17 +110,13 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             val now=SystemClock.elapsedRealtime()
                             lastProgress.set(now)
                             if(total>0)declared=total
-                            // Media3 reports the bytes of the resource it is
-                            // writing. A progressive download counts the bytes
-                            // that are already in the cache, an HLS download
-                            // counts only the new ones: the committed total is
-                            // the same in both cases.
-                            val committed=if(hls)committedBefore+bytes else bytes
+                            // SegmentDownloader includes its already cached segments.
+                            val committed=bytes
                             if(exceedsDownloadCeiling(committed)){tooLarge=true;downloader.cancel()}
                             // The size-aware space check: the package must
                             // still fit on the volume while it is written.
                             if(declared>0 && !diskFull) {
-                                val freeNow=free-(committed-committedBefore)
+                                val freeNow=free-(committed-committedBefore).coerceAtLeast(0)
                                 if(freeNow<declared-committed){diskFull=true;downloader.cancel()}
                             }
                             val reported=if(declared>0) (committed.toDouble()/declared*100).coerceIn(0.0,100.0).toFloat() else percent
@@ -146,7 +143,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     // manifest: every segment it names must be in the cache.
                     val verdict=if(hlsManifest!=null) {
                         val expected=hlsManifest.segments.map {downloadCacheKey(trackId,it)}
-                        val everyCommitted=withContext(Dispatchers.IO){expected.all {key->storage.cachedBytes(key)>0L}}
+                        val everyCommitted=withContext(Dispatchers.IO){expected.all(storage::resourceComplete)}
                         val resources=withContext(Dispatchers.IO){storage.keys(trackId).size}
                         hlsCompletion(hlsManifest.segments.size,resources,everyCommitted)
                     } else downloadCompletion(expectedTotal(declared),
@@ -172,8 +169,6 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
     }
     private fun notification(title:String,percent:Float=-1f):ForegroundInfo {
         val channel="music-downloads"
-        applicationContext.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel,"Загрузка музыки",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(applicationContext,0,Intent(applicationContext,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification=NotificationCompat.Builder(applicationContext,channel).setSmallIcon(R.drawable.ic_nedotify)
             .setContentTitle("Скачивание музыки").setContentText(title).setContentIntent(open)
@@ -195,6 +190,11 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
     }
 }
 
+/** A normal WorkManager JobService retains its execution budget when Android refuses FGS. */
+internal suspend fun tryDownloadForeground(start:suspend ()->Unit):Boolean = try {start();true}
+catch(cancelled:CancellationException) {throw cancelled}
+catch(error:Exception) {if(foregroundStartRestricted(error))false else throw error}
+
 @UnstableApi
 class RemoveDownloadWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork():Result {
@@ -203,7 +203,7 @@ class RemoveDownloadWorker(context:Context,params:WorkerParameters):CoroutineWor
         return app.downloads.trackLock(trackId).withLock {
             if(app.repository.dao.download(trackId)?.generation!=id.toString())return@withLock Result.success()
             try {
-                withContext(Dispatchers.IO){app.downloads.storage.remove(trackId)}
+                app.downloads.offlineReads.withRemoval(trackId) {withContext(Dispatchers.IO){app.downloads.storage.remove(trackId)}}
                 app.repository.dao.deleteDownload(trackId,id.toString());Result.success()
             } catch(_:IOException){
                 if(runAttemptCount<3)Result.retry() else {

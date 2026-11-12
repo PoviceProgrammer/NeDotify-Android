@@ -19,21 +19,23 @@ import kotlinx.coroutines.sync.withLock
  * database write lock when it runs, and the two locks are always taken in the order
  * "fence, then database".
  *
- * The registry lives in the process and not in the database: a tombstone that survives a restart
- * needs a new Room version, which the coordinator owns. Until then a media-store scan after a
- * restart can bring a deleted local file back - the delete is remembered for the session.
+ * MediaStore scan exclusions also live in Preferences: automatic discovery after restart
+ * cannot undo a deliberate removal. This registry fences the writers of the current process.
  */
 internal object DeletedTracks {
     private val deleted=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val removedAt=java.util.concurrent.ConcurrentHashMap<String,Long>()
 
     /** The user deleted the track: no write may bring the row back. */
-    fun mark(id:String){deleted+=id}
+    fun mark(id:String){removedAt[id]=System.currentTimeMillis();deleted+=id}
 
     /** Is the track one the user deleted? */
     fun isDeleted(id:String)=id in deleted
 
     /** The track is the user's again (a file imported anew): the tombstone is lifted. */
     fun restore(id:String){deleted-=id}
+    fun accepts(session:ListeningSession)=!isDeleted(session.trackId) && session.startedAt>=(removedAt[session.trackId] ?: Long.MIN_VALUE)
+    fun rollback(id:String){deleted-=id;removedAt.remove(id)}
 }
 
 /**
@@ -65,6 +67,7 @@ internal class LibraryWrites(private val lookup:suspend (String)->Track?,
     private val keep:suspend (Track)->Unit) {
     private val lock=Mutex()
     suspend fun record(session:ListeningSession)=lock.withLock {
+        if(!DeletedTracks.accepts(session))return@withLock
         val track=lookup(session.trackId) ?: return@withLock
         store(track,session)
     }
@@ -72,7 +75,7 @@ internal class LibraryWrites(private val lookup:suspend (String)->Track?,
         // The tombstone is marked before the removal: a writer that lands after the mark does
         // not re-create the row. A failed removal lifts it again - the track is still there.
         DeletedTracks.mark(id)
-        try { remove(id) } catch (error:Throwable) { DeletedTracks.restore(id); throw error }
+        try { remove(id) } catch (error:Throwable) { DeletedTracks.rollback(id); throw error }
     }
     /** A write of a track row shares the fence with the checkpoint and the removal. */
     suspend fun remember(track:Track)=lock.withLock {

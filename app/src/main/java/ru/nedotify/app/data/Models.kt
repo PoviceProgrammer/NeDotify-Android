@@ -61,13 +61,14 @@ data class ListeningSession(@PrimaryKey val id: String, val trackId: String, val
     val listenedMs: Long, val completed: Boolean)
 
 data class PlaylistWithCount(@Embedded val playlist: Playlist, val count: Int)
+data class PlaylistCover(val playlistId:String,val coverUrl:String)
 
 /** A consistent Room snapshot; file parsing and JSON work happen outside the transaction. */
 data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
     val links:List<PlaylistTrack>,val history:List<ListeningSession>,val smartPlaylists:List<SmartPlaylist> = emptyList(),
     val localAliases:List<LocalTrackAlias> = emptyList(),val totalSessions:Int=history.size)
 data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0)
-data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="")
+data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="",val source:String="local",val coverUrl:String="")
 
 @Entity(tableName="offline_downloads",foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)])
 data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,val state:String="queued",
@@ -79,15 +80,19 @@ data class DownloadWithTrack(@Embedded val download:OfflineDownload,
 
 @Dao
 interface LibraryDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM tracks LIMIT 1) OR EXISTS(SELECT 1 FROM playlists LIMIT 1)")
+    suspend fun hasUserData(): Boolean
+
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") fun observeTracks(): kotlinx.coroutines.flow.Flow<List<Track>>
     @Query("SELECT COUNT(*) FROM tracks WHERE favorite=1") fun observeFavoriteCount():kotlinx.coroutines.flow.Flow<Int>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
+    @Query("SELECT * FROM tracks WHERE source='local' AND localUri=:uri ORDER BY addedAt,id LIMIT 1") suspend fun localTrack(uri:String):Track?
     @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun tracks(ids:List<String>):List<Track>
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun ensureTracks(tracks:List<Track>)
     @Upsert suspend fun put(track: Track)
     @Transaction suspend fun remember(track:Track) {putTrack(track)}
     @Transaction suspend fun rememberSession(track:Track,session:ListeningSession) {
-        if(DeletedTracks.isDeleted(track.id))return
+        if(DeletedTracks.isDeleted(track.id) || !DeletedTracks.accepts(session))return
         remember(track);putSession(session)
     }
     @Upsert suspend fun putAll(tracks: List<Track>)
@@ -104,7 +109,7 @@ interface LibraryDao {
         putAll(alive.map {item->item.preservingLibraryState(old[item.id],refreshLocalMetadata=true)})
     }
     @Transaction suspend fun favorite(track:Track) {
-        if(DeletedTracks.isDeleted(track.id))return
+        DeletedTracks.restore(track.id)
         ensureTracks(listOf(track));toggleFavorite(track.id)
     }
     @Query("UPDATE tracks SET favorite=NOT favorite WHERE id=:id") suspend fun toggleFavorite(id: String)
@@ -160,10 +165,12 @@ interface LibraryDao {
     }
     @Query("UPDATE tracks SET localUri=:uri,mimeType=:mime WHERE id=:id AND source='local'")
     suspend fun attachLocal(id:String,uri:String,mime:String):Int
-    @Query("SELECT id,title,artist,album FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
+    @Query("SELECT id,title,artist,album,source,coverUrl FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
     suspend fun searchPage(limit:Int,offset:Int):List<SearchTrack>
     @Query("SELECT p.*,COUNT(pt.trackId) AS count FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId=p.id GROUP BY p.id ORDER BY p.createdAt DESC,p.id")
     fun playlists(): kotlinx.coroutines.flow.Flow<List<PlaylistWithCount>>
+    @Query("SELECT p.id AS playlistId, COALESCE((SELECT t.coverUrl FROM playlist_tracks pt JOIN tracks t ON t.id=pt.trackId WHERE pt.playlistId=p.id AND TRIM(t.coverUrl)!='' ORDER BY pt.position,pt.trackId LIMIT 1),'') AS coverUrl FROM playlists p")
+    fun playlistCovers():kotlinx.coroutines.flow.Flow<List<PlaylistCover>>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
     suspend fun playlistTracks(id: String): List<Track>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
@@ -176,7 +183,7 @@ interface LibraryDao {
     @Query("SELECT COALESCE(MAX(position),-1)+1 FROM playlist_tracks WHERE playlistId=:id") suspend fun nextPosition(id:String):Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addLink(link: PlaylistTrack)
     @Transaction suspend fun addToPlaylist(playlistId: String, track: Track) {
-        if(DeletedTracks.isDeleted(track.id))return
+        DeletedTracks.restore(track.id)
         putTrack(track)
         addLink(PlaylistTrack(playlistId,track.id,nextPosition(playlistId)))
     }
@@ -188,7 +195,7 @@ interface LibraryDao {
         if(position<0 || position.toLong()+distinct.size>Int.MAX_VALUE)
             throw SourceFailure("Слишком большой плейлист")
         distinct.forEach {track->
-            if(DeletedTracks.isDeleted(track.id))return@forEach
+            DeletedTracks.restore(track.id)
             putTrack(track)
             addLink(PlaylistTrack(playlist.id,track.id,position++))
         }

@@ -1,6 +1,10 @@
 package ru.nedotify.app.ui
 
+import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.tokens.DesignTokens
+
 import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,23 +26,27 @@ import ru.nedotify.app.data.detail
 import ru.nedotify.app.data.message
 
 @Composable
-fun SettingsScreen(model: MusicViewModel, onImport: () -> Unit, onScan: () -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, backupPickerOpen: Boolean, onImportDesktop: (String) -> Unit = {}) {
+fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewModel, transfers:TransfersViewModel, downloadsModel:DownloadsViewModel, searchModel:SearchViewModel, onImport: () -> Unit, onScan: () -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, backupPickerOpen: Boolean, onImportDesktop: (String) -> Unit = {},
+    onReopenWelcome: (() -> Unit)? = null, onImportLink: (() -> Unit)? = null) {
     val appearance by model.appearance.collectAsStateWithLifecycle()
-    val backupBusy by model.backupBusy.collectAsStateWithLifecycle()
-    val backupStatus by model.backupStatus.collectAsStateWithLifecycle()
-    val backupError by model.backupError.collectAsStateWithLifecycle()
-    val searches by model.searchHistory.collectAsStateWithLifecycle()
+    val backupBusy by transfers.backupBusy.collectAsStateWithLifecycle()
+    val backupStatus by transfers.backupStatus.collectAsStateWithLifecycle()
+    val backupError by transfers.backupError.collectAsStateWithLifecycle()
+    val searches by searchModel.searchHistory.collectAsStateWithLifecycle()
     val audio by model.audioSettings.collectAsStateWithLifecycle()
     val audioStatus by model.audioStatus.collectAsStateWithLifecycle()
-    val audioFailure by model.repository.audioSettings.writeFailure.collectAsStateWithLifecycle()
-    val connections by model.connections.collectAsStateWithLifecycle()
-    val resets by model.repository.preferences.pendingResets.collectAsStateWithLifecycle()
+    val audioFailure by model.audioFailure.collectAsStateWithLifecycle()
+    val connections by connectionsModel.connections.collectAsStateWithLifecycle()
+    val resets by model.pendingResets.collectAsStateWithLifecycle()
     var clearSearches by rememberSaveable { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { PageTitle("Настройки", "Настройте приложение под себя") }
+        if (onReopenWelcome != null) item {
+            OutlinedButton(onReopenWelcome, Modifier.fillMaxWidth()) { Text("Пройти преднастройку заново") }
+        }
         if (resets.isNotEmpty()) {
-            item {
-                Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item(key="preference-resets") {
+                Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Every pending reset is listed: two damaged files are two
                     // losses, and the second one must not hide the first.
                     resets.forEach { reset ->
@@ -48,7 +57,15 @@ fun SettingsScreen(model: MusicViewModel, onImport: () -> Unit, onScan: () -> Un
             }
         }
         item { SettingsHeading("Оформление") }
-        item { AppearanceControls(appearance, model::mode, model::accent, model::glass, model::background) }
+        item {
+            val systemDark = isSystemInDarkTheme()
+            AppearanceControls(appearance, model::mode, {model.accent(it,systemDark)}, model::glass, model::background)
+        }
+        item {
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
+                SettingSwitch("Режим производительности", "Убирает размытие и упрощает анимации", appearance.reduceMotion, model::reduceMotion)
+            }
+        }
         item { SettingsHeading("Плеер") }
         item { AudioSettingsControls(audio, model::updateAudio, audioStatus, audioFailure) }
         item {
@@ -59,13 +76,16 @@ fun SettingsScreen(model: MusicViewModel, onImport: () -> Unit, onScan: () -> Un
             }
         }
         item { SettingsHeading("Музыка и хранилище") }
-        item { ConnectionsControls(connections, model::configureSpotify, model::beginSpotifyLogin, model::saveYandexToken, model::logoutProvider, model::openCatalog) }
-        item { CatalogImportSummary(model) }
+        item { ConnectionsControls(connections, connectionsModel::configureSpotify, connectionsModel::beginSpotifyLogin, connectionsModel::saveYandexToken, connectionsModel::logoutProvider, connectionsModel::openCatalog,connectionsModel.credentialDraft) }
+        item { CatalogImportSummary(connectionsModel) }
+        if (onImportLink != null) item {
+            OutlinedButton(onImportLink, Modifier.fillMaxWidth()) { Text("Импорт по ссылке") }
+        }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingSwitch("Офлайн-режим", "Поиск в локальной библиотеке; воспроизведение файлов и завершённых загрузок", appearance.offline, model::offline)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
-                DownloadsSummary(model)
+                DownloadsSummary(downloadsModel)
                 TextButton(onImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Icon(Icons.Outlined.FolderOpen, null); Spacer(Modifier.width(10.dp)); Text("Выбрать аудиофайлы")
                 }
@@ -93,24 +113,26 @@ fun SettingsScreen(model: MusicViewModel, onImport: () -> Unit, onScan: () -> Un
             }
         }
     }
-    if (clearSearches) AlertDialog(onDismissRequest = { clearSearches = false }, title = { Text("Очистить историю поиска?") },
+    if (clearSearches) LiquidAlertDialog(onDismissRequest = { clearSearches = false }, title = { Text("Очистить историю поиска?") },
         text = { Text("Сохранённые поисковые запросы будут удалены с этого устройства.") },
-        confirmButton = { TextButton({ model.clearSearchHistory(); clearSearches = false }) { Text("Очистить") } },
+        confirmButton = { TextButton({ searchModel.clearSearchHistory(); clearSearches = false }) { Text("Очистить") } },
         dismissButton = { TextButton({ clearSearches = false }) { Text("Отмена") } })
 }
 
 /** Recovery controls stay reachable after process recreation or closing the catalogue. */
 @Composable
-private fun CatalogImportSummary(model:MusicViewModel) {
+internal fun CatalogImportSummary(model:ConnectionsViewModel) {
     val state by model.catalogImports.state.collectAsStateWithLifecycle()
-    if(state.importing || state.paused)Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    LiquidReveal(state.importing || state.paused) {Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Text("Импорт: ${state.title}",style=MaterialTheme.typography.titleMedium)
         Text("Добавлено ${state.completed}; недоступно ${state.unavailable}; всего ${state.total}",style=MaterialTheme.typography.bodySmall)
-        state.error?.let {Text(it,color=MaterialTheme.colorScheme.error)}
-        if(state.importing)OutlinedButton(model::pauseCatalogImport) {Text("Приостановить импорт")}
-        else Button(model::resumeCatalogImport) {Text("Продолжить импорт")}
+        LiquidReveal(state.error!=null) {Text(state.error.orEmpty(),color=MaterialTheme.colorScheme.error)}
+        LiquidSwap(state.importing,label="import-action") { importing ->
+            if(importing)OutlinedButton(model::pauseCatalogImport) {Text("Приостановить импорт")}
+            else Button(model::resumeCatalogImport) {Text("Продолжить импорт")}
+        }
         TextButton(model::discardCatalogImport) {Text("Завершить импорт, сохранив добавленное")}
-    }
+    }}
 }
 
 /**
@@ -121,7 +143,7 @@ private fun CatalogImportSummary(model:MusicViewModel) {
  * re-run every control of the settings.
  */
 @Composable
-private fun DownloadsSummary(model: MusicViewModel) {
+private fun DownloadsSummary(model: DownloadsViewModel) {
     val downloads by model.downloads.collectAsStateWithLifecycle()
     Text("Скачано ${downloads.count { it.download.state == "complete" }} треков · ${downloadSize(downloads.filter {it.download.state=="complete"}.sumOf { it.download.bytes.coerceAtLeast(0) })}",
         style = MaterialTheme.typography.bodyMedium)
@@ -132,24 +154,33 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
     Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Тема приложения", style = MaterialTheme.typography.titleMedium)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("dark" to "Тёмная", "light" to "Светлая", "system" to "Системная").forEach { (id, title) ->
-                FilterChip(appearance.mode == id, { onMode(id) }, label = { Text(title) })
+            listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая").forEach { (id, title) ->
+                FilterChip(appearance.mode == id || id=="material" && appearance.mode=="system", { onMode(id) },
+                    label = { Text(title) }, modifier = Modifier.heightIn(min=48.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer))
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
-        Text("Акцентный цвет", style = MaterialTheme.typography.titleMedium)
+        Text("Акцент фиксированных тем", style = MaterialTheme.typography.titleMedium)
+        val fixedTheme = appearance.mode == "dark" || appearance.mode == "light"
+        val accentNote = if (fixedTheme) null else "Выбор акцента включит фиксированную тему с текущей яркостью."
+        LiquidReveal(accentNote!=null) { Text(accentNote.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("cyan" to "Голубой", "blue" to "Синий", "violet" to "Фиолетовый", "mint" to "Мятный", "system" to "Из системы").forEach { (id, title) ->
-                FilterChip(appearance.accent == id, { onAccent(id) }, label = { Text(title) },
-                    leadingIcon = { Icon(Icons.Outlined.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.red < .3f).first, modifier = Modifier.size(14.dp)) })
+                FilterChip(fixedTheme && appearance.accent == id, { onAccent(id) }, label = { Text(title) },modifier=Modifier.heightIn(min=48.dp),
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                    leadingIcon = { Icon(Icons.Outlined.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.luminance() < .5f).first, modifier = Modifier.size(14.dp)) })
             }
         }
-        if (appearance.accent == "system") Text(
+        LiquidReveal(fixedTheme && appearance.accent == "system") { Text(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Акцент из палитры обоев Android. Светлая и тёмная тема выбираются отдельно."
             else "Системный акцент доступен с Android 12. На этом устройстве используется голубой цвет.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SettingSwitch("Стеклянные панели", "Непрозрачные поверхности при экономии энергии и на Android ниже 12", appearance.glass, onGlass)
-        SettingSwitch("Атмосферный фон", "Звёзды и спокойный градиент в стиле NeDotify", appearance.background, onBackground)
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        SettingSwitch("Стеклянные панели", "Мини-плеер; непрозрачный вариант при экономии энергии", appearance.glass, onGlass)
+        SettingSwitch("Атмосферный фон", "Размытые цвета текущей обложки с затемнением под текстом", appearance.background, onBackground)
     }
 }
 

@@ -64,9 +64,11 @@ fun SmartPlaylistRow(playlist: SmartPlaylist, onOpen: () -> Unit, onEdit: () -> 
         }
         Box {
             IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "Действия с умным плейлистом ${playlist.name}") }
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text("Изменить правила") }, onClick = { menu = false; onEdit() })
-                DropdownMenuItem(text = { Text("Удалить") }, onClick = { menu = false; onDelete() })
+            LiquidMenu(menu, { menu = false }) {
+                LiquidMenuHeader(playlist.name, "Умный плейлист", icon = Icons.Outlined.AutoAwesome)
+                LiquidMenuAction("Изменить правила", { menu = false; onEdit() }, Icons.Outlined.Edit)
+                LiquidMenuDivider()
+                LiquidMenuAction("Удалить", { menu = false; onDelete() }, Icons.Outlined.DeleteOutline, destructive = true)
             }
         }
     }
@@ -76,26 +78,62 @@ fun SmartPlaylistRow(playlist: SmartPlaylist, onOpen: () -> Unit, onEdit: () -> 
 fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, onSave: (String, SmartRules) -> Unit) {
     val parsed = remember(initial?.id, initial?.rulesJson) { runCatching { initial?.let { SmartRules.decode(it.rulesJson) } ?: SmartRules() } }
     val original = parsed.getOrDefault(SmartRules())
-    var name by rememberSaveable(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
-    var favorite by rememberSaveable(initial?.id) { mutableStateOf(original.favorite?.toString() ?: "all") }
-    var source by rememberSaveable(initial?.id) { mutableStateOf(original.source ?: "all") }
-    var artist by rememberSaveable(initial?.id) { mutableStateOf(original.artist) }
-    var query by rememberSaveable(initial?.id) { mutableStateOf(original.query) }
-    var minimum by rememberSaveable(initial?.id) { mutableStateOf(if (original.minListenedMs == 0L) "" else (original.minListenedMs / 60_000).toString()) }
-    var minimumEdited by rememberSaveable(initial?.id) { mutableStateOf(false) }
-    var days by rememberSaveable(initial?.id) { mutableStateOf(original.addedWithinDays?.toString().orEmpty()) }
-    var notPlayed by rememberSaveable(initial?.id) { mutableStateOf(original.notPlayedDays?.toString().orEmpty()) }
-    var limit by rememberSaveable(initial?.id) { mutableStateOf(original.limit.toString()) }
-    var order by rememberSaveable(initial?.id) { mutableStateOf(original.order.name) }
-    var downloaded by rememberSaveable(initial?.id) { mutableStateOf(original.downloaded?.toString() ?: "all") }
-    var unplayed by rememberSaveable(initial?.id) { mutableStateOf(original.unplayed?.toString() ?: "all") }
-    var error by rememberSaveable(initial?.id) { mutableStateOf(if (parsed.isFailure) "Старые правила повреждены. Укажите новые условия перед сохранением." else null) }
+    val stateKey = remember(initial?.id, initial?.rulesJson) { "${initial?.id.orEmpty()}:${initial?.rulesJson.orEmpty()}" }
+    var name by rememberSaveable(stateKey) { mutableStateOf(initial?.name.orEmpty()) }
+    var favorite by rememberSaveable(stateKey) { mutableStateOf(original.favorite?.toString() ?: "all") }
+    var source by rememberSaveable(stateKey) { mutableStateOf(original.source ?: "all") }
+    var artist by rememberSaveable(stateKey) { mutableStateOf(original.artist) }
+    var query by rememberSaveable(stateKey) { mutableStateOf(original.query) }
+    var minimum by rememberSaveable(stateKey) { mutableStateOf(if (original.minListenedMs < 60_000L) "" else (original.minListenedMs / 60_000).toString()) }
+    var minimumEdited by rememberSaveable(stateKey) { mutableStateOf(false) }
+    var days by rememberSaveable(stateKey) { mutableStateOf(original.addedWithinDays?.toString().orEmpty()) }
+    var notPlayed by rememberSaveable(stateKey) { mutableStateOf(original.notPlayedDays?.toString().orEmpty()) }
+    var limit by rememberSaveable(stateKey) { mutableStateOf(original.limit.toString()) }
+    var order by rememberSaveable(stateKey) { mutableStateOf(original.order.name) }
+    var downloaded by rememberSaveable(stateKey) { mutableStateOf(original.downloaded?.toString() ?: "all") }
+    var unplayed by rememberSaveable(stateKey) { mutableStateOf(original.unplayed?.toString() ?: "all") }
+    var error by rememberSaveable(stateKey) { mutableStateOf(if (parsed.isFailure) "Старые правила повреждены. Укажите новые условия перед сохранением." else null) }
+    fun applyPreset(presetName: String, preset: SmartRules) {
+        if (name.isBlank() || name in setOf("Новые по вкусу", "Свежее за месяц", "Давно не слушал", "Скачанное без прослушиваний")) {
+            name = presetName
+        }
+        favorite = preset.favorite?.toString() ?: "all"
+        source = preset.source ?: "all"
+        artist = preset.artist
+        query = preset.query
+        minimum = if (preset.minListenedMs < 60_000L) "" else (preset.minListenedMs / 60_000).toString()
+        minimumEdited = true
+        days = preset.addedWithinDays?.toString().orEmpty()
+        notPlayed = preset.notPlayedDays?.toString().orEmpty()
+        limit = preset.limit.toString()
+        order = preset.order.name
+        downloaded = preset.downloaded?.toString() ?: "all"
+        unplayed = preset.unplayed?.toString() ?: "all"
+        error = null
+    }
     fun number(value: String, optional: Boolean, label: String): Int? = if (optional && value.isBlank()) null
         else value.toIntOrNull() ?: throw SourceFailure("Проверьте поле «$label»")
     fun bool(value: String): Boolean? = when (value) { "true" -> true; "false" -> false; else -> null }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (initial == null) "Умный плейлист" else "Изменить правила") }, text = {
+    LiquidAlertDialog(onDismissRequest = onDismiss, title = { Text(if (initial == null) "Умный плейлист" else "Изменить правила") }, text = {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Треки подбираются из вашей библиотеки и обновляются автоматически. Все условия действуют вместе.", style = MaterialTheme.typography.bodySmall)
+            Text("Треки подбираются из библиотеки и, если условия позволяют, дополняются новыми из сети. Все условия действуют вместе.", style = MaterialTheme.typography.bodySmall)
+            if (initial == null) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val presets = listOf(
+                        "Новые по вкусу" to SmartRules(unplayed = true, limit = 50, order = SmartOrder.RECENT),
+                        "Свежее за месяц" to SmartRules(addedWithinDays = 30, limit = 100, order = SmartOrder.RECENT),
+                        "Давно не слушал" to SmartRules(favorite = true, notPlayedDays = 30, limit = 100, order = SmartOrder.LEAST_PLAYED),
+                        "Скачанное без прослушиваний" to SmartRules(downloaded = true, unplayed = true, limit = 100, order = SmartOrder.RECENT),
+                    )
+                    items(presets, key = { it.first }) { (presetTitle, presetRules) ->
+                        SuggestionChip(
+                            onClick = { applyPreset(presetTitle, presetRules) },
+                            label = { Text(presetTitle) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                    }
+                }
+            }
             OutlinedTextField(name, { name = it.take(120) }, label = { Text("Название") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             RuleChoice("Избранное", favorite, listOf("all" to "Все треки", "true" to "Только любимые", "false" to "Кроме любимых")) { favorite = it }
             RuleChoice("Источник", source, listOf("all" to "Любой источник", "local" to "Локальные файлы", "soundcloud" to "SoundCloud", "youtube" to "YouTube Music", "yandex" to "Яндекс Музыка")) { source = it }
@@ -104,7 +142,7 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
             RuleChoice("Скачивание", downloaded, listOf("all" to "Любые", "true" to "Скачанные", "false" to "Не скачанные")) { downloaded = it }
             RuleChoice("Прослушивания", unplayed, listOf("all" to "Любые", "true" to "Ещё не слушал", "false" to "Уже слушал")) { unplayed = it }
             RuleNumber("Прослушано не меньше минут", minimum) { minimum = it; minimumEdited = true }
-            if (!minimumEdited && original.minListenedMs % 60_000 != 0L) Text(
+            if (!minimumEdited && original.minListenedMs > 0L && original.minListenedMs % 60_000 != 0L) Text(
                 "Текущее условие: ${original.minListenedMs / 1_000.0} с", style = MaterialTheme.typography.bodySmall)
             RuleNumber("Добавлены за последние дни", days) { days = it }
             RuleNumber("Не слушал последние дни", notPlayed) { notPlayed = it }
@@ -118,8 +156,10 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
     }, confirmButton = { TextButton({
         try {
             if (name.isBlank()) throw SourceFailure("Введите название")
+            val minMinutes = if (minimumEdited) (number(minimum, true, "Прослушано не меньше минут") ?: 0) else null
+            if (minMinutes != null && minMinutes > 527_040) throw SourceFailure("Максимум минут: 527040")
             val rules = SmartRules(bool(favorite), source.takeUnless { it == "all" }, artist, query,
-                if (minimumEdited) (number(minimum, true, "Минуты")?.toLong() ?: 0) * 60_000 else original.minListenedMs,
+                if (minMinutes != null) minMinutes.toLong() * 60_000L else original.minListenedMs,
                 number(days, true, "Добавлены за дни"),
                 number(limit, false, "Максимум треков")!!, SmartOrder.valueOf(order), bool(downloaded), bool(unplayed),
                 number(notPlayed, true, "Не слушал дни")).requireFilter()
@@ -142,9 +182,11 @@ private fun RuleChoice(label: String, value: String, options: List<Pair<String, 
             Text("$label: ${options.firstOrNull { it.first == value }?.second.orEmpty()}", Modifier.weight(1f))
             Icon(Icons.Outlined.ExpandMore, null)
         }
-        DropdownMenu(open, { open = false }) { options.forEach { (id, name) ->
-            DropdownMenuItem(text = { Text(name) }, onClick = { onSelect(id); open = false },
-                trailingIcon = { if (id == value) Icon(Icons.Outlined.Check, null) })
-        } }
+        LiquidMenu(open, { open = false }) {
+            LiquidMenuHeader(label)
+            options.forEach { (id, name) ->
+                LiquidMenuAction(name, { onSelect(id); open = false }, selected = id == value)
+            }
+        }
     }
 }

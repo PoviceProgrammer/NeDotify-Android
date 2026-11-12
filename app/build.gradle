@@ -8,11 +8,11 @@ android {
     compileSdk = 37
     defaultConfig {
         applicationId = 'ru.nedotify.app'
-        minSdk = 26
+        minSdk = 31
         targetSdk = 37
-        versionCode = 2
-        versionName = '0.2.0'
-        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        versionCode = 30201
+        versionName = '3.2.1'
+        testInstrumentationRunner = 'ru.nedotify.app.testing.IsolatedAndroidTestRunner'
     }
     signingConfigs {
         release {
@@ -63,6 +63,10 @@ dependencies {
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
     implementation(libs.coroutines)
+    // Room schema serializers require the 1.8 GeneratedSerializer ABI. Android
+    // tests must share the tested APK's version, so align existing transitives
+    // in both graphs instead of adding a second serializer runtime to the test APK.
+    implementation(platform(libs.serialization.bom))
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
@@ -81,6 +85,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.test.runner)
     androidTestImplementation(libs.room.testing)
+    androidTestImplementation(platform(libs.serialization.bom))
     androidTestImplementation(libs.work.testing)
     androidTestImplementation(libs.compose.test.junit)
     debugImplementation(libs.compose.test.manifest)

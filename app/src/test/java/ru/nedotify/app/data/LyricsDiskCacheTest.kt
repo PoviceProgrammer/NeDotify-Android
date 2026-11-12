@@ -55,4 +55,11 @@ class LyricsDiskCacheTest {
             target.writeText(raw);assertNull(cache.read("key",10_000))
         }
     }
+    @Test fun wordTimedLyricsRoundTripThroughDiskCache() {
+        val directory=temp.newFolder();val cache=LyricsDiskCache(directory)
+        val line=LrcLine(1000L,"Hello world",2500L,listOf(LyricWord(1000L,1700L,"Hello "),LyricWord(1700L,2500L,"world")))
+        val result=LyricsResult("Hello world",listOf(line),source="NetEase")
+        cache.write("words",result,50_000)
+        assertEquals(result,cache.read("words",10_000)!!.first)
+    }
 }

@@ -1,26 +1,95 @@
-# NeDotify Android
+<p align="center"><img src="screenshots/project-banner.png" width="100%" alt="NeDotify — Your music space"></p>
 
-Нативный Kotlin / Compose / Room / Media3-порт, без Python и WebView.
-Мобильный референс: [design/reference.png](design/reference.png).
-Состояние всех этапов и ограничения: [PORTING_STATUS.md](PORTING_STATUS.md).
-Проверки исходников: [review/VALIDATION.md](review/VALIDATION.md).
+<p align="center"><img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Android 12+"></p>
+<p align="center"><img src="screenshots/icon.png" width="48" height="48" alt="Логотип NeDotify"></p>
 
-**Новый APK сейчас не собирается по указанию пользователя.** Сохранённый APK
-0.2.0 не содержит JSON/desktop-перенос, новый UI и функции последнего этапа.
-`Run-Android.bat` **не устанавливает** этот старый APK: `run-emulator.ps1`
-требует явный `-ApkPath` и без него завершается с ошибкой. Для тестирования
-нового кода позже потребуется разрешение собрать свежий APK.
+<h1 align="center">NeDotify Android</h1>
+<p align="center">
+  <b>Музыкальный проигрыватель с открытым исходным кодом для Android.</b><br>
+  YouTube Music, SoundCloud и локальная медиатека.<br>
+  Персональные подборки, офлайн-загрузки и синхронизированные тексты песен.
+</p>
+
+<p align="center">
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
+</p>
+<p align="center"><a href="#особенности">Особенности</a> • <a href="#аудиосистема">Аудиосистема</a> • <a href="#интерфейс">Интерфейс</a> • <a href="#установка">Установка</a> • <a href="#сборка">Сборка</a></p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square" alt="Android 12+">
+  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square" alt="Kotlin и Jetpack Compose">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Лицензия-MIT-24292f?style=flat-square" alt="Лицензия MIT"></a>
+</p>
+
+---
+
+## Android Beta_Version_1
+
+- Мастер преднастройки с выбором любимых артистов. Первая подборка «Для тебя» появляется даже при пустой истории.
+- Импорт коротких ссылок YouTube. Отдельное видео добавляется в плейлист из одного трека.
+- Поиск треков, артистов и альбомов по каталогу.
+
+[Описание релиза](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1)
+
+## Особенности
+
+### Стриминг и источники
+
+- Онлайн-воспроизведение с YouTube Music и SoundCloud. Локальные файлы можно добавить через системный выбор файлов или сканирование устройства.
+- Импорт плейлистов по ссылкам YouTube, YouTube Music, SoundCloud и Spotify. Для треков Spotify приложение подбирает доступную запись из источников воспроизведения.
+
+### Воспроизведение и звук
+
+- Очередь, повтор и перемешивание, мини-плеер и фоновое воспроизведение.
+- Офлайн-загрузки и тексты песен с построчной синхронизацией, когда источник предоставляет таймкоды.
+
+### Рекомендации и списки
+
+- Подборка «Для тебя» учитывает выбранных артистов, историю прослушиваний и избранное.
+- Плейлисты, любимые треки и отдельный раздел загрузок.
+
+## Аудиосистема
+
+Media3 воспроизводит аудио из онлайн-источника, файла на устройстве или офлайн-загрузки. Android MediaSession даёт управление с экрана блокировки и из системного уведомления, пока приложение работает в фоне.
+
+---
+
+## Интерфейс
+
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="screenshots/home.png" alt="Главная"><br><sub>Главная</sub></td>
+    <td width="33%" align="center"><img src="screenshots/search.png" alt="Поиск"><br><sub>Поиск</sub></td>
+    <td width="33%" align="center"><img src="screenshots/player.png" alt="Плеер"><br><sub>Плеер</sub></td>
+  </tr>
+</table>
+
+## Установка
+
+1. Откройте [Beta_Version_1](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1) и скачайте `Beta_Version_1.apk` из раздела **Assets**.
+2. Откройте APK на Android 12 или новее и подтвердите установку.
+3. Запустите приложение и выберите любимых артистов в мастере преднастройки.
+
+Это тестовая сборка с идентификатором `ru.nedotify.app.debug`. Контрольная сумма и известные ограничения указаны в описании релиза.
+
+[NeDotify для Windows](https://github.com/PoviceProgrammer/NeDotify) · [Состояние Android-версии](PORTING_STATUS.md)
+
+## Сборка
+
+NeDotify Android использует Kotlin, Jetpack Compose, Room и Media3. Для сборки APK выполните `./gradlew :app:assembleDebug`. Файл появится в `app/build/outputs/apk/debug/app-debug.apk`.
+
+[Прогресс разработки](docs/implementation/PROGRESS.md) · [Дизайн Liquid Music](docs/ui/LIQUID_MUSIC_3_2_1.md) · [Проверки исходников](review/VALIDATION.md)
 
 ## Проверка исходников без APK
 
 Зафиксированы AGP 9.1.1, Gradle 9.3.1, встроенный Kotlin 2.2.10, Compose BOM
-2026.09.00, Media3 1.11.1, Room 2.8.5, WorkManager 2.12.0, min API 26,
+2026.09.00, Media3 1.11.1, Room 2.8.5, WorkManager 2.12.0, min API 31,
 compile/target API 37. JDK 17 или 21, SDK Platform 37.0 / Build Tools 36.0.0.
 Groovy DSL обходит воспроизведённую на этом ПК ошибку Gradle Kotlin DSL.
 
-В корне desktop checkout:
+Из корня самостоятельного Android-репозитория:
 
-    ./android/verify.ps1 -Tasks ':app:testDebugUnitTest,:app:lintDebug,:app:compileDebugAndroidTestKotlin'
+    ./tools/run-source-build.ps1 -RerunTasks
 
 При необходимости параметры -SdkPath и -JavaHome задают существующие SDK/JDK.
 Скрипт создаёт ASCII junctions, восстанавливает исходные байты local.properties
@@ -31,7 +100,7 @@ Groovy DSL обходит воспроизведённую на этом ПК о
 (`%LOCALAPPDATA%\Android\Sdk`), а не во временном каталоге: очистка
 временного каталога уносит систему сборки вместе с ним. Канал указания SDK —
 переменные окружения `ANDROID_HOME` / `ANDROID_SDK_ROOT`;
-`android/local.properties` (файл машинно-локальный, в репозитории его нет) —
+`local.properties` (файл машинно-локальный, в репозитории его нет) —
 запасной путь. AGP отдаёт предпочтение файлу, поэтому `verify.ps1` на время
 прогона записывает в файл ASCII-псевдоним SDK и восстанавливает исходные
 байты в `finally`; `tools/run-unit-tests.ps1` файл вообще не трогает и
@@ -41,15 +110,15 @@ Groovy DSL обходит воспроизведённую на этом ПК о
 Тот же набор задач без правки окружения (ASCII junctions создаёт сам,
 local.properties не трогает):
 
-    powershell -NoProfile -File android/tools/run-unit-tests.ps1 -Tasks ':app:testDebugUnitTest,:app:lintDebug,:app:compileDebugAndroidTestKotlin' -Summarize
+    powershell -NoProfile -File tools/run-unit-tests.ps1 -Tasks ':app:compileDebugKotlin,:app:compileReleaseKotlin,:app:testDebugUnitTest,:app:lintDebug,:app:compileDebugAndroidTestKotlin' -Summarize
 
-В обычном окружении из android/:
+Из корня проекта:
 
-    ./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
+    ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin
 
-Список допустимых задач — `android/tools/SourceTasks.ps1`: сборка APK и
-задачи устройства запрещены (`android/AGENTS.md`), попытка вызвать их
-останавливается до запуска Gradle.
+Список задач source-gate — `tools/SourceTasks.ps1`: он проверяет исходники.
+Разрешённая debug-упаковка выполняется отдельным вызовом Gradle. Установка
+и выполнение тестов на устройстве автоматически не запускаются.
 
 ## Зависимости, каталог версий и контроль целостности
 
@@ -64,7 +133,7 @@ local.properties не трогает):
 
 * **Каталог и блокировка обязаны совпадать.** Блокировка сильнее объявленной
   версии: каталог с `core = "1.17.0"` при блокировке `1.18.0` молча собирает
-  1.18.0. Проверка: `powershell -File android/tools/check-catalog-lock.ps1`
+  1.18.0. Проверка: `powershell -File tools/check-catalog-lock.ps1`
   — она **входит в `verify.ps1`** и в CI. Проверка сравнивает версию
   каждой библиотеки с записью блокировки, отдельно проверяет шесть
   библиотек, версию которых задаёт BOM (имя модуля должно быть в блокировке),
@@ -81,8 +150,8 @@ local.properties не трогает):
 * **Обновить метаданные** (только когда состав зависимостей изменился
   осознанно):
 
-      powershell -File android/tools/run-unit-tests.ps1 -Tasks ':app:lintDebug' -RefreshVerificationMetadata
-      powershell -File android/tools/run-unit-tests.ps1 -Tasks ':app:resolveAndLockDependencies' -RefreshLocks
+      powershell -File tools/run-unit-tests.ps1 -Tasks ':app:lintDebug' -RefreshVerificationMetadata
+      powershell -File tools/run-unit-tests.ps1 -Tasks ':app:resolveAndLockDependencies' -RefreshLocks
 
   Метаданные проверяются **при скачивании**: артефакт, уже лежащий в
   локальном кэше Gradle, повторно не хэшируется. Поэтому «обновить
@@ -96,7 +165,7 @@ local.properties не трогает):
 
 ## Lint
 
-Настройка гейта — `android/build.gradle`:
+Настройка гейта — `build.gradle`:
 
     lint { abortOnError = true; checkDependencies = false }
 
@@ -104,7 +173,7 @@ local.properties не трогает):
 * **Проверки зависимостей выключены** (`checkDependencies = false`): они
   требуют разобранного графа зависимостей и делают гейт функцией окружения.
 * **Три детектора «доступна новая версия» выключены в гейте**
-  (`android/lint.xml`: `NewerVersionAvailable`, `GradleDependency`,
+  (`lint.xml`: `NewerVersionAvailable`, `GradleDependency`,
   `AndroidGradlePluginVersion`). Они читают репозиторий **по сети** и
   кэшируют ответ в `app/build/intermediates/lint-cache/…/maven-versions/`;
   аудит измерил для **одного и того же** исходника 15, 13 и 4
@@ -117,20 +186,20 @@ local.properties не трогает):
   `:reportNewerVersions` печатает доступные новые версии каталога и
   **никогда** не роняет сборку. Она не входит в гейт.
 
-    powershell -File android/tools/run-unit-tests.ps1 -Tasks ':reportNewerVersions'
+    powershell -File tools/run-unit-tests.ps1 -Tasks ':reportNewerVersions'
 
 * **PropertyEscape** — единственная проверка, выключенная **для одного
-  файла**: `android/lint.xml` содержит
+  файла**: `lint.xml` содержит
   `<ignore path="local.properties"/>`, то есть путь совпадает с **именем**
   файла, а не с каталогом одной машины. Файл машинно-локальный и
   gitignored, способ записи пути к SDK разный на каждой машине; проверка
   права насчёт формы, но не может ронять сборку из-за файла, которого нет в
-  репозитории. `android/gradle.properties` при этом проверяется как обычно.
+  репозитории. `gradle.properties` при этом проверяется как обычно.
 
 
 ## Release-сборка (без сборки APK)
 
-Конфигурация `android/app/build.gradle`; release-вариант проверен по
+Конфигурация `app/build.gradle`; release-вариант проверен по
 эффективной модели AGP, APK не собирался:
 
 | Свойство | Значение |
@@ -156,8 +225,8 @@ local.properties не трогает):
 
 Проверить конфигурацию без сборки:
 
-    powershell -File android/tools/run-unit-tests.ps1 -Tasks ':app:signingReport'
-    powershell -File android/tools/run-unit-tests.ps1 -Tasks ':dumpVariantModel' -InitScript 'dump-variant-model.gradle'
+    powershell -File tools/run-unit-tests.ps1 -Tasks ':app:signingReport'
+    powershell -File tools/run-unit-tests.ps1 -Tasks ':dumpVariantModel' -InitScript 'dump-variant-model.gradle'
 
 ## Снимок исходников и отчёт о проверках
 
@@ -173,12 +242,12 @@ local.properties не трогает):
 * Отчёт о расхождении называет четыре списка: **новые**, **изменённые**,
   **удалённые** и **«больше не источники, но на диске»** — последний список
   появляется, когда манифест написан по более широкому правилу, чем текущее.
-* Проверка: `powershell -File android/review/VERIFY.ps1` — печатает новые,
+* Проверка: `powershell -File review/VERIFY.ps1` — печатает новые,
   изменённые и удалённые файлы и завершается с ошибкой, пока манифест не
   перегенерирован.
 * Перегенерация (только когда все области закончили правку):
 
-      powershell -File android/tools/update-review.ps1 -RefreshSnapshot
+      powershell -File tools/update-review.ps1 -RefreshSnapshot
 
   Скрипт читает JUnit XML, текстовый отчёт lint и `@Test` в androidTest,
   записывает `review/TEST_SUMMARY.json` и **не** запускает Gradle.
@@ -186,9 +255,10 @@ local.properties не трогает):
 ## CI
 
 `.github/workflows/android-source.yml` — на каждый push/PR, меняющий
-`android/**`: снимок исходников, согласие каталога и блокировки, затем
-`:app:testDebugUnitTest`, `:app:lintDebug`, `:app:compileDebugAndroidTestKotlin`.
-APK не собирается. SDK ставится из репозитория (`platforms;android-37.0`,
+`**`: снимок исходников, согласие каталога и блокировки, затем
+явные `compileDebugKotlin`/`compileReleaseKotlin`, `testDebugUnitTest`,
+`lintDebug`, `compileDebugAndroidTestKotlin` и разрешённая `assembleDebug`.
+SDK ставится из репозитория (`platforms;android-37.0`,
 `build-tools;36.0.0`), локальный путь к SDK не используется.
 
 * **Шаг со снимком — «растяжка» для каждого обычного изменения.** Любой
@@ -295,8 +365,8 @@ Hypervisor Platform; установка вернула RestartNeeded=true. Ав�
 рестарта не было, успешный запуск ускоренного Android не подтверждён.
 
 Run-Android.bat / run-emulator.ps1 проверяет ускорение, открывает видимый
-эмулятор и устанавливает сохранённый APK. **Для новых исходников это пока
-устаревший APK.** Не запускайте launcher для приёмки нового кода до новой сборки.
+эмулятор и устанавливает только явно переданный `-ApkPath`. Для приёмки нужен
+свежий APK с проверенными source/hash; архивный APK выбирать нельзя.
 Диагностика без установки: ./run-emulator.ps1 -CheckOnly.
 
 После разрешённой свежей сборки выполните

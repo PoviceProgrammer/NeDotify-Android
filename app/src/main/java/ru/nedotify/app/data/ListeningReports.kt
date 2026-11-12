@@ -142,15 +142,17 @@ object ReportCalendar {
 
 class ListeningReports(private val dao: LibraryDao) {
     /**
-     * [now] is a fixed upper bound for this subscription, including exclusion of future rows.
-     * The caller should restart collection when its clock/day changes. Room invalidates the
-     * signal for history checkpoints and metadata edits; aggregates are read in one transaction.
+     * Fixed historical snapshots retain [now] by default. A live report supplies [evaluationNow]
+     * so every Room invalidation includes listening since the subscription began. The UI only
+     * needs to restart for a different local date or zone. Each snapshot remains transactional.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun observe(period: ReportPeriod, now: Long, zone: ZoneId = ZoneId.systemDefault()): Flow<ListeningReport> {
-        val window = ReportCalendar.window(period, now, zone)
+    fun observe(period: ReportPeriod, now: Long, zone: ZoneId = ZoneId.systemDefault(),evaluationNow:()->Long={now}): Flow<ListeningReport> {
         return dao.observeReportChanges(SimpleSQLiteQuery("SELECT 1"))
-            .mapLatest { ReportCalendar.report(window, dao.reportSnapshot(window)) }
+            .mapLatest {
+                val window=ReportCalendar.window(period,evaluationNow(),zone)
+                ReportCalendar.report(window,dao.reportSnapshot(window))
+            }
             .flowOn(Dispatchers.IO)
     }
 }

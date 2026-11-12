@@ -39,7 +39,7 @@ internal class DualDeckPlayer(
     private var activeSlot=0
     val active:ExoPlayer get()=decks[activeSlot]
     private val standby:ExoPlayer get()=decks[1-activeSlot]
-    private val effects=AudioEffectsController {applyVolumes()}
+    private val effects=AsyncAudioEffectsController {applyVolumes()}
     private val manager=appContext.getSystemService(AudioManager::class.java)
     private val focusState=PlaybackFocusState()
     private var userVolume=1f
@@ -56,6 +56,9 @@ internal class DualDeckPlayer(
     private var outgoingGain=1f
     private var incomingGain=0f
     private var closed=false
+    private var suppressError=false
+    private var preservingAppend=false
+    fun suppressPlaybackError(value:Boolean) {suppressError=value;invalidateState()}
     var isHandover=false
         private set
     var onHandover:(String)->Unit={}
@@ -66,6 +69,7 @@ internal class DualDeckPlayer(
     /** The gate refused the play: the controller must be able to tell "refused" from "succeeded". */
     var onPlaybackRefused:(String)->Unit={}
     var onQueueSet:(String,Int)->Unit={_,_->}
+    var onQueueMutation:()->Unit={}
     /**
      * The gate's decision for the play that is executed now: the refusal reason,
      * or null when the play may start. The gate consumes the play, so the
@@ -115,7 +119,7 @@ internal class DualDeckPlayer(
                     cancelTransition()
                 }
                 override fun onTimelineChanged(timeline:Timeline,reason:Int) {
-                    if(slot==activeSlot && reason==Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !isHandover) {
+                    if(slot==activeSlot && reason==Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !isHandover && !preservingAppend) {
                         cancelTransition()
                         if(timeline.isEmpty)pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
                     }
@@ -142,11 +146,57 @@ internal class DualDeckPlayer(
         if(!normalized.autoplay)finishIfEnded()
         polling.value=needsPolling()
     }
+    /** A service-owned append does not change the current or prepared successor. */
+    fun appendMediaItems(items:List<MediaItem>) {
+        preservingAppend=true
+        try {
+            val synchronized=standbyCarriesSameQueue(active)
+            active.addMediaItems(items)
+            if(synchronized)standby.addMediaItems(items)
+        } finally {preservingAppend=false}
+    }
+    /** Rebind both physical decoders before the service acknowledges offline removal.
+     * Data-source leases provide the subsequent asynchronous loader-close barrier. */
+    fun detachOfflineSource(id:String,replacement:MediaItem?) {
+        if(closed)return
+        val affected=(0 until active.mediaItemCount).filter {index->
+            val item=active.getMediaItemAt(index)
+            item.mediaId==id && item.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset
+        }
+        val standbyAffected=(0 until standby.mediaItemCount).any {index->
+            val item=standby.getMediaItemAt(index)
+            item.mediaId==id && item.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset
+        }
+        if(affected.isEmpty() && !standbyAffected)return
+        val index=active.currentMediaItemIndex;val position=active.currentPosition
+        val wasPrepared=active.playbackState!=Player.STATE_IDLE
+        val order=shuffleTraversal(active)
+        val removingCurrent=index in affected
+        if(removingCurrent)pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        cancelTransition(false)
+        standby.stop();standby.clearMediaItems()
+        active.stop()
+        if(replacement!=null)affected.forEach {active.replaceMediaItem(it,replacement)}
+        else affected.asReversed().forEach(active::removeMediaItem)
+        if(replacement!=null)active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,0L))
+        if(index in 0 until active.mediaItemCount)active.seekTo(index,position)
+        if(wasPrepared && !removingCurrent)active.prepare()
+        active.playWhenReady=focusState.canPlay
+        invalidateState()
+    }
+    /** A playback-thread message follows the stop/source replacement on each decoder.
+     * The service then waits for the data sources' independent close leases as well. */
+    suspend fun awaitPendingDecoderCommands() {
+        val barriers=decks.map {decoder->CompletableDeferred<Unit>().also {barrier->
+            decoder.createMessage {_,_->barrier.complete(Unit)}.send()
+        }}
+        barriers.awaitAll()
+    }
 
     /** Also used before a service-owned offline replacement or autoplay queue append. */
-    fun cancelTransition() {
+    fun cancelTransition(resumeBoundary:Boolean=true) {
         if(closed)return
-        val resumeBoundary=transitionRecovery.cancel(focusState.canPlay)
+        val resume=transitionRecovery.cancel(focusState.canPlay && resumeBoundary)
         fadeDuration=0;fadeStarted=0;targetIndex=C.INDEX_UNSET;targetId=null;preparedFor=null
         outgoingGain=1f;incomingGain=0f
         active.pauseAtEndOfMediaItems=false
@@ -156,7 +206,7 @@ internal class DualDeckPlayer(
         if(settings.crossfadeSeconds==0)standby.clearMediaItems()
         // A failed incoming decoder at the last instant must not strand the outgoing deck
         // in ExoPlayer's automatic pause-at-boundary state. User/focus pauses clear intent first.
-        if(resumeBoundary)active.play()
+        if(resume)active.play()
         effects.crossfade(false);applyVolumes()
     }
 
@@ -222,6 +272,7 @@ internal class DualDeckPlayer(
         if(remaining>settings.crossfadeSeconds*1000L || standby.playbackState!=Player.STATE_READY ||
             standby.playerError!=null || standby.isCurrentMediaItemLive || standby.duration==C.TIME_UNSET)return
         val targetDuration=(standby.duration/standby.playbackParameters.speed).toLong()
+        if(!CrossfadePolicy.shouldStart(settings.crossfadeSeconds,remaining,targetDuration))return
         val duration=CrossfadePolicy.durationMs(settings.crossfadeSeconds,remaining,targetDuration)
         if(duration==0L)return
         // Prevent an automatic transition racing the final fade tick. The new delegate will
@@ -291,12 +342,17 @@ internal class DualDeckPlayer(
     private fun applyVolumes() {
         // The equaliser headroom follows the platform effect state, never a published
         // UI snapshot that may be stale.
-        val gain=audioOutputGain(userVolume,settings,effects.eqControlled,ducked)
+        val gain=audioOutputGain(userVolume,settings,effects.eqControlled(activeSlot),ducked)
         active.volume=(gain*outgoingGain).coerceIn(0f,1f)
-        standby.volume=(gain*incomingGain).coerceIn(0f,1f)
+        standby.volume=(audioOutputGain(userVolume,settings,effects.eqControlled(1-activeSlot),ducked)*incomingGain).coerceIn(0f,1f)
     }
 
     override fun getState():State = super.getState().buildUpon()
+        .setPlayerError(if(suppressError)null else active.playerError?.let {error->
+            if(active.currentMediaItem?.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset)
+                PlaybackException("Не удалось прочитать скачанный трек. Загрузите его повторно",error,error.errorCode)
+            else error
+        })
         .setVolume(userVolume).setUnmuteVolume(unmutedVolume)
         .setPlayWhenReady(focusState.requested,focusState.reason)
         .setPlaybackSuppressionReason(if(focusState.suspended && focusState.requested)
@@ -320,6 +376,7 @@ internal class DualDeckPlayer(
             if(!focusState.hasFocus) {
                 val granted=runCatching {manager.requestAudioFocus(focusRequest)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED}.getOrDefault(false)
                 focusState.requestResult(granted)
+                if(granted){ducked=false;applyVolumes()}
                 if(!granted)onFocusDenied()
             }
             active.playWhenReady=focusState.canPlay
@@ -334,7 +391,7 @@ internal class DualDeckPlayer(
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{ducked=true;applyVolumes()}
             // The environment changed, not the user's intent: the queued play must not
             // resume, but the running restore/autoplay/refresh requests stay valid.
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT->{focusState.transientLoss();onPlaybackInterrupted();cancelTransition();active.pause()}
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT->{focusState.transientLoss();ducked=false;onPlaybackInterrupted();cancelTransition();active.pause();applyVolumes()}
             AudioManager.AUDIOFOCUS_LOSS->pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
         }
         invalidateState()
@@ -349,7 +406,7 @@ internal class DualDeckPlayer(
     }
     private fun abandonFocus() {manager.abandonAudioFocusRequest(focusRequest);focusState.abandon();ducked=false;applyVolumes()}
     /** A transport or queue command: it never cancels a pending queue selection. */
-    private fun command() {onUserInteraction();cancelTransition();blockedFor=null}
+    private fun command() {onUserInteraction();cancelTransition(false);blockedFor=null}
 
     override fun handleSetVolume(volume:Float,volumeOperationType:Int):ListenableFuture<*> {
         when(volumeOperationType) {
@@ -371,20 +428,25 @@ internal class DualDeckPlayer(
         command();onQueueSet(mediaItems.getOrNull(startIndex)?.mediaId.orEmpty(),startIndex)
         val future=super.handleSetMediaItems(mediaItems,startIndex,startPositionMs)
         // A closed gate means the play was refused: the queue is installed, but paused.
-        if(installPaused(active.playWhenReady,canStartPlayback()))active.playWhenReady=false
+        if(installPaused(active.playWhenReady,canStartPlayback())) {
+            focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            active.playWhenReady=false;abandonFocus()
+        }
         return future
     }
     override fun handleAddMediaItems(index:Int,mediaItems:List<MediaItem>):ListenableFuture<*> {
+        // The asynchronous onAddMediaItems callback has already consumed its ticket,
+        // including when resolution fails and no player mutation follows.
         command();return super.handleAddMediaItems(index,mediaItems)
     }
     override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*> {
-        command();return super.handleMoveMediaItems(fromIndex,toIndex,newIndex)
+        command();onQueueMutation();return super.handleMoveMediaItems(fromIndex,toIndex,newIndex)
     }
     override fun handleReplaceMediaItems(fromIndex:Int,toIndex:Int,mediaItems:List<MediaItem>):ListenableFuture<*> {
-        command();return super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)
+        command();onQueueMutation();return super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)
     }
     override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*> {
-        command();return super.handleRemoveMediaItems(fromIndex,toIndex)
+        command();onQueueMutation();return super.handleRemoveMediaItems(fromIndex,toIndex)
     }
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*> {command();return super.handleSetRepeatMode(repeatMode)}
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled:Boolean):ListenableFuture<*> {command();return super.handleSetShuffleModeEnabled(shuffleModeEnabled)}

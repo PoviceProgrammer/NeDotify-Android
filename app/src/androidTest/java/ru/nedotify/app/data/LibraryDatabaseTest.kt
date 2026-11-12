@@ -14,6 +14,19 @@ class LibraryDatabaseTest {
     private lateinit var database:LibraryDatabase
     @Before fun create() {database=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,LibraryDatabase::class.java).build()}
     @After fun close(){database.close()}
+    @Test fun explicitReaddWorksWhileLateCheckpointFromBeforeDeletionIsRejected()=runBlocking {
+        val dao=database.library()
+        val track=Track("soundcloud:readd-test","Again",source="soundcloud")
+        dao.put(track);DeletedTracks.mark(track.id);dao.deleteTrack(track.id)
+        dao.refresh(listOf(track));assertNull(dao.track(track.id))
+        dao.favorite(track);assertTrue(dao.track(track.id)!!.favorite)
+        dao.rememberSession(track,ListeningSession("stale-readd",track.id,1,5000,false))
+        assertTrue(dao.allSessions().isEmpty())
+        dao.putPlaylist(Playlist("readd-p","Again"));dao.addToPlaylist("readd-p",track)
+        assertEquals(listOf(track.id),dao.playlistTracks("readd-p").map {it.id})
+        dao.rememberSession(track,ListeningSession("fresh-readd",track.id,System.currentTimeMillis()+1,1000,false))
+        assertEquals(listOf("fresh-readd"),dao.allSessions().map {it.id})
+    }
     @Test fun favoritePlaylistOrderAndMeasuredHistory()=runBlocking {
         val dao=database.library()
         val a=Track("local:a","Длинное название трека",source="local",localUri="content://media/1")

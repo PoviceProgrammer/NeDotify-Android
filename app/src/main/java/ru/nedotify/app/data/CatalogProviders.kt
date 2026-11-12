@@ -81,6 +81,10 @@ object CatalogParsers {
 
 /** Only metadata and account library operations. Preview URLs are intentionally never consumed. */
 class SpotifyCatalog(private val connections:ProviderConnections) {
+    internal suspend fun playlist(id: String): CatalogPlaylist? = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[A-Za-z0-9]{22}")))
+        CatalogParsers.spotifyPlaylist(connections.get("spotify", "playlists/$id"))
+    }
     suspend fun search(query:String):List<CatalogTrack> = withContext(Dispatchers.IO) {
         if(query.isBlank())return@withContext emptyList()
         val root=connections.get("spotify","search",mapOf("q" to query.trim().take(200),"type" to "track","limit" to "10"))
@@ -91,8 +95,13 @@ class SpotifyCatalog(private val connections:ProviderConnections) {
         if(!id.matches(Regex("[A-Za-z0-9]{22}")))throw SourceFailure("Неверный плейлист Spotify")
         return@withContext pages("playlists/$id/items",1000).mapNotNull {row->(row.optJSONObject("item")?:row.optJSONObject("track"))?.let(CatalogParsers::spotifyTrack)}
     }
+    internal suspend fun playlistPreviewTracks(id: String): List<CatalogTrack> {
+        require(id.matches(Regex("[A-Za-z0-9]{22}")))
+        return pages("playlists/$id/items", CatalogImportController.MAX_ITEMS + 50, allowPartial = true)
+            .mapNotNull { row -> (row.optJSONObject("item") ?: row.optJSONObject("track"))?.let(CatalogParsers::spotifyTrack) }
+    }
     suspend fun likedTracks():List<CatalogTrack> = withContext(Dispatchers.IO) {pages("me/tracks",1000).mapNotNull {it.optJSONObject("track")?.let(CatalogParsers::spotifyTrack)}}
-    private suspend fun pages(path:String,maxItems:Int):List<JSONObject> = withContext(Dispatchers.IO) {
+    private suspend fun pages(path:String,maxItems:Int,allowPartial:Boolean=false):List<JSONObject> = withContext(Dispatchers.IO) {
         val generation=connections.catalogScope("spotify")
         val result=mutableListOf<JSONObject>();var offset=0
         repeat((maxItems+49)/50) {
@@ -106,7 +115,8 @@ class SpotifyCatalog(private val connections:ProviderConnections) {
             if(items.length()==0)throw SourceFailure("Spotify вернул пустую страницу коллекции")
             offset+=items.length()
         }
-        throw SourceFailure("Коллекция Spotify превышает лимит $maxItems записей. Разделите её на несколько плейлистов")
+        if (allowPartial) result
+        else throw SourceFailure("Коллекция Spotify превышает лимит $maxItems записей. Разделите её на несколько плейлистов")
     }
 }
 

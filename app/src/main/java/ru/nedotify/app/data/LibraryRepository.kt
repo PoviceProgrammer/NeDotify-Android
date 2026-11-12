@@ -6,7 +6,12 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.UUID
 
@@ -16,11 +21,20 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     val desktopImport=DesktopLibraryImport(context)
     val soundCloud=SoundCloudClient(network)
     val youtube=InnerTubeClient(network)
+    val musicCatalog = MusicCatalogRepository(context, dao, preferences, soundCloud, youtube)
+    internal val playlistLinks = PlaylistLinkImporter(this)
+    private val localScanLock = Mutex()
+    private val localScanProgress = MutableStateFlow<Int?>(null)
+    val localScanState = localScanProgress.asStateFlow()
     val lyrics=LyricsClient(network,disk=LyricsDiskCache(java.io.File(context.filesDir,"lyrics")),fallback=LyricsCascade(network)::lookup)
     private val resolverScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val transientQueue=java.util.concurrent.ConcurrentHashMap<String,Track>()
+    val catalogImport by lazy {CatalogImportController.create(this)}
+    internal val discoveryEngine by lazy { DiscoveryEngine(this) }
     private val libraryWrites by lazy {LibraryWrites(::track,dao::rememberSession,{id->
-        invalidate(id);transientQueue.remove(id);dao.deleteTrack(id)
+        preferences.excludeLocalTrack(id,true)
+        try {invalidate(id);transientQueue.remove(id);dao.deleteTrack(id)}
+        catch(error:Throwable){preferences.excludeLocalTrack(id,false);throw error}
     },dao::remember)}
     /** The restore shares the fence with the checkpoint and the removal of a track. */
     val backups by lazy {LibraryBackupStorage(context,dao,preferences){ block -> libraryWrites.guarded(block) }}
@@ -133,6 +147,52 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         if(provider=="yandex")streams.invalidateMatching {it.startsWith("yandex:")}
     }
     suspend fun offline(value:Boolean) {preferences.offline(value);if(value){streams.cancelAll();soundCloud.cancelPending()}}
+
+    internal fun searchEverywhere(query: String, offline: Boolean) = channelFlow {
+        val term = query.trim()
+        if (term.isEmpty() || term.length > 200 || term.any(Char::isISOControl))
+            throw SourceFailure("Укажите поисковый запрос до 200 символов")
+        val online = !offline && !preferences.appearance.first().offline
+        val sections = listOf(null, CatalogKind.ARTIST, CatalogKind.ALBUM)
+        suspend fun publish(load: suspend () -> Unit) {
+            try {
+                withTimeout(12_000) { load() }
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                send(SearchBatch.Unavailable)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                send(SearchBatch.Unavailable)
+            }
+        }
+        for (kind in sections) {
+            launch(Dispatchers.IO) {
+                publish {
+                    val hits = if (kind == null) search(term, "local").map { MusicSearchHit.Recording(it) }
+                        else musicCatalog.search(term, "local", kind) {}.map { MusicSearchHit.Catalog(it) }
+                    send(SearchBatch.Results(hits))
+                }
+            }
+            if (online) {
+                for (searchPage in listOf(youtube::searchMusicPage, soundCloud::searchMusicPage)) {
+                    launch(Dispatchers.IO) {
+                        publish {
+                            var cursor: String? = null
+                            val seen = mutableSetOf<String>()
+                            // Publish each page immediately and bound speculative catalogue traffic.
+                            repeat(3) {
+                                val page = searchPage(term, kind, cursor)
+                                send(SearchBatch.Results(page.results))
+                                cursor = page.next?.takeIf(seen::add) ?: return@publish
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun search(query:String,source:String,onPartialFailure:(suspend (String)->Unit)?=null):List<Track> = withContext(Dispatchers.IO) search@ {
         val cleanQuery=query.trim()
         if(cleanQuery.isEmpty() || cleanQuery.length>200 || cleanQuery.any {it.isISOControl()})
@@ -160,7 +220,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         if(track.localUri.isNotBlank())return ResolvedStream(track.localUri)
         if(track.source=="local")throw SourceFailure("Укажите аудиофайл заново через меню трека")
         if(preferences.appearance.first().offline)throw SourceFailure("Трек недоступен без сети")
-        return sourceDeadline(RESOLUTION_BUDGET_MS,"Источник не ответил вовремя. Повторите попытку") {
+        return streamResolution {sourceDeadline(RESOLUTION_BUDGET_MS,"Источник не ответил вовремя. Повторите попытку") {
             val scope=if(track.source=="yandex")providers.yandexScope() else null
             // The format belongs in the in-memory key: a track whose mimeType changed must
             // not keep the resolution of the old format until the process restarts.
@@ -169,49 +229,92 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             val result=streams.get(key)
             if(scope!=null && providers.yandexScope()!=scope)throw SourceFailure("Аккаунт изменился. Повторите воспроизведение")
             result
-        }
+        }}
     }
     suspend fun importUris(uris:List<Uri>)=withContext(Dispatchers.IO) {
         importLocalBatch(uris) { uri ->
-            val id="document:"+UUID.nameUUIDFromBytes(uri.toString().toByteArray())
+            val existing=dao.localTrack(uri.toString())
+            val id=existing?.id ?: "document:"+UUID.nameUUIDFromBytes(uri.toString().toByteArray())
             var name:String?=null
             context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { if(it.moveToFirst())name=it.getString(0) }
             ensureActive()
             val base=Track(id,localImportTitle(name,uri.lastPathSegment),source="local",localUri=uri.toString(),mimeType=context.contentResolver.getType(uri).orEmpty())
             // The user chose this file again: the track is theirs, the tombstone of an earlier
             // deletion does not apply any more.
-            DeletedTracks.restore(id)
-            libraryWrites.refresh(listOf(LocalAudioMetadata.read(context,uri,base))) { rows -> dao.refresh(rows) }
+            val enriched=LocalAudioMetadata.read(context,uri,base)
+            ensureActive()
+            libraryWrites.guarded {
+                val current=dao.localTrack(uri.toString())
+                val selected=enriched.copy(id=current?.id ?: enriched.id)
+                preferences.excludeLocalTrack(selected.id,false)
+                DeletedTracks.restore(selected.id)
+                dao.refresh(listOf(selected))
+            }
         }
     }
-    suspend fun scanLocal()=withContext(Dispatchers.IO) {
+    suspend fun scanLocal() = withContext(Dispatchers.IO) {
+        localScanLock.withLock {
+            localScanProgress.value = 0
+            try { scanMediaStore() } finally { localScanProgress.value = null }
+        }
+    }
+
+    private suspend fun scanMediaStore() {
+        val excluded=preferences.excludedLocalTracks()
         val collection=MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         context.contentResolver.query(collection,arrayOf(MediaStore.Audio.Media._ID,MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,MediaStore.Audio.Media.ALBUM,MediaStore.Audio.Media.DURATION,MediaStore.Audio.Media.ALBUM_ID,MediaStore.Audio.Media.MIME_TYPE),
             "${MediaStore.Audio.Media.IS_MUSIC} != 0",null,null)?.use { cursor ->
             val batch=mutableListOf<Track>()
             while(cursor.moveToNext()) {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 val id="local:${cursor.getLong(0)}"
-                batch+=Track(id,localMetadataText(cursor.getString(1)).ifBlank {"Без названия"},localMetadataText(cursor.getString(2)).ifBlank {"Неизвестный исполнитель"},
+                if(id in excluded)continue
+                val uri=ContentUris.withAppendedId(collection,cursor.getLong(0))
+                val current=dao.localTrack(uri.toString())
+                batch+=Track(current?.id ?: id,localMetadataText(cursor.getString(1)).ifBlank {"Без названия"},localMetadataText(cursor.getString(2)).ifBlank {"Неизвестный исполнитель"},
                     localMetadataText(cursor.getString(3)),cursor.getLong(4).coerceIn(0,604_800_000),"local",localUri=ContentUris.withAppendedId(collection,cursor.getLong(0)).toString(),
-                    coverUrl=ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"),cursor.getLong(5)).toString(),mimeType=cursor.getString(6).orEmpty())
-                if(batch.size>=250){libraryWrites.refresh(batch.toList()){rows->dao.refresh(rows)};batch.clear()}
+                    coverUrl=LocalAudioMetadata.thumbnail(context,uri),mimeType=cursor.getString(6).orEmpty())
+                if(batch.size>=250){
+                    libraryWrites.refresh(batch.toList()){rows->dao.refresh(rows)}
+                    localScanProgress.value = (localScanProgress.value ?: 0) + batch.size
+                    batch.clear()
+                }
             }
             if(batch.isNotEmpty())libraryWrites.refresh(batch){rows->dao.refresh(rows)}
         }
     }
     /** A write of a track row shares the fence with the checkpoint and the removal. */
     suspend fun remember(track:Track) = libraryWrites.remember(track)
-    suspend fun deleteTrack(id:String) = libraryWrites.delete(id)
+    suspend fun deleteTrack(id:String)=withContext(Dispatchers.IO) {
+        // Persist the user's scan exclusion before removing their row. Missing files
+        // discovered by a scan retain all library metadata; only this explicit action deletes.
+        val old=dao.track(id)
+        libraryWrites.delete(id)
+        libraryWrites.guarded {old?.coverUrl?.let {cover->
+            if(dao.allTracks().none {it.coverUrl==cover})LocalAudioMetadata.removeArtwork(context,cover)
+        }}
+        Unit
+    }
     /** Resolve the current row under the same fence as deletion; stale checkpoints cannot resurrect it. */
     suspend fun recordSession(session:ListeningSession)=libraryWrites.record(session)
     fun stageQueue(items:List<Track>,append:Boolean=false) = synchronized(transientQueue) {
-        if(!append)transientQueue.clear()
+        // Resolution of the old current item can still be in flight until MediaSession
+        // accepts the replacement. Keep a bounded set of previous selections meanwhile.
+        if(!append && transientQueue.size+items.size>10_000) {
+            val keep=items.mapTo(HashSet()) {it.id}
+            transientQueue.keys.filterNot {it in keep}.take((transientQueue.size+items.size-10_000).coerceAtLeast(0)).forEach(transientQueue::remove)
+        }
         items.forEach {transientQueue[it.id]=it}
     }
+    /** Explicit user selection persists every queued row, without resolving its audio URL. */
+    suspend fun preparePlayback(items:List<Track>)=libraryWrites.guarded {
+        preferences.excludeLocalTracks(items.map {it.id},false)
+        items.forEach {DeletedTracks.restore(it.id)}
+        dao.ensureTracks(items)
+    }
     suspend fun track(id:String):Track?=dao.track(id) ?: transientQueue[id]
-    suspend fun flowCandidates(excluding:Set<String>,limit:Int):List<Track> = DiscoveryEngine(this).selectFlow(excluding,limit)
+    suspend fun flowCandidates(excluding:Set<String>,limit:Int):List<Track> = discoveryEngine.selectFlow(excluding,limit)
     suspend fun attachLocal(trackId:String,uri:Uri)=withContext(Dispatchers.IO) {
         if(uri.scheme!="content")throw SourceFailure("Выберите файл в системном окне")
         val resolver=context.contentResolver
@@ -220,7 +323,16 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             throw SourceFailure("Выберите аудиофайл")
         resolver.openAssetFileDescriptor(uri,"r")?.use { /* Check the grant before storing it. */ }
             ?:throw SourceFailure("Не удалось открыть аудиофайл")
-        if(dao.attachLocal(trackId,uri.toString(),mime)!=1)throw SourceFailure("Локальный трек не найден")
+        val base=dao.track(trackId)?.takeIf {it.source=="local"} ?:throw SourceFailure("Локальный трек не найден")
+        val enriched=LocalAudioMetadata.read(context,uri,base.copy(localUri=uri.toString(),mimeType=mime))
+        ensureActive()
+        libraryWrites.guarded {
+            val current=dao.track(trackId)
+            if(DeletedTracks.isDeleted(trackId) || current==null)throw SourceFailure("Локальный трек не найден")
+            val duplicate=dao.localTrack(uri.toString())
+            if(duplicate!=null && duplicate.id!=trackId)throw SourceFailure("Этот файл уже добавлен в библиотеку")
+            dao.put(enriched.preservingLibraryState(current.copy(localUri="",mimeType=""),refreshLocalMetadata=true))
+        }
     }
     suspend fun createPlaylist(name:String) { require(name.isNotBlank());dao.putPlaylist(Playlist(UUID.randomUUID().toString(),name.trim().take(120))) }
     suspend fun queueTracks(ids:List<String>):Map<String,Track> {

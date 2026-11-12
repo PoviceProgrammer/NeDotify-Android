@@ -96,11 +96,14 @@ object DesktopLibraryConverter {
                 sourceUrl = if (remote == "local") "" else row.text("source_url").take(8_192),
                 coverUrl = if (remote == "local") "" else row.text("cover_url").take(8_192),
                 favorite = row.flag("is_favorite"), addedAt = addedAt,
-                importedPlayCount=row.text("play_count").toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                importedPlayCount=row.text("play_count").toDoubleOrNull()?.takeIf {it.isFinite()}?.coerceIn(0.0,Int.MAX_VALUE.toDouble())?.toInt() ?: 0,
                 importedLastPlayed=lastPlayed,importedDownloaded=row.flag("is_downloaded"))
             ids[nativeId] = track.id
             val previous = tracks[track.id]
-            tracks[track.id] = previous?.copy(favorite = previous.favorite || track.favorite, addedAt = minOf(previous.addedAt, track.addedAt)) ?: track
+            tracks[track.id] = previous?.copy(favorite = previous.favorite || track.favorite, addedAt = minOf(previous.addedAt, track.addedAt),
+                importedPlayCount=maxOf(previous.importedPlayCount,track.importedPlayCount),
+                importedLastPlayed=maxOf(previous.importedLastPlayed,track.importedLastPlayed),
+                importedDownloaded=previous.importedDownloaded || track.importedDownloaded) ?: track
         }
         val playlistIds = HashMap<String, String>()
         val playlists = playlistRows.filterNot { it.flag("is_smart") }.map { row ->
@@ -230,20 +233,20 @@ object DesktopLibraryConverter {
         val value = try { JSONObject(json) } catch (_: Exception) { throw SourceFailure("Повреждены правила умного плейлиста ПК") }
         val allowed = setOf("added_within_days", "not_played_days", "favorite", "downloaded", "unplayed", "artist", "sort")
         if (value.keys().asSequence().any { it !in allowed }) throw SourceFailure("Неподдерживаемое правило умного плейлиста ПК")
-        fun flag(key: String): Boolean? = if (!value.has(key)) null else value.get(key) as? Boolean
+        fun flag(key: String): Boolean? = if (!value.has(key) || value.isNull(key)) null else value.get(key) as? Boolean
             ?: throw SourceFailure("Неверный фильтр умного плейлиста ПК")
         fun days(key: String): Int? {
-            if (!value.has(key)) return null
+            if (!value.has(key) || value.isNull(key)) return null
             val raw = value.get(key)
             if (raw !is Int || raw !in 1..3650) throw SourceFailure("Неверный период умного плейлиста ПК")
             return raw
         }
-        val order = when (value.optString("sort", "newest")) {
+        val order = when (value.optText("sort").ifBlank {"newest"}) {
             "newest" -> SmartOrder.RECENT; "oldest" -> SmartOrder.OLDEST; "title" -> SmartOrder.TITLE
             "most_played" -> SmartOrder.MOST_PLAYED; "least_played" -> SmartOrder.LEAST_PLAYED
             else -> throw SourceFailure("Неизвестная сортировка умного плейлиста ПК")
         }
-        return SmartRules(favorite = flag("favorite"), artist = value.optString("artist", ""), addedWithinDays = days("added_within_days"),
+        return SmartRules(favorite = flag("favorite"), artist = value.optText("artist"), addedWithinDays = days("added_within_days"),
             notPlayedDays = days("not_played_days"), downloaded = flag("downloaded"), unplayed = flag("unplayed"), order = order, limit = 500)
     }
     fun timestamp(value: Any?): Long {

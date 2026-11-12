@@ -26,8 +26,20 @@ class LyricsDiskCache(private val folder:File,private val replace:(File,File)->U
         val array=value.getJSONArray("lines");if(array.length()>20_000)return null
         val lines=(0 until array.length()).map {index->array.getJSONObject(index).let {line->
             val time=line.getLong("timeMs");val text=line.getString("text")
-            if(time !in 0..604_800_000 || text.length>256_000)throw IllegalArgumentException()
-            LrcLine(time,text)
+            val endTime=line.optLong("endTimeMs",-1L)
+            if(time !in 0..604_800_000 || endTime !in -1L..604_800_000L || text.length>256_000)throw IllegalArgumentException()
+            val wordsJson=line.optJSONArray("words")
+            val words=if(wordsJson==null) emptyList() else {
+                if(wordsJson.length()>20_000)throw IllegalArgumentException()
+                (0 until wordsJson.length()).map {wIdx->wordsJson.getJSONObject(wIdx).let {word->
+                    val wTime=word.getLong("timeMs")
+                    val wEnd=word.optLong("endTimeMs",-1L)
+                    val wText=word.getString("text")
+                    if(wTime !in 0..604_800_000 || wEnd !in -1L..604_800_000L || wText.length>256_000)throw IllegalArgumentException()
+                    LyricWord(wTime,wEnd,wText)
+                }}
+            }
+            LrcLine(time,text,endTime,words)
         }}
         if(lines.zipWithNext().any {it.first.timeMs>it.second.timeMs})return null
         LyricsResult(plain,lines,value.getBoolean("instrumental"),value.optText("source").take(40)) to expiry
@@ -40,7 +52,14 @@ class LyricsDiskCache(private val folder:File,private val replace:(File,File)->U
             val target=file(key);val temporary=File(folder,target.name+".tmp")
             try {
                 val json=JSONObject().put("schemaVersion",2).put("expiresAt",expiresAt).put("plain",result.plain).put("instrumental",result.instrumental).put("source",result.source)
-                    .put("lines",JSONArray().also {rows->result.lines.forEach {rows.put(JSONObject().put("timeMs",it.timeMs).put("text",it.text))}}).toString()
+                    .put("lines",JSONArray().also {rows->result.lines.forEach {line->
+                        val row=JSONObject().put("timeMs",line.timeMs).put("text",line.text)
+                        if(line.endTimeMs>=0L)row.put("endTimeMs",line.endTimeMs)
+                        if(line.words.isNotEmpty())row.put("words",JSONArray().also {wordRows->line.words.forEach {word->
+                            wordRows.put(JSONObject().put("timeMs",word.timeMs).put("endTimeMs",word.endTimeMs).put("text",word.text))
+                        }})
+                        rows.put(row)
+                    }}).toString()
                 if(json.toByteArray(Charsets.UTF_8).size>1_200_000)return
                 temporary.writeText(json,Charsets.UTF_8)
                 // Never delete the previous offline lyrics before a replacement

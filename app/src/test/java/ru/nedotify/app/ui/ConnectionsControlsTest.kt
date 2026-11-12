@@ -16,11 +16,12 @@ class ConnectionsControlsTest {
         assertFalse(credentialSaveSettled("yandex","token",account.copy(yandexRevision=4,yandexConnected=false),3))
     }
     @Test fun `the stored Spotify client id is the signal of an accepted save`() {
-        val configured=ProviderConnectionStatus(spotifyConfigured=true,spotifyClientId="a".repeat(32))
+        val configured=ProviderConnectionStatus(spotifyConfigured=true,spotifyClientId="a".repeat(32),spotifyRevision=1)
         assertTrue(credentialSaveSettled("spotify","a".repeat(32),configured,0))
         assertTrue("The id is compared without the surrounding spaces",credentialSaveSettled("spotify","  "+"A".repeat(32)+"  ",configured,0))
         assertFalse(credentialSaveSettled("spotify","b".repeat(32),configured,0))
         assertFalse(credentialSaveSettled("spotify","a".repeat(32),ProviderConnectionStatus(),0))
+        assertFalse("Matching the previous ID must not close an editor before a save completes",credentialSaveSettled("spotify","a".repeat(32),configured,1))
     }
     @Test fun `an unknown service never settles`() {
         assertFalse(credentialSaveSettled("","value",ProviderConnectionStatus(yandexConnected=true,yandexRevision=1),0))
@@ -44,7 +45,8 @@ class ConnectionsControlsTest {
         assertTrue("The callback must be read on every creation",activity.contains("readOAuth(intent)"))
         assertTrue("The delivery must be marked",activity.contains("delivery.take("))
         assertTrue("The marker must live in a ViewModel",activity.contains("class OAuthDeliveryViewModel:ViewModel()"))
-        assertFalse("The callback must stay re-deliverable",activity.contains("intent.data=null"))
+        assertTrue("A consumed one-time code must not remain in task history",activity.contains("intent.data=null"))
+        assertTrue("History launches must not exchange a stale code",activity.contains("Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY"))
     }
     /** The source of a file of the module, found from the working directory. */
     private fun source(path:String):String {

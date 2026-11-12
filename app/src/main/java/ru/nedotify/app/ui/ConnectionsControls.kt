@@ -34,19 +34,25 @@ import ru.nedotify.app.data.ProviderConnectionStatus
  */
 internal fun credentialSaveSettled(service:String,entered:String,status:ProviderConnectionStatus,revisionAtSave:Long):Boolean=when(service) {
     "yandex"->status.yandexConnected && status.yandexRevision!=revisionAtSave
-    "spotify"->status.spotifyConfigured && status.spotifyClientId.equals(entered.trim(),ignoreCase=true)
+    "spotify"->status.spotifyConfigured && status.spotifyRevision!=revisionAtSave && status.spotifyClientId.equals(entered.trim(),ignoreCase=true)
     else->false
+}
+
+/** Kept by ConnectionsViewModel in RAM; secret text never enters a saved-state Bundle. */
+class CredentialDraft {
+    var value by mutableStateOf("")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(String)->Unit,
-    onBeginSpotify:()->Unit,onSaveYandex:(String)->Unit,onLogout:(String)->Unit,onOpenCatalog:(String)->Unit) {
+    onBeginSpotify:()->Unit,onSaveYandex:(String)->Unit,onLogout:(String)->Unit,onOpenCatalog:(String)->Unit,
+    draft:CredentialDraft=remember {CredentialDraft()}) {
     // The editor itself survives a configuration change: the panel must not
     // close under the user because the screen was turned.
     var editor by rememberSaveable {mutableStateOf("")}
     // Credentials intentionally stay in memory only, never in a saved-state Bundle.
-    var value by remember {mutableStateOf("")}
+    var value by draft::value
     // The value is only dropped when the service has accepted it.
     var saving by rememberSaveable {mutableStateOf(false)}
     // The revision is a Long and stays unboxed: `mutableLongStateOf` needs an
@@ -62,8 +68,10 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         Text("Музыкальные сервисы",style=MaterialTheme.typography.titleMedium)
         Text("Spotify — поиск и перенос коллекции. Для воспроизведения подбирается версия в доступном источнике. Яндекс Музыка использует ваш аккаунт и доступные ему полные записи.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Spotify · "+when {status.spotifyConnected->"подключён";status.spotifyPending->"ожидает входа";status.spotifyConfigured->"готов к входу";else->"не настроен"},
-            modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        val spotifyState=when {status.spotifyConnected->"подключён";status.spotifyPending->"ожидает входа";status.spotifyConfigured->"готов к входу";else->"не настроен"}
+        LiquidSwap(spotifyState,label="spotify-connection") { message ->
+            Text("Spotify · $message",modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             OutlinedButton({value=status.spotifyClientId;editor="spotify";saving=false;revealed=false},enabled=!status.busy){Text("Client ID")}
             if(status.spotifyConnected) {
@@ -75,29 +83,31 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
             if(status.spotifyPending)TextButton({onLogout("spotify-login")},enabled=!status.busy){Text("Отменить вход")}
         }
         HorizontalDivider()
-        Text("Яндекс Музыка · "+if(status.yandexConnected)status.yandexName.ifBlank {"подключена"} else "не подключена",
-            modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        val yandexState=if(status.yandexConnected)status.yandexName.ifBlank {"подключена"} else "не подключена"
+        LiquidSwap(yandexState,label="yandex-connection") { message ->
+            Text("Яндекс Музыка · $message",modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
+        }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(status.yandexConnected) {
                 Button({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
                 TextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
             } else OutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
         }
-        if(status.busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-        status.error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+        LiquidReveal(status.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
     }
-    if(editor.isNotEmpty())AlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
+    if(editor.isNotEmpty())LiquidAlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
         title={Text(if(editor=="spotify")"Настройка Spotify" else "Вход в Яндекс Музыку")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(editor=="spotify") {
                 Text("Укажите Client ID своего приложения в Spotify Developer Dashboard. В его настройках зарегистрируйте этот адрес возврата:",style=MaterialTheme.typography.bodySmall)
                 SelectionContainer {Text(AuthPkce.REDIRECT,style=MaterialTheme.typography.bodySmall)}
                 Text("Вход откроется в браузере. Client secret не требуется. Доступ зависит от ограничений вашего приложения Spotify.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(64)},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             } else {
                 Text("Введите собственный OAuth-токен Яндекс Музыки. Пароль от аккаунта вводить не нужно. Доступ к полным записям зависит от аккаунта и подписки.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(8192)},label={Text("OAuth-токен")},singleLine=true,
+                OutlinedTextField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
                     visualTransformation=if(revealed)VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),
                     trailingIcon={IconButton({revealed=!revealed}){Icon(if(revealed)Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -106,12 +116,12 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                     modifier=Modifier.fillMaxWidth().semantics {password()})
             }
             // A failed save is reported here: the dialog covers the panel.
-            status.error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+            LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
         }},confirmButton={TextButton({
             // The value is kept until the service has accepted it.
             val entered=value.trim();val service=editor
-            revision=if(service=="yandex")status.yandexRevision else 0L
+            revision=if(service=="yandex")status.yandexRevision else status.spotifyRevision
             saving=true
             if(service=="spotify")onConfigureSpotify(entered) else onSaveYandex(entered)
         },enabled=value.isNotBlank() && !status.busy){Text("Сохранить")}},

@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CrossfadePolicyTest {
+    @Test fun shortIncomingWaitsForItsActualFadeWindow() {
+        assertFalse(CrossfadePolicy.shouldStart(12,8_000,2_000))
+        assertTrue(CrossfadePolicy.shouldStart(12,1_100,2_000))
+        assertFalse(CrossfadePolicy.shouldStart(12,8_000,-1))
+    }
     @Test fun equalPowerGainsPreservePowerAndEndpoints() {
         assertEquals(CrossfadeGains(1f,0f),CrossfadePolicy.gains(0f))
         for(step in 0..100) {

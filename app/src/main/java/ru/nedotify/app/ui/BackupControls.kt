@@ -34,19 +34,20 @@ fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,o
             Spacer(Modifier.width(10.dp))
             Text("Восстановить из копии")
         }
-        if(busy) {
+        LiquidReveal(busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite},style=MaterialTheme.typography.bodySmall)
-        } else if(pickerOpen)Text("Выберите файл или место для сохранения",style=MaterialTheme.typography.bodySmall,
-            color=MaterialTheme.colorScheme.onSurfaceVariant)
-        error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
+        }
+        LiquidReveal(!busy && pickerOpen) {Text("Выберите файл или место для сохранения",style=MaterialTheme.typography.bodySmall,
+            color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        LiquidReveal(error!=null) {Text(error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
     }
 }
 
 @Composable
 fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:String?,onConfirm:()->Unit,onDismiss:()->Unit,notice:String="") {
-    AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Восстановить библиотеку?")},
+    LiquidAlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Восстановить библиотеку?")},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Данные копии будут объединены с библиотекой. Ваши треки и плейлисты сохранятся.")
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -62,7 +63,7 @@ fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:St
                 color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
             error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-            if(busy) {
+            LiquidReveal(busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite},style=MaterialTheme.typography.bodySmall)
             }

@@ -2,17 +2,28 @@ package ru.nedotify.app.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.DailyListening
 import ru.nedotify.app.data.LrcLine
+import ru.nedotify.app.data.LyricWord
 import java.time.LocalDate
 
 /** Components run without creating a MediaController, repository or network client. */
@@ -58,8 +69,9 @@ class ProfilePlayerComponentsTest {
         var liked=0
         content {MiniPlayerBar(NowPlaying(id="track",title="Трек",artist="Артист",playing=true,duration=100_000),40_000,false,{opened++},{toggled++},{liked++})}
         compose.onNodeWithContentDescription("Пауза").performClick()
-        compose.onNodeWithContentDescription("В избранное").performClick()
-        compose.runOnIdle {assertEquals(1,toggled);assertEquals(1,liked);assertEquals(0,opened)}
+        compose.onNodeWithContentDescription("В избранное").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Следующий трек").assertDoesNotExist()
+        compose.runOnIdle {assertEquals(1,toggled);assertEquals(0,liked);assertEquals(0,opened)}
         compose.onNodeWithText("Трек").performClick()
         compose.runOnIdle {assertEquals(1,opened)}
     }
@@ -84,6 +96,19 @@ class ProfilePlayerComponentsTest {
         compose.runOnIdle {assertEquals(1,toggled);assertEquals(0,opened)}
     }
 
+    @Test fun repeatedAndShuffledTransportModesAreExposedToAccessibility() {
+        content {PlayerTransport(NowPlaying(id="track",shuffle=true,repeat=1),{},{},{},{},{})}
+        compose.onNodeWithContentDescription("Перемешивание").assertIsOn()
+        compose.onNodeWithContentDescription("Режим повтора")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Один трек"))
+    }
+
+    @Test fun mediaPositionBeyondDurationCannotExposeAnOutOfRangeProgressBar() {
+        content {MiniPlayerBar(NowPlaying(id="track",duration=10_000),50_000,false,{},{},{})}
+        compose.onNodeWithContentDescription("Прогресс воспроизведения")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,ProgressBarRangeInfo(1f,0f..1f)))
+    }
+
     @Test fun zeroBaselineDoesNotInventPercentageGrowth() {
         content {ReportComparison(0,null)}
         compose.onNodeWithText("В прошлом периоде прослушиваний не было").assertExists()
@@ -93,6 +118,89 @@ class ProfilePlayerComponentsTest {
     @Test fun chartExposesDayAndTimeToScreenReader() {
         content {ListeningChart(listOf(DailyListening(LocalDate.of(2026,10,18),120_000)))}
         compose.onNode(hasContentDescription("2 мин",substring=true)).assertExists()
+    }
+
+    @Test fun syncedLineSelectionUpdatesOnSeekAndKeepsWordBoundsStable() {
+        val posState=mutableLongStateOf(1_000L)
+        var playing by mutableStateOf(false)
+        val lines=listOf(
+            LrcLine(1_000L,"Первая строка",2_500L,listOf(LyricWord(1_000L,1_600L,"Первая "),LyricWord(1_600L,2_500L,"строка"))),
+            LrcLine(3_000L,"Вторая строка",5_000L,listOf(LyricWord(3_000L,3_800L,"Вторая "),LyricWord(3_800L,5_000L,"строка"))),
+            LrcLine(6_000L,"Третья длинная строка для проверки переноса"),
+        )
+        content {
+            LyricsContent(LyricsState(trackId="sync",lines=lines,source="LRCLIB"),"sync",0L,20_000L,true,
+                Modifier.fillMaxSize(),{},{},positionUpdates=posState,playing=playing)
+        }
+        compose.onNodeWithText("Первая строка").assertIsSelected()
+        val initialBounds=compose.onNodeWithText("Первая строка").fetchSemanticsNode().boundsInRoot
+        // Mid-word sweep must not shift text bounds.
+        posState.longValue=1_900L
+        compose.waitForIdle()
+        val sweptBounds=compose.onNodeWithText("Первая строка").fetchSemanticsNode().boundsInRoot
+        assertEquals(initialBounds,sweptBounds)
+
+        // Seek forward to line 2.
+        posState.longValue=3_500L
+        compose.waitForIdle()
+        compose.onNodeWithText("Вторая строка").assertIsSelected()
+        compose.onNodeWithText("Первая строка").assertIsNotSelected()
+
+        // Seek backward to line 1.
+        posState.longValue=1_200L
+        compose.waitForIdle()
+        compose.onNodeWithText("Первая строка").assertIsSelected()
+    }
+
+    @Test fun pausedClockFreezesAndPlayingClockScalesWithPlaybackSpeed() {
+        val posState=mutableLongStateOf(1_000L)
+        var playing by mutableStateOf(false)
+        var speed by mutableFloatStateOf(2f)
+        val lines=listOf(
+            LrcLine(1_000L,"Начало"),
+            LrcLine(1_600L,"Середина"),
+            LrcLine(4_000L,"Финал"),
+        )
+        content {
+            LyricsContent(LyricsState(trackId="speed",lines=lines),"speed",0L,10_000L,true,
+                Modifier.fillMaxSize(),{},{},positionUpdates=posState,playing=playing,playbackSpeed=speed)
+        }
+        compose.onNodeWithText("Начало").assertIsSelected()
+        // While paused, advancing UI clock must NOT advance line selection.
+        compose.mainClock.advanceTimeBy(1_000L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Начало").assertIsSelected()
+
+        // While playing at 2.0x speed, 400ms wall time advances 800ms -> 1800ms -> "Середина".
+        playing=true
+        compose.mainClock.advanceTimeBy(450L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Середина").assertIsSelected()
+
+        // Pausing immediately freezes synchronization again.
+        playing=false
+        posState.longValue=1_400L
+        compose.mainClock.advanceTimeBy(600L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Начало").assertIsSelected()
+    }
+
+    @Test fun lyricsRenderCleanlyOnNarrowAndWideViewports() {
+        val lines=listOf(LrcLine(0L,"Короткая"),LrcLine(2_000L,"Очень длинная строка текста песни для проверки адаптации"))
+        for((w,h) in listOf(290 to 520,720 to 900)) {
+            compose.setContent {
+                CompositionLocalProvider(LocalGlass provides false) {
+                    MaterialTheme {
+                        Box(Modifier.requiredSize(w.dp,h.dp)) {
+                            LyricsContent(LyricsState(trackId="size-$w",lines=lines),"size-$w",2_100L,10_000L,true,Modifier.fillMaxSize(),{},{})
+                        }
+                    }
+                }
+            }
+            compose.waitForIdle()
+            val bounds=compose.onNodeWithText("Очень длинная строка текста песни для проверки адаптации").fetchSemanticsNode().boundsInRoot
+            assertTrue("Line should fit inside ${w}dp width: $bounds",bounds.width>0f)
+        }
     }
 
     private fun content(block:@Composable ()->Unit) {

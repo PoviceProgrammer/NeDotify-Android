@@ -2,10 +2,27 @@ package ru.nedotify.app.ui
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.C
+import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
 
 class NowPlayingQueueTest {
+    @Test fun `unprepared restored queue uses the saved metadata duration`() {
+        val item=MediaItem.Builder().setMediaId("restored").setMediaMetadata(MediaMetadata.Builder().setDurationMs(12_000).build()).build()
+        val player=Proxy.newProxyInstance(Player::class.java.classLoader,arrayOf(Player::class.java)){_,method,_->
+            when(method.name) {
+                "getCurrentMediaItem"->item
+                "getDuration"->C.TIME_UNSET
+                "getPlaybackState"->Player.STATE_IDLE
+                "getCurrentMediaItemIndex","getRepeatMode","getMediaItemCount"->0
+                "isPlaying","getShuffleModeEnabled","getPlayWhenReady"->false
+                else->throw AssertionError("Unexpected projection call ${method.name}")
+            }
+        } as Player
+        assertEquals(12_000L,playbackSnapshot(player,NowPlaying(),false,null).duration)
+    }
     private fun media(id:String,title:String,artist:String="")=MediaItem.Builder().setMediaId(id)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build()).build()
 

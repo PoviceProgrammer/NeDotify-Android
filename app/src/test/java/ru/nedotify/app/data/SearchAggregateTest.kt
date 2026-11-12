@@ -44,18 +44,11 @@ class SearchAggregateTest {
         assertEquals(listOf("a","b"),result.map {it.id})
     }
 
-    @Test fun groupsUseOnlyActualReturnedMetadataAndKeepSameNamedAlbumsByDifferentArtistsSeparate() {
-        val a=track("a","Мой Артист","Океан")
-        val b=track("b","мой артист","океан")
-        val c=track("c","Другой Артист","Океан")
-        val unknown=track("unknown","Неизвестный исполнитель","")
-        val noAlbum=track("none","Мой Артист","Неизвестный альбом")
-        val artists=SearchResultGroups.artists(listOf(a,b,c,unknown,noAlbum,a))
-        assertEquals(2,artists.size)
-        assertEquals(listOf("a","b","none"),artists.single {it.key=="мой артист"}.tracks.map {it.id})
-        val albums=SearchResultGroups.albums(listOf(a,b,c,unknown,noAlbum))
-        assertEquals(2,albums.size)
-        assertNotEquals(albums[0].key,albums[1].key)
-        assertEquals(setOf("a","b","c"),albums.flatMap {it.tracks}.map {it.id}.toSet())
+    @Test fun catalogCombinesOnlyIdenticalProviderKeys() = runTest {
+        val a = CatalogAlbum(CatalogKey("youtube", "MPREb_first"), "Ocean")
+        val b = CatalogAlbum(CatalogKey("youtube", "MPREb_second"), "Ocean")
+        val c = CatalogAlbum(CatalogKey("soundcloud", "1"), "Ocean")
+        val results = aggregateBy(listOf({ listOf(a, b, a) }, { listOf(c) }), key = CatalogAlbum::key)
+        assertEquals(listOf(a, b, c), results)
     }
 }
