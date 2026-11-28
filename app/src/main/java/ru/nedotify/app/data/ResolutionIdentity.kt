@@ -27,13 +27,11 @@ object ResolutionIdentity {
      * The candidate that may serve [track], or `null` when the gate admits
      * nothing. A candidate of the track's own source is never a fallback.
      */
-    fun admitted(track: Track, candidates: List<Track>): Track? {
-        if (candidates.isEmpty()) return null
-        val metadata = CatalogTrack(track.source, track.sourceId, track.title,
-            listOf(track.artist), track.album, track.durationMs)
-        val match = CatalogMatcher.match(metadata, candidates) ?: return null
-        return match.track.takeIf { it.source != track.source && it.id != track.id }
-    }
+    fun admitted(track: Track, candidates: List<Track>): Track? =
+        admittedInOrder(track, candidates).firstOrNull()
+
+    internal fun admittedInOrder(track: Track, candidates: List<Track>): List<Track> =
+        CatalogMatcher.rankedMatches(track.asCatalogTrack(), candidates.filter { it.source != track.source && it.id != track.id })
 
     /**
      * The sources that may serve a fallback for the track, in the order they

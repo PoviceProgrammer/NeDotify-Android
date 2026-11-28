@@ -154,7 +154,8 @@ object MediaUrlPolicy : MediaHostPolicy {
             "media-streaming.soundcloud.cloud", "*.media-streaming.soundcloud.cloud"
         ),
         "youtube" to listOf("googlevideo.com", "*.googlevideo.com"),
-        "yandex" to listOf("storage.mds.yandex.net", "*.storage.yandex.net", "music.yandex.net", "*.music.yandex.net")
+        "yandex" to listOf("storage.mds.yandex.net", "*.storage.yandex.net", "music.yandex.net", "*.music.yandex.net"),
+        "lmusic" to listOf("lmusic.kz")
     )
 
     private val referers: Map<String, String> = mapOf(
@@ -186,10 +187,14 @@ object MediaUrlPolicy : MediaHostPolicy {
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
         if (!url.fragment.isNullOrEmpty()) return null
         if (url.toString().length > MAX_URL_LENGTH) return null
-        return sourceForHost(url.host)
+        val source = sourceForHost(url.host)
+        if (source == "lmusic" && (url.query != null || !lmusicAudioPath.matches(url.encodedPath))) return null
+        return source
     }
 
     override fun refererFor(source: String): String? = referers[source]
+
+    private val lmusicAudioPath = Regex("/api/stream/[0-9]{1,12}")
 
     override fun accepts(source: String, url: HttpUrl): Boolean =
         sourceFor(url) == source && hostAllowed(url.host, source)

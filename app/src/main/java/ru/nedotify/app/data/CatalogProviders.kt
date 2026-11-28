@@ -41,7 +41,7 @@ object CatalogParsers {
         return output.toString().trim()
     }
     fun spotifyTrack(item:JSONObject):CatalogTrack? {
-        if(item.optBoolean("is_local") || item.optText("type","track")!="track")return null
+        if(item.optBoolean("is_local") || !item.optBoolean("is_playable", true) || item.optText("type","track")!="track")return null
         val id=item.optText("id").takeIf {it.matches(Regex("[A-Za-z0-9]{22}"))}?:return null
         val title=text(item.optText("name"),500).takeIf {it.isNotBlank()}?:return null
         val artists=item.optJSONArray("artists")?.objects().orEmpty().map {text(it.optText("name"),300)}.filter {it.isNotBlank()}.take(20)
@@ -95,13 +95,19 @@ class SpotifyCatalog(private val connections:ProviderConnections) {
         if(!id.matches(Regex("[A-Za-z0-9]{22}")))throw SourceFailure("Неверный плейлист Spotify")
         return@withContext pages("playlists/$id/items",1000).mapNotNull {row->(row.optJSONObject("item")?:row.optJSONObject("track"))?.let(CatalogParsers::spotifyTrack)}
     }
-    internal suspend fun playlistPreviewTracks(id: String): List<CatalogTrack> {
+    internal suspend fun playlistPreviewTracks(id: String, onExtracted: (Int) -> Unit = {}): List<CatalogTrack> {
         require(id.matches(Regex("[A-Za-z0-9]{22}")))
-        return pages("playlists/$id/items", CatalogImportController.MAX_ITEMS + 50, allowPartial = true)
-            .mapNotNull { row -> (row.optJSONObject("item") ?: row.optJSONObject("track"))?.let(CatalogParsers::spotifyTrack) }
+        val tracks = linkedMapOf<String, CatalogTrack>()
+        pages("playlists/$id/items", CatalogImportController.MAX_ITEMS + 50, allowPartial = true) { rows ->
+            for (row in rows) {
+                val track = (row.optJSONObject("item") ?: row.optJSONObject("track"))?.let(CatalogParsers::spotifyTrack) ?: continue
+                if (tracks.putIfAbsent(track.id, track) == null) onExtracted(tracks.size)
+            }
+        }
+        return tracks.values.toList()
     }
     suspend fun likedTracks():List<CatalogTrack> = withContext(Dispatchers.IO) {pages("me/tracks",1000).mapNotNull {it.optJSONObject("track")?.let(CatalogParsers::spotifyTrack)}}
-    private suspend fun pages(path:String,maxItems:Int,allowPartial:Boolean=false):List<JSONObject> = withContext(Dispatchers.IO) {
+    private suspend fun pages(path:String,maxItems:Int,allowPartial:Boolean=false,onPage:(List<JSONObject>)->Unit={}):List<JSONObject> = withContext(Dispatchers.IO) {
         val generation=connections.catalogScope("spotify")
         val result=mutableListOf<JSONObject>();var offset=0
         repeat((maxItems+49)/50) {
@@ -111,6 +117,7 @@ class SpotifyCatalog(private val connections:ProviderConnections) {
             val rows=items.objects()
             if(items.length()>50 || offset+items.length()>maxItems)throw SourceFailure("Spotify вернул слишком большую страницу коллекции")
             result.addAll(rows)
+            onPage(rows)
             if(page.isNull("next") || !page.has("next"))return@withContext result
             if(items.length()==0)throw SourceFailure("Spotify вернул пустую страницу коллекции")
             offset+=items.length()
@@ -151,19 +158,28 @@ class YandexCatalog(private val connections:ProviderConnections) {
     suspend fun playlistTracks(id:String):List<CatalogTrack> = withContext(Dispatchers.IO) {
         if(!id.matches(Regex("[0-9]{1,24}:[0-9]{1,24}")))throw SourceFailure("Неверный плейлист Яндекс Музыки")
         val (uid,kind)=id.split(':')
+        readPlaylist("users/$uid/playlists/$kind").second
+    }
+    internal suspend fun playlistLinkPreview(path: String, onExtracted: (Int) -> Unit): ParsedPlaylistPreview = withContext(Dispatchers.IO) {
+        val (result, tracks) = readPlaylist(path, onExtracted)
+        playlistPreview("yandex", result.optText("title").ifBlank { "Плейлист Яндекс Музыки" }, tracks,
+            result.optInt("trackCount").takeIf { it > 0 })
+    }
+    private suspend fun readPlaylist(path: String, onExtracted: (Int) -> Unit = {}): Pair<JSONObject, List<CatalogTrack>> {
         val generation=connections.catalogScope("yandex")
-        val result=connections.get("yandex","users/$uid/playlists/$kind",expectedGeneration=generation).optJSONObject("result")?:throw SourceFailure("Яндекс Музыка не вернула плейлист")
+        val result=connections.get("yandex",path,expectedGeneration=generation).optJSONObject("result")?:throw SourceFailure("Яндекс Музыка не вернула плейлист")
         if(result.optInt("trackCount")>1000)throw SourceFailure("Плейлист слишком большой: поддерживается до 1000 треков")
         val rows=result.optJSONArray("tracks")?.objects()?:throw SourceFailure("Яндекс Музыка не вернула список треков")
         if(rows.size>1000)throw SourceFailure("Плейлист слишком большой: поддерживается до 1000 треков")
         val existing=rows.mapNotNull {it.optJSONObject("track")?.let(CatalogParsers::yandexTrack)}.associateBy {it.id}
+        onExtracted(existing.size)
         val ids=rows.mapNotNull {it.optText("id").takeIf {id->id.matches(Regex("[0-9]{1,24}"))}}
         if(ids.size!=rows.size)throw SourceFailure("Яндекс Музыка вернула неполный список треков")
         if(result.optInt("trackCount")>rows.size)throw SourceFailure("Яндекс Музыка вернула неполный плейлист. Повторите позже")
         val missing=ids.filter {it !in existing}
-        val resolved=existing+fetchTracks(missing,generation).associateBy {it.id}
+        val resolved=existing+fetchTracks(missing,generation) { onExtracted(existing.size + it) }.associateBy {it.id}
         if(ids.any {it !in resolved})throw SourceFailure("Яндекс Музыка не вернула данные всех треков плейлиста")
-        return@withContext ids.mapNotNull(resolved::get)
+        return result to ids.mapNotNull(resolved::get)
     }
     suspend fun likedTracks():List<CatalogTrack> = withContext(Dispatchers.IO) {
         val generation=connections.catalogScope("yandex")
@@ -174,12 +190,13 @@ class YandexCatalog(private val connections:ProviderConnections) {
         if(ids.any {it !in byId})throw SourceFailure("Яндекс Музыка не вернула данные всех любимых треков. Повторите позже")
         return@withContext ids.mapNotNull(byId::get)
     }
-    private suspend fun fetchTracks(ids:List<String>,generation:Long):List<CatalogTrack> = withContext(Dispatchers.IO) {
+    private suspend fun fetchTracks(ids:List<String>,generation:Long,onExtracted:(Int)->Unit={}):List<CatalogTrack> = withContext(Dispatchers.IO) {
         val output=mutableListOf<CatalogTrack>()
         ids.distinct().chunked(50).forEach {batch->
             coroutineContext.ensureActive()
             val rows=connections.postYandex("tracks",mapOf("track-ids" to batch.joinToString(","),"with-positions" to "false"),generation).optJSONArray("result")?:throw SourceFailure("Яндекс Музыка не вернула данные треков")
             output+=rows.objects().mapNotNull(CatalogParsers::yandexTrack)
+            onExtracted(output.size)
         }
         return@withContext output
     }

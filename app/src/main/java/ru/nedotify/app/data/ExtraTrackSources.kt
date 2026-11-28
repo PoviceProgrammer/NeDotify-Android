@@ -1,0 +1,163 @@
+package ru.nedotify.app.data
+
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+
+internal class ExtraTrackSources(
+    private val network: MusicNetwork,
+    private val connections: ProviderConnections,
+) {
+    suspend fun search(source: String, query: String): List<Track> = when (source) {
+        "deezer" -> catalogue("https://api.deezer.com/search/track", "q", query, "data", ::deezerTrack)
+        "spotify" -> if (connections.hasSpotifyConnection()) {
+            connections.spotify.search(query).map { entry ->
+                Track("spotify:${entry.id}", entry.title, entry.artist, entry.album, entry.durationMs,
+                    "spotify", entry.id, entry.pageUrl, coverUrl = extraTrackCover("spotify", entry.coverUrl))
+            }
+        } else {
+            catalogue("https://itunes.apple.com/search", "term", query, "results", ::itunesTrack,
+                mapOf("entity" to "song"))
+        }
+        "hitmos", "lmusic" -> if (query.length < 3) emptyList() else {
+            val url = webOrigins.getValue(source).toHttpUrl().newBuilder().addPathSegment("search")
+                .addQueryParameter("q", query).build()
+            parseWebTrackSearch(source, network.getWithoutRedirects(url.toString(), WEB_PAGE_BYTES))
+        }
+        else -> error("Unknown track source")
+    }
+
+    suspend fun resolveLMusic(id: String): ResolvedStream {
+        if (!webTrackId.matches(id)) throw SourceFailure("Некорректный идентификатор LMusic")
+        val url = "https://lmusic.kz/api/stream/$id"
+        if (withTimeoutOrNull(4_000) { network.probeMp3(url) } != true)
+            throw SourceFailure("Аудиофайл LMusic недоступен")
+        return ResolvedStream(url, "audio/mpeg")
+    }
+
+    private suspend fun catalogue(
+        endpoint: String, parameter: String, query: String, array: String,
+        parse: (JSONObject) -> Track?, extra: Map<String, String> = emptyMap(),
+    ): List<Track> {
+        val url = endpoint.toHttpUrl().newBuilder().addQueryParameter(parameter, query)
+            .addQueryParameter("limit", "20").apply {
+                extra.forEach { (name, value) -> addQueryParameter(name, value) }
+            }.build()
+        val items = sourceObject(network.getWithoutRedirects(url.toString())).optJSONArray(array)
+            ?: throw SourceFailure("Источник вернул некорректный ответ поиска")
+        return items.objects().asSequence().mapNotNull(parse).distinctBy(Track::id).take(20).toList()
+    }
+}
+
+internal val extraSearchSources = listOf("deezer", "spotify", "hitmos", "lmusic")
+
+internal fun catalogueAudioSources(source: String): List<String> = when (source) {
+    "spotify", "deezer" -> listOf("youtube", "soundcloud")
+    else -> emptyList()
+}
+
+internal fun canDownloadTrack(track: Track): Boolean =
+    track.localUri.isBlank() && track.sourceId.isNotBlank() &&
+        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic")
+
+private val webOrigins = mapOf("hitmos" to "https://rus.hitmos.fm", "lmusic" to "https://lmusic.kz")
+private val webTrackId = Regex("[0-9]{1,12}")
+private val numericTrackId = Regex("[1-9][0-9]{0,23}")
+private val spotifyTrackId = Regex("[A-Za-z0-9]{22}")
+private const val WEB_PAGE_BYTES = 1024 * 1024
+
+internal fun validExtraTrackId(source: String, id: String): Boolean = when (source) {
+    "deezer" -> numericTrackId.matches(id)
+    "spotify" -> spotifyTrackId.matches(id) || (id.startsWith("itunes_") && numericTrackId.matches(id.removePrefix("itunes_")))
+    "lmusic", "hitmos" -> webTrackId.matches(id)
+    else -> false
+}
+
+internal fun extraTrackPage(source: String, id: String, url: String): String {
+    if (!validExtraTrackId(source, id)) return ""
+    return when (source) {
+        "deezer" -> "https://www.deezer.com/track/$id"
+        "spotify" -> if (id.startsWith("itunes_")) "https://music.apple.com/song/${id.removePrefix("itunes_")}"
+            else "https://open.spotify.com/track/$id"
+        "hitmos" -> "https://rus.hitmos.fm/song/$id"
+        "lmusic" -> {
+            val origin = webOrigins.getValue(source).toHttpUrl()
+            val page = origin.resolve(url) ?: return ""
+            if (!page.isHttps || page.host != origin.host || page.port != 443 || page.username.isNotEmpty() ||
+                page.password.isNotEmpty() || page.fragment != null || page.query != null || page.encodedPath.length > 2_000 ||
+                !Regex("/mp3/[^/]+/$id/?").matches(page.encodedPath)
+            ) "" else page.toString()
+        }
+        else -> ""
+    }
+}
+
+internal fun extraTrackCover(source: String, value: String): String {
+    val url = value.toHttpUrlOrNull() ?: return ""
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+        url.encodedPath.length > 2_000 || url.encodedPath == "/") return ""
+    val allowed = when (source) {
+        "deezer" -> url.host.endsWith(".dzcdn.net")
+        "spotify" -> url.host == "i.scdn.co" || url.host.endsWith(".mzstatic.com")
+        "hitmos" -> url.host == "static-c1.hitmos.fm"
+        "lmusic" -> url.host == "s3.rs-cont.ru"
+        else -> false
+    }
+    return if (allowed) url.newBuilder().query(null).fragment(null).build().toString() else ""
+}
+
+internal fun deezerTrack(item: JSONObject): Track? {
+    val album = item.optJSONObject("album")
+    return catalogueTrack("deezer", item.optText("id"), item.optText("title"),
+        item.optJSONObject("artist")?.optText("name").orEmpty(), album?.optText("title").orEmpty(),
+        item.optLong("duration").coerceIn(0, 86_400) * 1000,
+        cover = album?.let { it.optText("cover_big").ifBlank { it.optText("cover_medium") } }.orEmpty())
+}
+
+internal fun itunesTrack(item: JSONObject): Track? = catalogueTrack(
+    "spotify", "itunes_${item.optText("trackId")}", item.optText("trackName"), item.optText("artistName"),
+    item.optText("collectionName"), item.optLong("trackTimeMillis"),
+    cover = item.optText("artworkUrl100").replace("100x100bb", "600x600bb"),
+)
+
+internal fun parseWebTrackSearch(source: String, html: String): List<Track> {
+    val document = Jsoup.parse(html)
+    val tracks = when (source) {
+        "hitmos" -> document.select(".track-item").asSequence().mapNotNull { row ->
+            val link = row.selectFirst("a.track-item__title") ?: return@mapNotNull null
+            val path = link.attr("href").trimEnd('/')
+            if (!Regex("/song/[0-9]{1,12}").matches(path)) return@mapNotNull null
+            catalogueTrack(source, path.substringAfterLast('/'), link.text(),
+                row.selectFirst(".track-item__artist")?.text().orEmpty(), duration = row.trackDuration(),
+                cover = row.selectFirst("img[src]")?.attr("src").orEmpty())
+        }
+        "lmusic" -> document.select(".c-card-mp3").asSequence().mapNotNull { row ->
+            catalogueTrack(source, row.attr("data-mp3_id"), row.attr("data-song_name"),
+                row.attr("data-artist_name"), duration = row.trackDuration(), page = row.attr("data-url"),
+                cover = row.attr("data-cover_url"))
+        }
+        else -> error("Unknown web track source")
+    }
+    return tracks.distinctBy(Track::id).take(12).toList()
+}
+
+private fun Element.trackDuration(): Long {
+    val text = selectFirst("[class$=__duration], [class$=__time]")?.text().orEmpty()
+    val match = Regex("(\\d{1,3}):([0-5]\\d)").matchEntire(text) ?: return 0
+    return (match.groupValues[1].toLong() * 60 + match.groupValues[2].toLong()) * 1000
+}
+
+private fun catalogueTrack(
+    source: String, id: String, title: String, artist: String, album: String = "",
+    duration: Long = 0, page: String = "", cover: String = "",
+): Track? {
+    val sourceUrl = extraTrackPage(source, id, page)
+    if (sourceUrl.isEmpty() || title.isBlank() || source in setOf("deezer", "spotify") && artist.isBlank()) return null
+    fun clean(text: String) = CatalogParsers.text(text, 500)
+    val name = clean(title).takeIf(String::isNotBlank) ?: return null
+    return Track("$source:$id", name, clean(artist), clean(album), duration.coerceIn(0, 86_400_000),
+        source, id, sourceUrl, coverUrl = extraTrackCover(source, cover))
+}

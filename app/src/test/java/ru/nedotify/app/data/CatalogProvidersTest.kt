@@ -79,4 +79,24 @@ class CatalogProvidersTest {
             assertEquals(candidate,CatalogMatcher.match(catalog,listOf(candidate))?.track)
         }
     }
+    @Test fun `different named remixes remain different recordings`() {
+        val original = "Keep Dancing Through The Night"
+        val catalog = CatalogTrack("spotify", "123", "$original (DJ Alice Remix)", listOf("Artist"), durationMs = 180_000)
+        val candidate = Track("soundcloud:42", "$original (DJ Bruno Remix)", "Artist", durationMs = 180_000,
+            source = "soundcloud", sourceId = "42")
+        assertNull(CatalogMatcher.match(catalog, listOf(candidate)))
+        assertNull(CatalogMatcher.match(catalog, listOf(candidate.copy(title = "$original (Remix)"))))
+        val same = candidate.copy(title = "Artist - $original [DJ Alice Remix] (Official Audio)")
+        assertEquals(same, CatalogMatcher.match(catalog, listOf(same))?.track)
+    }
+
+    @Test fun `source annotations and flattened artist credits preserve recording identity`() {
+        val source = Track("youtube:abcdefghijk", "Sky High (Official Video)", "Alice, Bruno",
+            durationMs = 180_000, source = "youtube", sourceId = "abcdefghijk")
+        val candidate = Track("soundcloud:42", "Sky High", "Alice", durationMs = 180_000,
+            source = "soundcloud", sourceId = "42")
+        assertEquals(candidate, ResolutionIdentity.admitted(source, listOf(candidate)))
+        assertNull(ResolutionIdentity.admitted(source, listOf(candidate.copy(artist = "Charlie"))))
+        assertNull(ResolutionIdentity.admitted(source, listOf(candidate.copy(title = "Sky High (Live)"))))
+    }
 }

@@ -102,11 +102,34 @@ class DesktopLibraryConverterTest {
     @Test fun reusedDesktopLocalRowIdWithDifferentRecordingCannotRetainOldRow() {
         val identity="81f45f66-b07c-4efc-802e-e7d04dc2bc78"
         fun source(row:Map<String,Any?>)=DesktopLibraryConverter.convert("ПК",listOf(row),emptyList(),emptyList(),emptyList(),1,sourceIdentity=identity).backup
-        val first=source(a);val replacement=source(a+("title" to "Совсем другая песня"))
+        val first=source(a)
+        val replacement=source(a + mapOf("title" to "Совсем другая песня", "added_at" to "2026-11-01 12:30:00"))
         val existing=BackupSnapshot(first.tracks,emptyList(),emptyList(),emptyList())
         val plan=BackupMerge.plan(existing,replacement,identity)
         assertNotEquals(first.tracks.single().id,plan.tracks.single().id)
         assertEquals("Совсем другая песня",plan.tracks.single().title)
+    }
+
+    @Test fun editedDesktopTagsKeepTheRecordingAndListeningSessionAcrossImports() {
+        val identity = "81f45f66-b07c-4efc-802e-e7d04dc2bc78"
+        fun export(track: Map<String, Any?>) = DesktopLibraryConverter.convert(
+            "ПК", listOf(track), emptyList(), emptyList(), listOf(session), 1, sourceIdentity = identity,
+        ).backup
+        val first = export(a)
+        val edited = export(a + mapOf("title" to "Исправлено", "artist" to "Другой тег", "duration" to 183.0))
+        assertEquals(first.tracks.single().id, edited.tracks.single().id)
+        assertEquals(first.history.single(), edited.history.single())
+        val device = "43badb7f-2d1e-4292-ac9a-318f47e7e347"
+        val legacy = first.tracks.single().copy(
+            id = BackupCodec.portableTrackId(first.tracks.single().copy(id = "local:desktop:legacy"), identity),
+        )
+        val legacySnapshot = BackupSnapshot(
+            listOf(legacy), emptyList(), emptyList(), listOf(first.history.single().copy(trackId = legacy.id)),
+        )
+        val restored = BackupMerge.plan(legacySnapshot, edited, device)
+        assertEquals(legacy.id, restored.tracks.single().id)
+        assertEquals(legacy.id, restored.history.single().trackId)
+        assertEquals(LocalTrackAlias(edited.tracks.single().id, legacy.id), restored.localAliases.single())
     }
 
     @Test fun malformedSmartRowIsSkippedAndMissingColumnsAreDisclosed() {

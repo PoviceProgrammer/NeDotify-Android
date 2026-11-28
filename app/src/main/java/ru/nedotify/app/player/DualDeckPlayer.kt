@@ -65,10 +65,12 @@ internal class DualDeckPlayer(
     /** A real user action: it supersedes the running restore/autoplay/refresh requests. */
     var onUserInteraction:()->Unit={}
     /** The playback environment changed or another controller paused: a queued play must not resume. */
-    var onPlaybackInterrupted:()->Unit={}
+    var onPlaybackInterrupted:(explicitPause:Boolean)->Unit={}
     /** The gate refused the play: the controller must be able to tell "refused" from "succeeded". */
     var onPlaybackRefused:(String)->Unit={}
     var onQueueSet:(String,Int)->Unit={_,_->}
+    var onQueueInstalled:(List<MediaItem>)->Unit={}
+    var onQueueMediaSelected:()->Unit={}
     var onQueueMutation:()->Unit={}
     /**
      * The gate's decision for the play that is executed now: the refusal reason,
@@ -76,8 +78,9 @@ internal class DualDeckPlayer(
      * decision must be asked exactly once per play.
      */
     var playRefusal:(Boolean)->String?={null}
-    var canStartPlayback:()->Boolean={true}
-    var onFocusDenied:()->Unit={}
+    var canStartPlayback:(List<MediaItem>)->Boolean={true}
+    var prepareForAudioFocus:()->Boolean={true}
+    var onFocusDenied:(foregroundReady:Boolean)->Unit={}
     private val focusRequest=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(android.media.AudioAttributes.Builder()
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
@@ -151,9 +154,41 @@ internal class DualDeckPlayer(
         preservingAppend=true
         try {
             val synchronized=standbyCarriesSameQueue(active)
+            val traversal=if(active.shuffleModeEnabled)
+                appendedShuffleTraversal(shuffleTraversal(active),active.mediaItemCount,items.size) else null
             active.addMediaItems(items)
             if(synchronized)standby.addMediaItems(items)
+            if(traversal!=null) {
+                active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(traversal,0L))
+                if(synchronized)standby.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(traversal,0L))
+            }
         } finally {preservingAppend=false}
+    }
+
+    /** Insert at the live cursor and keep the pending shuffle traversal in playback order. */
+    fun enqueueNext(item: MediaItem) {
+        val current = active.currentMediaItemIndex
+        val count = active.mediaItemCount
+        val index = if (current in 0 until count) current + 1 else 0
+        val order = if (active.shuffleModeEnabled) {
+            shuffleTraversal(active).takeIf { it.size == count } ?: IntArray(count) { it }
+        } else null
+        val position = order?.let { it.indexOf(current) + 1 } ?: index
+        val next = if (order == null) index else order.getOrNull(position)
+        if (next != null && next in 0 until count && active.getMediaItemAt(next).mediaId == item.mediaId) return
+
+        runCommandResumingBoundary {
+            active.addMediaItem(index, item)
+            if (order != null) {
+                val traversal = IntArray(count + 1) { step ->
+                    if (step == position) index else {
+                        val old = order[if (step < position) step else step - 1]
+                        if (old >= index) old + 1 else old
+                    }
+                }
+                active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(traversal, 0L))
+            }
+        }
     }
     /** Rebind both physical decoders before the service acknowledges offline removal.
      * Data-source leases provide the subsequent asynchronous loader-close barrier. */
@@ -168,6 +203,11 @@ internal class DualDeckPlayer(
             item.mediaId==id && item.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset
         }
         if(affected.isEmpty() && !standbyAffected)return
+        if(affected.isEmpty()) {
+            if(fadeDuration>0 || targetIndex!=C.INDEX_UNSET)cancelTransition()
+            standby.stop();standby.clearMediaItems()
+            return
+        }
         val index=active.currentMediaItemIndex;val position=active.currentPosition
         val wasPrepared=active.playbackState!=Player.STATE_IDLE
         val order=shuffleTraversal(active)
@@ -176,14 +216,37 @@ internal class DualDeckPlayer(
         cancelTransition(false)
         standby.stop();standby.clearMediaItems()
         active.stop()
-        if(replacement!=null)affected.forEach {active.replaceMediaItem(it,replacement)}
-        else affected.asReversed().forEach(active::removeMediaItem)
-        if(replacement!=null)active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,0L))
-        if(index in 0 until active.mediaItemCount)active.seekTo(index,position)
-        if(wasPrepared && !removingCurrent)active.prepare()
+        if(replacement!=null) {
+            affected.forEach {active.replaceMediaItem(it,replacement)}
+            active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,0L))
+            if(index in 0 until active.mediaItemCount)active.seekTo(index,position)
+            if(wasPrepared && !removingCurrent)active.prepare()
+        } else {
+            affected.asReversed().forEach(active::removeMediaItem)
+            val remainingCount=active.mediaItemCount
+            if(remainingCount>0) {
+                val removedBefore=affected.count {it<index}
+                val targetIndex=if(index>=0)(index-removedBefore).coerceIn(0,remainingCount-1) else 0
+                val targetPosition=if(removingCurrent || index<0)0L else position.coerceAtLeast(0L)
+                active.seekTo(targetIndex,targetPosition)
+                if(wasPrepared && !removingCurrent)active.prepare()
+            }
+        }
         active.playWhenReady=focusState.canPlay
         invalidateState()
     }
+    /** Library deletion removes every occurrence, including sources without an offline asset tag. */
+    fun removeTrackFromQueue(id:String) {
+        val activeMatches=(0 until active.mediaItemCount).filter {active.getMediaItemAt(it).mediaId==id}
+        val standbyMatches=(0 until standby.mediaItemCount).any {standby.getMediaItemAt(it).mediaId==id}
+        activeMatches.asReversed().forEach(::removeMediaItem)
+        if(standbyMatches) {
+            cancelTransition()
+            standby.stop()
+            standby.clearMediaItems()
+        }
+    }
+
     /** A playback-thread message follows the stop/source replacement on each decoder.
      * The service then waits for the data sources' independent close leases as well. */
     suspend fun awaitPendingDecoderCommands() {
@@ -367,17 +430,19 @@ internal class DualDeckPlayer(
             onPlaybackRefused(refusal)
             return Futures.immediateFailedFuture<Any>(PlaybackRefusedException(refusal))
         }
+        if(playWhenReady && active.mediaItemCount==0)return Futures.immediateVoidFuture()
         focusState.userRequest(playWhenReady)
         onUserInteraction()
         // A pause is a competing interaction: a play that is already queued must not undo it.
-        if(!playWhenReady)onPlaybackInterrupted()
+        if(!playWhenReady)onPlaybackInterrupted(true)
         cancelTransition()
         if(playWhenReady) {
             if(!focusState.hasFocus) {
+                val foregroundReady=prepareForAudioFocus()
                 val granted=runCatching {manager.requestAudioFocus(focusRequest)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED}.getOrDefault(false)
                 focusState.requestResult(granted)
                 if(granted){ducked=false;applyVolumes()}
-                if(!granted)onFocusDenied()
+                if(!granted)onFocusDenied(foregroundReady)
             }
             active.playWhenReady=focusState.canPlay
         } else {active.pause();abandonFocus()}
@@ -391,7 +456,7 @@ internal class DualDeckPlayer(
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{ducked=true;applyVolumes()}
             // The environment changed, not the user's intent: the queued play must not
             // resume, but the running restore/autoplay/refresh requests stay valid.
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT->{focusState.transientLoss();ducked=false;onPlaybackInterrupted();cancelTransition();active.pause();applyVolumes()}
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT->{focusState.transientLoss();ducked=false;onPlaybackInterrupted(false);cancelTransition();active.pause();applyVolumes()}
             AudioManager.AUDIOFOCUS_LOSS->pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
         }
         invalidateState()
@@ -401,12 +466,19 @@ internal class DualDeckPlayer(
         focusState.stop(reason)
         // Only an environment interruption invalidates a play that is already
         // queued: a pause that comes from the queue itself does not.
-        if(invalidateQueuedPlay)onPlaybackInterrupted()
+        if(invalidateQueuedPlay)onPlaybackInterrupted(false)
         cancelTransition();active.pause();abandonFocus();invalidateState()
     }
     private fun abandonFocus() {manager.abandonAudioFocusRequest(focusRequest);focusState.abandon();ducked=false;applyVolumes()}
     /** A transport or queue command: it never cancels a pending queue selection. */
-    private fun command() {onUserInteraction();cancelTransition(false);blockedFor=null}
+    private fun command(resumeBoundary:Boolean=true) {onUserInteraction();cancelTransition(resumeBoundary);blockedFor=null}
+    private fun <T> runCommandResumingBoundary(block:()->T):T {
+        val wasBoundaryPaused=transitionRecovery.boundaryPaused
+        command(resumeBoundary=false)
+        return block().also {
+            if(wasBoundaryPaused && focusState.canPlay && active.mediaItemCount>0)active.play()
+        }
+    }
 
     override fun handleSetVolume(volume:Float,volumeOperationType:Int):ListenableFuture<*> {
         when(volumeOperationType) {
@@ -416,45 +488,49 @@ internal class DualDeckPlayer(
         }
         applyVolumes();invalidateState();return Futures.immediateVoidFuture()
     }
-    override fun handlePrepare():ListenableFuture<*> {command();return super.handlePrepare()}
+    override fun handlePrepare():ListenableFuture<*> = runCommandResumingBoundary {super.handlePrepare()}
     override fun handleStop():ListenableFuture<*> {
         focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-        command();onPlaybackInterrupted();abandonFocus();return super.handleStop()
+        command(resumeBoundary=false);onPlaybackInterrupted(false);abandonFocus();return super.handleStop()
     }
-    override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*> {
-        command();return super.handleSeek(mediaItemIndex,positionMs,seekCommand)
+    override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*> = runCommandResumingBoundary {
+        if(mediaItemIndex in 0 until active.mediaItemCount &&
+            seekCommand in setOf(Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,Player.COMMAND_SEEK_TO_PREVIOUS))
+            onQueueMediaSelected()
+        super.handleSeek(mediaItemIndex,positionMs,seekCommand)
     }
     override fun handleSetMediaItems(mediaItems:List<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*> {
-        command();onQueueSet(mediaItems.getOrNull(startIndex)?.mediaId.orEmpty(),startIndex)
-        val future=super.handleSetMediaItems(mediaItems,startIndex,startPositionMs)
+        command(resumeBoundary=false);onQueueSet(mediaItems.getOrNull(startIndex)?.mediaId.orEmpty(),startIndex)
         // A closed gate means the play was refused: the queue is installed, but paused.
-        if(installPaused(active.playWhenReady,canStartPlayback())) {
+        if(installPaused(focusState.requested || active.playWhenReady,canStartPlayback(mediaItems))) {
             focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             active.playWhenReady=false;abandonFocus()
         }
+        val future=super.handleSetMediaItems(mediaItems.withoutPlaybackStartGeneration(),startIndex,startPositionMs)
+        onQueueInstalled(mediaItems)
         return future
     }
-    override fun handleAddMediaItems(index:Int,mediaItems:List<MediaItem>):ListenableFuture<*> {
+    override fun handleAddMediaItems(index:Int,mediaItems:List<MediaItem>):ListenableFuture<*> =
         // The asynchronous onAddMediaItems callback has already consumed its ticket,
         // including when resolution fails and no player mutation follows.
-        command();return super.handleAddMediaItems(index,mediaItems)
-    }
-    override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*> {
-        command();onQueueMutation();return super.handleMoveMediaItems(fromIndex,toIndex,newIndex)
-    }
-    override fun handleReplaceMediaItems(fromIndex:Int,toIndex:Int,mediaItems:List<MediaItem>):ListenableFuture<*> {
-        command();onQueueMutation();return super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)
-    }
-    override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*> {
-        command();onQueueMutation();return super.handleRemoveMediaItems(fromIndex,toIndex)
-    }
-    override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*> {command();return super.handleSetRepeatMode(repeatMode)}
-    override fun handleSetShuffleModeEnabled(shuffleModeEnabled:Boolean):ListenableFuture<*> {command();return super.handleSetShuffleModeEnabled(shuffleModeEnabled)}
-    override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*> {command();return super.handleSetPlaybackParameters(playbackParameters)}
-    override fun handleSetTrackSelectionParameters(trackSelectionParameters:TrackSelectionParameters):ListenableFuture<*> {command();return super.handleSetTrackSelectionParameters(trackSelectionParameters)}
-    override fun handleSetAudioAttributes(audioAttributes:AudioAttributes,handleAudioFocus:Boolean):ListenableFuture<*> {
-        command();standby.setAudioAttributes(audioAttributes,false);return super.handleSetAudioAttributes(audioAttributes,false)
-    }
+        runCommandResumingBoundary {super.handleAddMediaItems(index,mediaItems)}
+    override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*> =
+        runCommandResumingBoundary {onQueueMutation();super.handleMoveMediaItems(fromIndex,toIndex,newIndex)}
+    override fun handleReplaceMediaItems(fromIndex:Int,toIndex:Int,mediaItems:List<MediaItem>):ListenableFuture<*> =
+        runCommandResumingBoundary {onQueueMutation();super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)}
+    override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*> =
+        runCommandResumingBoundary {onQueueMutation();super.handleRemoveMediaItems(fromIndex,toIndex)}
+    override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*> =
+        runCommandResumingBoundary {super.handleSetRepeatMode(repeatMode)}
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled:Boolean):ListenableFuture<*> =
+        runCommandResumingBoundary {super.handleSetShuffleModeEnabled(shuffleModeEnabled)}
+    override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*> =
+        runCommandResumingBoundary {super.handleSetPlaybackParameters(playbackParameters)}
+    override fun handleSetTrackSelectionParameters(trackSelectionParameters:TrackSelectionParameters):ListenableFuture<*> =
+        runCommandResumingBoundary {super.handleSetTrackSelectionParameters(trackSelectionParameters)}
+    override fun handleSetAudioAttributes(audioAttributes:AudioAttributes,handleAudioFocus:Boolean):ListenableFuture<*> =
+        runCommandResumingBoundary {standby.setAudioAttributes(audioAttributes,false);super.handleSetAudioAttributes(audioAttributes,false)}
     override fun handleRelease():ListenableFuture<*> {
         if(!closed) {
             focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST);cancelTransition();closed=true;tick.cancel()

@@ -1,7 +1,9 @@
 package ru.nedotify.app.data
 
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -9,6 +11,14 @@ import java.security.MessageDigest
 import java.util.UUID
 
 class DesktopLibraryImportTest {
+    @Test fun separateWalIsRejectedAsAnImportSelection() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val documents = listOf(Uri.parse("content://fixture/copy.db"), Uri.parse("content://fixture/copy.db-wal"))
+        val error = runCatching { DesktopLibraryImport(context).inspectDocuments(documents, "Fixture PC") }.exceptionOrNull()
+        assertTrue(error is SourceFailure)
+        assertTrue(error?.message.orEmpty().contains("после закрытия"))
+    }
+
     @Test fun selectedSnapshotIsReadOnlyAndDoesNotBecomeAnAndroidFileGrant() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val file=File(context.cacheDir,"desktop-fixture-${UUID.randomUUID()}.db")

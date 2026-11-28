@@ -9,16 +9,42 @@ import org.json.JSONObject
 class LyricsClient(private val network:MusicNetwork,private val now:()->Long=System::currentTimeMillis,
     private val endpoint:String="https://lrclib.net/api/get",private val disk:LyricsDiskCache?=null,
     private val fallback:(suspend (Track,LyricsResult)->LyricsResult)?=null) {
-    private data class Entry(val result:LyricsResult,val expiresAt:Long)
+    private data class Entry(val track: Track, val result: LyricsResult, val expiresAt: Long)
+    private data class SearchSnapshot(val generation: Long, val validUntil: Long, val documents: List<LyricsSearchDocument>)
     private val lock=Mutex()
+    private val searchLock = Mutex()
     private val cache=LinkedHashMap<String,Entry>(20,.75f,true)
-    private fun key(track:Track)=listOf("lyrics-v2",track.id,track.title,track.artist,track.album,(track.durationMs/1000).toString()).joinToString("\u0000")
+    @Volatile private var searchGeneration = 0L
+    private var searchSnapshot: SearchSnapshot? = null
+
+    internal suspend fun searchDocuments(legacyTracks: suspend () -> List<Track> = { emptyList() }): List<LyricsSearchDocument> =
+        withContext(Dispatchers.IO) {
+            searchLock.withLock {
+                val time = now()
+                val generation = searchGeneration
+                searchSnapshot?.takeIf { it.generation == generation && it.validUntil > time }
+                    ?.let { return@withLock it.documents }
+                val memory = lock.withLock { cache.values.toList().asReversed() }.mapNotNull { entry ->
+                    if (entry.expiresAt <= time || entry.result.instrumental) return@mapNotNull null
+                    val text = boundedLyricsSearchText(entry.result.plain) { entry.result.lines.asSequence().map(LrcLine::text) }
+                    text.takeIf(String::isNotBlank)?.let { LyricsSearchDocument(entry.track, it, entry.expiresAt) }
+                }
+                val diskDocuments = disk?.searchDocuments(time, legacyTracks).orEmpty()
+                val documents = (memory + diskDocuments).distinctBy { it.track.id }.take(100)
+                val validUntil = minOf(time + 60_000, documents.minOfOrNull(LyricsSearchDocument::expiresAt) ?: Long.MAX_VALUE)
+                searchSnapshot = SearchSnapshot(generation, validUntil, documents)
+                documents
+            }
+        }
+
     suspend fun cached(track:Track):LyricsResult?=withContext(Dispatchers.IO) {lock.withLock {
-        val key=key(track)
+        val key=lyricsCacheKey(track)
         cache[key]?.takeIf {it.expiresAt>now()}?.result?.let {return@withLock it}
         cache.remove(key)
         disk?.read(key,now())?.let {(result,expiry)->
-            cache[key]=Entry(result,expiry);while(cache.size>20)cache.remove(cache.keys.first());result
+            cache[key]=Entry(track,result,expiry);while(cache.size>20)cache.remove(cache.keys.first())
+            if (!result.instrumental && result.hasContent()) searchGeneration++
+            result
         }
     }}
     suspend fun lyrics(track:Track,forceRefresh:Boolean=false):LyricsResult = withContext(Dispatchers.IO) {
@@ -57,8 +83,10 @@ class LyricsClient(private val network:MusicNetwork,private val now:()->Long=Sys
         if(!content.hasContent() && previous?.hasContent()==true)return@withContext previous
         lock.withLock {
             val expires=now()+if(content.hasContent())86_400_000 else 600_000
-            cache[key(track)]=Entry(content,expires)
-            disk?.write(key(track),content,expires)
+            val key = lyricsCacheKey(track)
+            cache[key] = Entry(track, content, expires)
+            disk?.write(key, content, expires, track)
+            if ((!content.instrumental && content.hasContent()) || previous?.hasContent() == true) searchGeneration++
             while(cache.size>20)cache.remove(cache.keys.first())
         }
         content
@@ -66,3 +94,7 @@ class LyricsClient(private val network:MusicNetwork,private val now:()->Long=Sys
 }
 
 internal fun LyricsResult.hasContent():Boolean = instrumental || lines.isNotEmpty() || plain.isNotBlank()
+
+internal fun lyricsCacheKey(track: Track): String = listOf(
+    "lyrics-v2", track.id, track.title, track.artist, track.album, (track.durationMs / 1000).toString(),
+).joinToString("\u0000")

@@ -14,15 +14,11 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -45,6 +41,7 @@ internal fun WelcomeWizardScreen(
     model: WelcomeViewModel,
     draft: WelcomeDraft,
     permissions: WelcomePermissions,
+    reopened: Boolean = false,
 ) {
     val dark = appearanceIsDark(draft.appearance, isSystemInDarkTheme())
     val focus = LocalFocusManager.current
@@ -53,14 +50,12 @@ internal fun WelcomeWizardScreen(
             if (draft.step == 0) model.skip() else model.changeStep(-1)
         }
     }
-    NeDotifyTheme(draft.appearance, dark, null) {
+    val wizard: @Composable () -> Unit = {
         val colors = MaterialTheme.colorScheme
         val backdrop = remember { HazeState() }
         Surface(Modifier.fillMaxSize(), color = colors.background) {
             Box {
-                if (draft.appearance.background) Box(Modifier.matchParentSize().hazeSource(backdrop)
-                    .background(Brush.verticalGradient(
-                        listOf(colors.primaryContainer.copy(alpha = .5f), colors.background))))
+                Box(Modifier.matchParentSize().background(colors.background).hazeSource(backdrop))
                 CompositionLocalProvider(LocalBackdrop provides backdrop) {
                     Column(
                         Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
@@ -69,7 +64,7 @@ internal fun WelcomeWizardScreen(
                         Row(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text("NeDotify", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            TextButton(model::skip, enabled = !draft.submitting) { Text("Пропустить") }
+                            WindowAction(model::skip, enabled = !draft.submitting) { Text("Пропустить") }
                         }
                         LiquidSwap(draft.step, Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(),
                             label = "welcome-step", direction = { from, to -> to.compareTo(from) }) { step ->
@@ -88,6 +83,13 @@ internal fun WelcomeWizardScreen(
                                         PageTitle("Импорт плейлиста", "Перенесите музыку из YouTube, YouTube Music, SoundCloud или Spotify.")
                                         PlaylistLinkFields(draft.link, model::link, model::checkLink, draft.checkingLink,
                                             draft.preview, draft.linkError, enabled = !draft.submitting)
+                                        if (draft.link.isNotBlank()) TextButton({
+                                            focus.clearFocus()
+                                            model.link("")
+                                            model.finish(permissions.audioGranted)
+                                        }, enabled = !draft.submitting) {
+                                            Text("Завершить без импорта")
+                                        }
                                     }
                                 }
                             }
@@ -108,15 +110,19 @@ internal fun WelcomeWizardScreen(
                                 }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton({ focus.clearFocus(); model.changeStep(-1) }, enabled = draft.step > 0 && !draft.submitting) { Text("Назад") }
-                                Button({
+                                WindowAction({ focus.clearFocus(); model.changeStep(-1) }, enabled = draft.step > 0 && !draft.submitting) { Text("Назад") }
+                                WindowAction({
                                     focus.clearFocus()
                                     if (draft.step == LAST_WELCOME_STEP) model.finish(permissions.audioGranted) else model.changeStep(1)
-                                }, modifier = Modifier.heightIn(min = 48.dp),
-                                    enabled = !draft.submitting && (draft.step != ARTIST_WELCOME_STEP || draft.artists.size >= MIN_FAVORITE_ARTISTS)) {
+                                }, primary = true,
+                                    enabled = when (draft.step) {
+                                        LAST_WELCOME_STEP -> draft.canFinish
+                                        ARTIST_WELCOME_STEP -> !draft.submitting && draft.artists.size >= MIN_FAVORITE_ARTISTS
+                                        else -> !draft.submitting
+                                    }) {
                                     if (draft.submitting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                                         color = colors.onSurfaceVariant)
-                                    else Text(if (draft.step == LAST_WELCOME_STEP) "Поехали!" else "Далее")
+                                    else Text(if (draft.step == LAST_WELCOME_STEP) "Готово" else "Далее")
                                 }
                             }
                         }
@@ -125,12 +131,17 @@ internal fun WelcomeWizardScreen(
             }
         }
     }
+    NeDotifyTheme(draft.appearance, dark, null) {
+        if (reopened) WindowTheme(dark, content = wizard) else wizard()
+    }
 }
 
 @Composable
 private fun WelcomeIntro(name: String, onName: (String) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) { WelcomeShapeMorph() }
-    Text("Добро пожаловать в NeDotify", style = MaterialTheme.typography.headlineMedium,
+    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+        Icon(LiquidIcons.Wave, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+    }
+    Text("Настройка NeDotify", style = MaterialTheme.typography.headlineMedium,
         modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     Text("Настройте внешний вид, выберите любимых артистов и перенесите свои плейлисты.",
         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -239,7 +250,7 @@ private fun WelcomeArtists(selected: List<String>, search: WelcomeArtistSearch, 
     if (selected.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             selected.forEach { name -> InputChip(true, { onToggle(name) }, label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = { Icon(LiquidIcons.Close, "Убрать") }) }
+                trailingIcon = { Icon(AppIcons.Close, "Убрать") }) }
         }
     }
     val term = search.query.trim()
@@ -272,11 +283,11 @@ private fun ArtistTile(option: ArtistOption, selected: Boolean, enabled: Boolean
         Box(Modifier.size(72.dp).clip(CircleShape).background(palette.surfaceContainerHigh)
             .border(if (selected) 3.dp else 1.dp, if (selected) palette.primary else palette.outlineVariant, CircleShape),
             contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Person, null, tint = palette.onSurfaceVariant)
+            Icon(AppIcons.Person, null, tint = palette.onSurfaceVariant)
             if (option.image.isNotBlank()) AsyncImage(option.image, null, Modifier.matchParentSize().padding(3.dp).clip(CircleShape), contentScale = ContentScale.Crop)
             if (selected) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(22.dp).background(palette.primary, CircleShape),
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Check, null, Modifier.size(15.dp), tint = palette.onPrimary)
+                Icon(AppIcons.Check, null, Modifier.size(15.dp), tint = palette.onPrimary)
             }
         }
         Text(option.name, Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelLarge,

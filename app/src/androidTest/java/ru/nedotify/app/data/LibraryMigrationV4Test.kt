@@ -74,4 +74,21 @@ class LibraryMigrationV4Test {
             db.query("SELECT COUNT(*) FROM local_track_aliases").use { assertTrue(it.moveToFirst()); assertEquals(0,it.getInt(0)) }
         }
     }
+
+    @Test fun migrationToFiveKeepsExistingOfflineFiles() {
+        val name = "library-migration-4-5-test"
+        helper.createDatabase(name, 4).use { db ->
+            db.execSQL("INSERT INTO tracks (id,title,artist,album,durationMs,source,sourceId,sourceUrl,localUri,coverUrl,favorite,addedAt,mimeType) VALUES ('local:1','Song','','',1000,'local','','','','',0,1,'audio/mpeg')")
+            db.execSQL("INSERT INTO offline_downloads VALUES ('local:1','g','complete',100,100,100.0,'','https://source','audio/mpeg',42)")
+        }
+        helper.runMigrationsAndValidate(name, 5, true, LibraryDatabase.MIGRATION_4_5).use { db ->
+            db.query("SELECT state,uri,retryNotBefore,retryAttempts FROM offline_downloads WHERE trackId='local:1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("complete", it.getString(0))
+                assertEquals("https://source", it.getString(1))
+                assertEquals(0L, it.getLong(2))
+                assertEquals(0, it.getInt(3))
+            }
+        }
+    }
 }

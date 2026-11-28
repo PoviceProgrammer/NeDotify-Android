@@ -1,6 +1,7 @@
 package ru.nedotify.app.player
 
 import ru.nedotify.app.data.SourceFailure
+import ru.nedotify.app.data.QueueSnapshot
 import ru.nedotify.app.data.Track
 
 /** A clicked result may be outside a filtered or concurrently refreshed list. */
@@ -38,3 +39,17 @@ fun <T:Any> selectQueue(ids:List<String>,available:Map<String,T>,requestedStart:
     val chosen=retained.firstOrNull {it>=requested}?:retained.first()
     return QueueSelection(retained.map {available.getValue(ids[it])},retained,retained.indexOf(chosen),chosen==requested)
 }
+
+/** Preserve surviving occurrences without treating a substitute as the user's choice. */
+internal fun <T:Any> selectRestoredQueue(snapshot:QueueSnapshot,available:Map<String,T>):QueueSelection<T> {
+    val ids=snapshot.ids
+    if(ids.none(available::containsKey))return QueueSelection(emptyList(),emptyList(),0,false)
+    val index=snapshot.index
+    val requested=if(snapshot.currentId.isBlank() || ids.getOrNull(index)==snapshot.currentId)index
+        else ids.indexOf(snapshot.currentId)
+    val selected=selectQueue(ids,available,requested.takeIf {it in ids.indices} ?: index)
+    return selected.copy(keptRequestedStart=requested in ids.indices && selected.keptRequestedStart)
+}
+
+internal const val QUEUE_RECOVERY_NOTICE="ru.nedotify.app.QUEUE_RECOVERY_NOTICE"
+internal const val SELECT_QUEUE_TRACK="Сохранённый трек недоступен. Откройте очередь и выберите другой трек"

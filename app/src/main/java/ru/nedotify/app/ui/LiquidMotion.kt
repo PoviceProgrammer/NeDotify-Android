@@ -3,22 +3,18 @@ package ru.nedotify.app.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyItemScope
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +29,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -109,6 +116,7 @@ internal fun LiquidReveal(visible: Boolean, modifier: Modifier = Modifier, conte
         content = { Column(content = content) })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LiquidAlertDialog(
     onDismissRequest: () -> Unit,
@@ -117,41 +125,61 @@ internal fun LiquidAlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    AlertDialog(onDismissRequest, confirmButton,
-        modifier = Modifier.then(liquidEntrance(TransformOrigin(.5f, .62f)))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
-        shape = shape, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        dismissButton = dismissButton, title = title, text = text)
+    NeDotifyDialog(onDismissRequest) {
+        WindowPanel(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                title?.let { Box(Modifier.semantics { heading() }) { WindowTitle(it) } }
+                text?.let {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium, it)
+                    }
+                }
+            }
+            FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                dismissButton?.invoke()
+                CompositionLocalProvider(LocalPrimaryWindowAction provides (dismissButton != null), content = confirmButton)
+            }
+        }
+    }
 }
 
-@Composable
-internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    DropdownMenu(
-        expanded, onDismissRequest, modifier = Modifier.width(284.dp),
-        shape = RoundedCornerShape(18.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 0.dp, shadowElevation = 8.dp,
-    ) {
-        Column(Modifier.padding(horizontal = 7.dp), content = content)
+private object WindowMenuPosition : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
+        layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val x = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.right - popupContentSize.width else anchorBounds.left
+        val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+        val y = if (anchorBounds.bottom <= maxY) anchorBounds.bottom else anchorBounds.top - popupContentSize.height
+        return IntOffset(x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)), y.coerceIn(0, maxY))
     }
 }
 
 @Composable
-internal fun LiquidMenuHeader(title: String, subtitle: String = "", artwork: String? = null, icon: ImageVector? = null) {
-    Surface(
-        Modifier.fillMaxWidth().padding(bottom = 6.dp),
-        shape = RoundedCornerShape(13.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
+internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Composable ColumnScope.()->Unit) {
+    if (expanded) Popup(WindowMenuPosition, onDismissRequest, PopupProperties(focusable = true)) {
+        WindowTheme {
+            WindowPanel(Modifier.width(280.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LiquidMenuHeader(
+    title: String, subtitle: String = "", artwork: String? = null, icon: ImageVector? = null,
+    artworkPlaceholder: ImageVector = AppIcons.Music,
+) {
+    Column {
         Row(
-            Modifier.padding(10.dp).heightIn(min = 40.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (artwork != null) Cover(artwork, Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)))
-            else if (icon != null) Icon(icon, null, Modifier.size(25.dp), tint = MaterialTheme.colorScheme.primary)
+            if (artwork != null) Cover(artwork, Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)), placeholder = artworkPlaceholder)
+            else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -172,13 +200,16 @@ internal fun LiquidMenuAction(
         selected -> palette.primary
         else -> palette.onSurface
     }
-    DropdownMenuItem(
-        text = { Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = tint) },
-        onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)),
-        leadingIcon = icon?.let { glyph -> { Icon(glyph, null, Modifier.size(20.dp), tint = tint) } },
-        trailingIcon = if (selected) ({ Icon(LiquidIcons.Check, "Выбрано", Modifier.size(18.dp), tint = tint) }) else null,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-    )
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+        .background(if (selected) palette.surfaceContainer else Color.Transparent)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics { if (selected) this.selected = true }
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        icon?.let { Icon(it, null, Modifier.size(20.dp), tint = tint) }
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = tint)
+        if (selected) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = tint)
+    }
 }
 
 @Composable
@@ -188,11 +219,11 @@ internal fun LiquidMenuDivider() {
 }
 
 @Composable
-internal fun liquidEntrance(origin: TransformOrigin = TransformOrigin.Center): Modifier {
-    if (LocalReduceMotion.current) return Modifier
+internal fun Modifier.liquidEntrance(origin: TransformOrigin = TransformOrigin.Center): Modifier {
+    if (LocalReduceMotion.current) return this
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) { entrance.animateTo(1f, tween(320, easing = LiquidEase)) }
-    return Modifier.graphicsLayer {
+    return graphicsLayer {
         val progress = entrance.value
         alpha = progress
         scaleX = .92f + .08f * progress
@@ -207,29 +238,40 @@ internal fun animatedProgress(value: Float): State<Float> = animateFloatAsState(
     value.coerceIn(0f, 1f), tween(420, easing = LinearEasing), label = "progress")
 
 @Composable
-internal fun TransportGlyph(pause: Boolean, buffering: Boolean, tint: Color, size: Dp, ring: Dp) {
+internal fun TransportGlyph(
+    pause: Boolean, buffering: Boolean, tint: Color, size: Dp, ring: Dp,
+    playIcon: ImageVector = AppIcons.Play, pauseIcon: ImageVector = AppIcons.Pause,
+) {
+    val reduced = LocalReduceMotion.current
     Box(contentAlignment = Alignment.Center) {
         Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
-            AnimatedVisibility(buffering, enter = fadeIn(tween(160)), exit = fadeOut(tween(130))) {
+            AnimatedVisibility(buffering, enter = if (reduced) EnterTransition.None else fadeIn(tween(160)),
+                exit = if (reduced) ExitTransition.None else fadeOut(tween(130))) {
                 CircularProgressIndicator(Modifier.size(ring), color = tint, strokeWidth = 1.5.dp)
             }
         }
         AnimatedContent(pause, label = "play-pause", transitionSpec = {
-            (fadeIn(tween(170, 35)) + scaleIn(tween(235, easing = LiquidEase), initialScale = .6f)) togetherWith
-                (fadeOut(tween(110)) + scaleOut(tween(150), targetScale = .7f))
+            if (reduced) EnterTransition.None togetherWith ExitTransition.None
+            else (fadeIn(tween(170, 35)) + scaleIn(tween(235, easing = LiquidEase), initialScale = .6f)) togetherWith
+                    (fadeOut(tween(110)) + scaleOut(tween(150), targetScale = .7f))
         }) { paused ->
-            Icon(if (paused) LiquidIcons.Pause else LiquidIcons.Play, null, Modifier.size(size), tint = tint)
+            Icon(if (paused) pauseIcon else playIcon, null, Modifier.size(size), tint = tint)
         }
     }
 }
 
 @Composable
-internal fun FavoriteButton(selected: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+internal fun FavoriteButton(
+    selected: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    unselectedTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    unselectedIcon: ImageVector = AppIcons.Favorite,
+    selectedIcon: ImageVector = AppIcons.FavoriteFilled,
+) {
     val reduced = LocalReduceMotion.current
     val pulse = remember { Animatable(1f) }
     var previous by remember { mutableStateOf(selected) }
     val tint by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        if (selected) MaterialTheme.colorScheme.primary else unselectedTint,
         if (reduced) snap() else tween(220, easing = LiquidEase), label = "favorite-tint")
     LaunchedEffect(selected, reduced) {
         if (reduced) {
@@ -241,10 +283,11 @@ internal fun FavoriteButton(selected: Boolean, onToggle: () -> Unit, modifier: M
             pulse.animateTo(1f, spring(dampingRatio = .42f, stiffness = 440f))
         }
     }
-    IconToggleButton(selected, { onToggle() }, modifier.size(48.dp)) {
-        Icon(if (selected) Icons.Filled.Favorite else LiquidIcons.Favorite,
+    IconToggleButton(selected, { onToggle() }, modifier.size(48.dp), enabled = enabled) {
+        Icon(if (selected) selectedIcon else unselectedIcon,
             if (selected) "Убрать из избранного" else "В избранное",
-            Modifier.size(23.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }, tint = tint)
+            Modifier.size(23.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
+            tint = if (enabled) tint else tint.copy(alpha = .38f))
     }
 }
 

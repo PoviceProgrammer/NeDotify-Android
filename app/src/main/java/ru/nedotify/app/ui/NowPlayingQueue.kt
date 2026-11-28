@@ -22,8 +22,12 @@ internal fun playbackSnapshot(player:Player,previous:NowPlaying,rebuildQueue:Boo
         item?.mediaMetadata?.artist?.toString().orEmpty(),item?.mediaMetadata?.artworkUri?.toString().orEmpty(),
         player.isPlaying,player.playbackState==Player.STATE_BUFFERING,
         player.duration.takeIf {it!=C.TIME_UNSET && it>=0}?:item?.mediaMetadata?.durationMs?.coerceAtLeast(0)?:0,player.shuffleModeEnabled,player.repeatMode,
-        player.currentMediaItemIndex,queue,player.playWhenReady,error,playbackSpeed.takeIf {it.isFinite() && it>0f}?:1f)
+        player.currentMediaItemIndex,queue,player.playWhenReady,error,playbackSpeed.takeIf {it.isFinite() && it>0f}?:1f,
+        canSkipToNext(player))
 }
+
+internal fun canSkipToNext(player:Player):Boolean =
+    player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) && player.hasNextMediaItem()
 
 /**
  * The row of a queue item, reusing the previous row when nothing changed: the

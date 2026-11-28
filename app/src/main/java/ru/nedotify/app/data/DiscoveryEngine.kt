@@ -17,14 +17,23 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
-const val DISCOVERY_CANDIDATES_SQL = """SELECT t.*,
+private const val DISCOVERY_CANDIDATES_SELECT = """SELECT t.*,
     COALESCE(SUM(CASE WHEN h.startedAt<=:now AND h.listenedMs>0 THEN h.listenedMs ELSE 0 END),0) AS listenedMs,
     (MAX(t.importedPlayCount, SUM(CASE WHEN h.startedAt<=:now AND h.id LIKE 'desktop:%' THEN 1 ELSE 0 END)) +
         SUM(CASE WHEN h.startedAt<=:now AND h.id NOT LIKE 'desktop:%' AND h.listenedMs>0 THEN 1 ELSE 0 END)) AS playCount,
     MAX(t.importedLastPlayed, MAX(CASE WHEN h.startedAt<=:now AND h.listenedMs>0 THEN h.startedAt ELSE 0 END)) AS lastPlayed,
     EXISTS(SELECT 1 FROM offline_downloads d WHERE d.trackId=t.id AND d.state='complete') AS downloaded
-    FROM tracks t LEFT JOIN history h ON h.trackId=t.id GROUP BY t.id
-    ORDER BY t.favorite DESC, t.addedAt DESC, t.id"""
+    FROM tracks t LEFT JOIN history h ON h.trackId=t.id"""
+private const val DISCOVERY_CANDIDATES_ORDER = " GROUP BY t.id ORDER BY t.favorite DESC, t.addedAt DESC, t.id"
+const val DISCOVERY_CANDIDATES_SQL = DISCOVERY_CANDIDATES_SELECT + DISCOVERY_CANDIDATES_ORDER
+internal const val FLOW_DISCOVERY_CANDIDATES_SQL = """
+    WITH priority AS (
+        SELECT id FROM tracks ORDER BY favorite DESC, addedAt DESC, id LIMIT 4000
+    ), sample AS (
+        SELECT id FROM tracks WHERE id NOT IN (SELECT id FROM priority) ORDER BY RANDOM() LIMIT 1000
+    )
+    """ + DISCOVERY_CANDIDATES_SELECT +
+    " WHERE t.id IN (SELECT id FROM priority UNION ALL SELECT id FROM sample)" + DISCOVERY_CANDIDATES_ORDER
 
 data class DiscoveryCandidate(
     @Embedded val track: Track,
@@ -43,8 +52,8 @@ object DiscoveryRanking {
             .mapValues { (_, rows) -> rows.sumOf { it.listenedMs.coerceAtLeast(0).toDouble() / 60_000 } + rows.count { it.track.favorite } * 4.0 }
         data class Scored(val track: Track, val artist: String, val score: Double)
         val pool = candidates.distinctBy { it.track.id }.filter { row ->
-            row.track.id !in excluding && (row.track.localUri.isNotBlank() ||
-                (row.track.source in setOf("soundcloud", "youtube", "yandex") && (!offline || row.downloaded)))
+            row.track.id !in excluding && (row.track.localUri.isNotBlank() || row.downloaded ||
+                (!offline && row.track.source in playableRemoteTrackSources))
         }.map { row ->
             val name = artist(row.track)
             val affinity = if (name.isBlank() || name == "неизвестный исполнитель") 0.0 else ln(1 + (taste[name] ?: 0.0)) * 8

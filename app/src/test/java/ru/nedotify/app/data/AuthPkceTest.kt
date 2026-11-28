@@ -6,6 +6,15 @@ import org.junit.Test
 import java.net.URLEncoder
 
 class AuthPkceTest {
+    @Test fun buildVariantsAcceptOnlyTheirOwnCallback() {
+        val debug = "ru.nedotify.app.debug://oauth/spotify"
+        val response = "?state=test-state&code=test-code"
+        assertTrue(AuthPkce.isRedirect(debug + response, debug))
+        assertFalse(AuthPkce.isRedirect(debug + response))
+        assertFalse(AuthPkce.isRedirect(AuthPkce.REDIRECT + response, debug))
+        assertEquals("test-code", AuthPkce.parse(debug + response, debug).code)
+        failure { AuthPkce.parse(AuthPkce.REDIRECT + response, debug) }
+    }
     private val client="a".repeat(32)
     private fun failure(block:()->Unit):String=try {block();fail("Expected SourceFailure");""}catch(error:SourceFailure){error.message.orEmpty()}
     @Test fun `PKCE challenge follows RFC7636 vector`() {

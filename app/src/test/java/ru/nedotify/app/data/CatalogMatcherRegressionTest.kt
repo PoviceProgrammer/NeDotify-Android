@@ -1,0 +1,187 @@
+package ru.nedotify.app.data
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CatalogMatcherRegressionTest {
+    private fun ytTrack(id: String, title: String, artist: String, durationMs: Long = 180_000) =
+        Track("youtube:$id", title, artist, durationMs = durationMs, source = "youtube", sourceId = id)
+
+    private fun scTrack(id: String, title: String, artist: String, durationMs: Long = 180_000) =
+        Track("soundcloud:$id", title, artist, durationMs = durationMs, source = "soundcloud", sourceId = id)
+
+    @Test fun dl02TitleStartingWithArtistNameMatchesExactAndDecoratedCandidates() {
+        val aliceCatalog = CatalogTrack("spotify", "alice1", "Alice in Wonderland", listOf("Alice"), durationMs = 180_000)
+        val exact = ytTrack("exact000001", "Alice in Wonderland", "Alice", 180_000)
+        val exactMatch = CatalogMatcher.match(aliceCatalog, listOf(exact))
+        assertNotNull(exactMatch)
+        assertEquals(exact, exactMatch!!.track)
+        assertEquals(1.0, exactMatch.confidence, 1e-6)
+
+        val decorated = ytTrack("decor000001", "Alice in Wonderland (Official Audio)", "Alice", 180_000)
+        assertEquals(decorated, CatalogMatcher.match(aliceCatalog, listOf(decorated))?.track)
+
+        val channelWithDash = ytTrack("dash0000001", "Alice - Alice in Wonderland", "Music Channel", 180_000)
+        val dashMatch = CatalogMatcher.match(aliceCatalog, listOf(channelWithDash))
+        assertNotNull(dashMatch)
+        assertEquals(channelWithDash, dashMatch!!.track)
+        assertEquals(1.0, dashMatch.confidence, 1e-6)
+
+        val artistTitleCatalog = CatalogTrack("spotify", "at1", "Artist Title", listOf("Artist"), durationMs = 180_000)
+        val artistDashArtistTitle = scTrack("42", "Artist - Artist Title", "Uploader", 180_000)
+        val atMatch = CatalogMatcher.match(artistTitleCatalog, listOf(artistDashArtistTitle))
+        assertNotNull(atMatch)
+        assertEquals(artistDashArtistTitle, atMatch!!.track)
+        assertEquals(1.0, atMatch.confidence, 1e-6)
+
+        val skyHighCatalog = CatalogTrack("spotify", "sh1", "Sky High", listOf("Elektronomia"), durationMs = 180_000)
+        val spacePrefixed = ytTrack("space000001", "Elektronomia Sky High", "Elektronomia", 180_000)
+        val spaceMatch = CatalogMatcher.match(skyHighCatalog, listOf(spacePrefixed))
+        assertNotNull(spaceMatch)
+        assertEquals(spacePrefixed, spaceMatch!!.track)
+        assertEquals(1.0, spaceMatch.confidence, 1e-6)
+
+        val possessive = CatalogTrack("spotify", "al2", "Alice's Song", listOf("Alice"), durationMs = 180_000)
+        val possessiveCandidate = scTrack("43", "Alice's Song", "Alice", 180_000)
+        assertEquals(1.0, CatalogMatcher.match(possessive, listOf(possessiveCandidate))!!.confidence, 1e-6)
+    }
+
+    @Test fun dl02RejectsDifferentArtistsAndTruncatedOrDistinctTitles() {
+        val aliceCatalog = CatalogTrack("spotify", "alice1", "Alice in Wonderland", listOf("Alice"), durationMs = 180_000)
+        assertNull(CatalogMatcher.match(aliceCatalog, listOf(ytTrack("other000001", "Alice in Wonderland", "Other Artist"))))
+        assertNull(CatalogMatcher.match(aliceCatalog, listOf(ytTrack("other000002", "Alice in Wonderland (Official Video)", "Music Channel"))))
+        assertNull(CatalogMatcher.match(aliceCatalog, listOf(ytTrack("trunc000001", "In Wonderland", "Alice"))))
+        assertNull(CatalogMatcher.match(aliceCatalog, listOf(ytTrack("trunc000002", "Alice - Wonderland", "Alice"))))
+        assertNull(CatalogMatcher.match(aliceCatalog, listOf(ytTrack("remix000001", "Alice in Wonderland (Remix)", "Alice"))))
+
+        val aliceShort = CatalogTrack("spotify", "al3", "Alice", listOf("Alice"), durationMs = 180_000)
+        assertNull(CatalogMatcher.match(aliceShort, listOf(ytTrack("longer00001", "Alice in Wonderland", "Alice"))))
+
+        val poisonCatalog = CatalogTrack("spotify", "p1", "Poison", listOf("Alice"), durationMs = 180_000)
+        assertNull(CatalogMatcher.match(poisonCatalog, listOf(ytTrack("cooper00001", "Alice Cooper - Poison", "Alice Cooper"))))
+        assertNull(CatalogMatcher.match(poisonCatalog, listOf(ytTrack("cooper00002", "Alice Cooper - Poison", "Vevo"))))
+    }
+
+    @Test fun dl03SingleCharacterTokensDistinguishNumberedPartsAndLetters() {
+        val part1 = CatalogTrack("spotify", "p1", "Symphony Part 1", listOf("DJ A"), durationMs = 180_000)
+        val part2OtherArtist = scTrack("2", "Symphony Part 2", "DJ B", 180_000)
+        val part2SameArtist = scTrack("3", "Symphony Part 2", "DJ A", 180_000)
+        val exactPart1 = scTrack("1", "Symphony Part 1", "DJ A", 180_000)
+
+        assertNull(CatalogMatcher.match(part1, listOf(part2OtherArtist)))
+        assertNull(CatalogMatcher.match(part1, listOf(part2SameArtist)))
+        val matched = CatalogMatcher.match(part1, listOf(part2OtherArtist, exactPart1))
+        assertNotNull(matched)
+        assertEquals(exactPart1, matched!!.track)
+        assertEquals(1.0, matched.confidence, 1e-6)
+
+        val track1 = CatalogTrack("spotify", "t1", "Track 1", listOf("Artist"), durationMs = 180_000)
+        assertNull(CatalogMatcher.match(track1, listOf(ytTrack("t2000000001", "Track 2", "Artist"))))
+
+        val songX = CatalogTrack("spotify", "sx", "Song X", listOf("Artist"), durationMs = 180_000)
+        assertNull(CatalogMatcher.match(songX, listOf(ytTrack("sy000000001", "Song Y", "Artist"))))
+
+        assertNull(ResolutionIdentity.admitted(
+            Track("spotify:1", "Symphony Part 1", "DJ A", durationMs = 180_000, source = "spotify", sourceId = "1"),
+            listOf(part2OtherArtist, part2SameArtist),
+        ))
+    }
+
+    @Test fun dl04DerivativeVersionsDoNotReplaceAnOriginal() {
+        val title = "Keep Dancing Through The Night Forever"
+        val original = CatalogTrack("spotify", "original", title, listOf("Artist"), durationMs = 180_000)
+        val versions = listOf("Nightcore", "VIP", "8D", "Reverb", "Минус", "Ускоренный", "Замедленный",
+            "Инструментальная версия", "Bootleg", "Mashup", "Bass Boosted", "Edit", "A Cappella")
+        for (version in versions) {
+            val derivative = scTrack("42", "$title ($version)", "Artist")
+            assertNull(version, CatalogMatcher.match(original, listOf(derivative)))
+            assertEquals(derivative, CatalogMatcher.match(original.copy(title = derivative.title), listOf(derivative))?.track)
+        }
+    }
+
+    @Test fun dl04SecondaryVersionSuffixDoesNotHideTheRemixer() {
+        val title = "Keep Dancing Through The Night Forever"
+        val remix = CatalogTrack("spotify", "remix", "$title (DJ Alice Remix) [VIP]", listOf("Artist"), durationMs = 180_000)
+        val other = scTrack("42", "$title (DJ Bruno Remix) [VIP]", "Artist")
+        val exact = scTrack("43", "$title (DJ Alice Remix) [VIP] [Official Audio]", "Artist")
+        assertNull(CatalogMatcher.match(remix, listOf(other)))
+        assertEquals(exact, CatalogMatcher.match(remix, listOf(exact))?.track)
+    }
+
+    @Test fun cm04PlaylistImportAndCatalogResolveRejectPartMismatchAndImportAliceInWonderland() = runTest {
+        val html = """
+            <script type="application/json" id="__NEXT_DATA__">
+              {"props":{"pageProps":{"state":{"data":{"entity":{"name":"CM-04 Test","totalCount":2,"trackList":[
+                {"uri":"spotify:track:0aBcDeFgHiJkLmNoPqRsTu","title":"Symphony Part 1","subtitle":"DJ A","duration":180000},
+                {"uri":"spotify:track:1aBcDeFgHiJkLmNoPqRsTu","title":"Alice in Wonderland","subtitle":"Alice","duration":180000}
+              ]}}}}}}
+            </script>
+        """.trimIndent()
+        val preview = parseSpotifyEmbed(html)
+        assertEquals(2, preview.tracks.size)
+
+        val committed = mutableListOf<Track>()
+        val journal = object : CatalogImportJournal {
+            var saved: CatalogImportCheckpoint? = null
+            override fun read() = saved
+            override fun write(checkpoint: CatalogImportCheckpoint) { saved = checkpoint }
+            override fun clear() { saved = null }
+        }
+        val controller = CatalogImportController(
+            backgroundScope,
+            journal,
+            resolve = { item ->
+                CatalogMatcher.resolve(item, listOf { query ->
+                    when {
+                        "Symphony" in query -> listOf(scTrack("20", "Symphony Part 2", "DJ B", 180_000))
+                        "Alice" in query -> listOf(ytTrack("alice000001", "Alice in Wonderland", "Alice", 180_000))
+                        else -> emptyList()
+                    }
+                })
+            },
+            commit = { _, track -> committed += track },
+        )
+
+        controller.start("spotify", preview.title, preview.tracks)
+        runCurrent()
+
+        assertEquals(1, committed.size)
+        assertEquals("youtube:alice000001", committed.single().id)
+        assertEquals("Alice in Wonderland", committed.single().title)
+        assertEquals(1, controller.state.value.completed)
+        assertEquals(1, controller.state.value.unavailable)
+    }
+
+    @Test fun cm04RiffDiscoveryDoesNotResolvePart1HintToPart2AndResolvesAliceInWonderland() = runTest {
+        val seed = Track("youtube:seed0000001", "Seed Song", "Seed Artist", durationMs = 180_000,
+            source = "youtube", sourceId = "seed0000001")
+        val candidate = DiscoveryCandidate(seed, listenedMs = 180_000, playCount = 1)
+        val gateway = object : RiffDiscoveryGateway {
+            override suspend fun search(source: String, query: String): List<Track> = when {
+                "Symphony" in query -> listOf(scTrack("901", "Symphony Part 2", "DJ B", 180_000))
+                "Alice" in query && source == "soundcloud" -> listOf(scTrack("902", "Alice in Wonderland", "Alice", 180_000))
+                else -> emptyList()
+            }
+            override suspend fun relatedSoundCloud(sourceId: String) = emptyList<Track>()
+            override suspend fun relatedYouTube(videoId: String) = emptyList<Track>()
+            override suspend fun lastFmSimilar(artist: String, title: String) = listOf(
+                DiscoveryHint("Symphony Part 1", "DJ A", 180_000, "ytmix", 0.9),
+                DiscoveryHint("Alice in Wonderland", "Alice", 180_000, "ytmix", 0.9),
+            )
+            override suspend fun deezerRelatedAndRadio(artist: String) = emptyList<DiscoveryHint>()
+        }
+
+        val engine = RiffDiscoveryEngine(gateway)
+        val profile = engine.computeTasteProfile(listOf(candidate), now = 1_700_000_000_000L)
+        val recommended = engine.recommendVibeTracks(listOf(candidate), profile, profile.seeds, limit = 10)
+
+        assertTrue("Symphony Part 2 must not satisfy Symphony Part 1 hint",
+            recommended.none { it.title == "Symphony Part 2" })
+        assertTrue("Alice in Wonderland hint must resolve",
+            recommended.any { it.id == "soundcloud:902" && it.title == "Alice in Wonderland" })
+    }
+}

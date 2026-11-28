@@ -13,6 +13,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
@@ -35,6 +36,7 @@ import ru.nedotify.app.R
 private const val SCAN_WORK = "nedotify-local-scan"
 private const val PLAYLIST_WORK = "nedotify-link-import"
 private const val REQUEST_ID = "request_id"
+private const val ORPHANED_PLAYLIST_AGE_MS = 24 * 60 * 60_000L
 private val enqueueLock = Mutex()
 
 internal suspend fun stagePlaylist(context: Context, preview: ParsedPlaylistPreview): String = withContext(Dispatchers.IO) {
@@ -72,6 +74,17 @@ internal suspend fun enqueueWelcomeWork(repository: LibraryRepository): Boolean 
             if (!playlistQueued) stagedPlaylist(repository.context, id).clear()
             repository.preferences.acknowledgeWelcomeWork(null, playlist)
         }
+        repository.context.filesDir.listFiles()?.forEach { file ->
+            val name = file.name
+            if (!name.startsWith("setup-playlist-") || !name.endsWith(".json")) return@forEach
+            val id = runCatching { UUID.fromString(name.removePrefix("setup-playlist-").removeSuffix(".json")) }
+                .getOrNull() ?: return@forEach
+            val info = work.getWorkInfoByIdFlow(id).first()
+            val orphaned = info == null && id.toString() != playlist &&
+                System.currentTimeMillis() - file.lastModified() >= ORPHANED_PLAYLIST_AGE_MS
+            if (info?.state?.isFinished == true || orphaned)
+                clearStagedPlaylist(stagedPlaylist(repository.context, id))
+        }
         scanError?.let { throw it }
         playlistQueued
     }
@@ -108,6 +121,7 @@ class PlaylistLinkImportWorker(context: Context, parameters: WorkerParameters) :
         val app = applicationContext as NeDotifyApp
         val id = inputData.getString(REQUEST_ID)?.let(UUID::fromString) ?: return@withContext Result.failure()
         val staged = stagedPlaylist(applicationContext, id)
+        var terminal = true
         try {
             app.awaitUiBootstrap()
             val request = staged.read() ?: return@withContext Result.success()
@@ -132,14 +146,16 @@ class PlaylistLinkImportWorker(context: Context, parameters: WorkerParameters) :
                     throw cancelled
                 }
             }
-            staged.clear()
             if (job == null) Result.failure() else Result.success()
         } catch (cancelled: CancellationException) {
+            // A system stop can restart this worker with the same durable request.
+            terminal = stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP
             throw cancelled
         } catch (_: Exception) {
             app.uiEvents.postMessage("Не удалось начать импорт плейлиста")
             Result.failure()
         } finally {
+            if (terminal) clearStagedPlaylist(staged)
             applicationContext.getSystemService(NotificationManager::class.java).cancel(PLAYLIST_WORK, 1)
         }
     }
@@ -166,4 +182,9 @@ class PlaylistLinkImportWorker(context: Context, parameters: WorkerParameters) :
             // Android can revoke notification access while the import is running.
         }
     }
+}
+
+private fun clearStagedPlaylist(staged: CatalogImportJournal) {
+    try { staged.clear() }
+    catch (error: Exception) { android.util.Log.w("NeDotify", "Could not remove staged playlist import", error) }
 }

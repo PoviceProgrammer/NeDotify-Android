@@ -5,11 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.PlaylistWithCount
+import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
 
 @Composable
@@ -73,7 +69,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     when {
         missing->Column(Modifier.fillMaxSize().padding(18.dp)) {EmptyState("Плейлист недоступен","Он мог быть удалён. Вернитесь к другим плейлистам.","Все плейлисты",onBack)}
         filter=="playlist"->{
-            val downloadable=remember(visible,downloadStates){visible.filter {track->track.source!="local" && track.localUri.isBlank() && downloadStates[track.id] !in setOf("complete","queued","preparing","downloading","removing")}}
+            val downloadable=remember(visible,downloadStates){visible.filter {track->canScheduleDownload(track, downloadStates[track.id])}}
             val downloadAction:(()->Unit)?=if(downloadable.isEmpty())null else ({downloadable.forEach {downloadsModel.download(it)}})
             LiquidPlaylistContent(
                 LiquidPlaylistState(selectedPlaylist?.playlist?.name?:"Плейлист",visible,covers[selectedId].orEmpty().ifBlank {visible.firstOrNull {it.coverUrl.isNotBlank()}?.coverUrl.orEmpty()},now.id,loading=selected==null,shuffled=now.shuffle),
@@ -87,7 +83,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
         }
         filter=="smart" && smartId!=null->{
             val smart=smartPlaylists.firstOrNull {it.id==smartId}
-            val downloadable=remember(visible,downloadStates){visible.filter {it.source!="local" && it.localUri.isBlank() && downloadStates[it.id] !in setOf("complete","queued","preparing","downloading","removing")}}
+            val downloadable=remember(visible,downloadStates){visible.filter {canScheduleDownload(it, downloadStates[it.id])}}
             LiquidPlaylistContent(
                 LiquidPlaylistState(smart?.name?:"Умный плейлист",visible,visible.firstOrNull {it.coverUrl.isNotBlank()}?.coverUrl.orEmpty(),now.id,
                     smart=true,loading=smartState.playlistId!=smartId || smartState.loading,shuffled=now.shuffle),
@@ -103,7 +99,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
             LiquidLibraryContent(LiquidLibraryState(ordered,if(sort=="title")"По названию" else "Недавно созданные",grid),
                 LiquidLibraryActions(onOpenPlaylist,onCreate,{sortMenu=true},{grid=!grid},{contextPlaylist=it}), header = playlistHeader)
         }
-        else->LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        else->LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(filter=="downloads") {
                 item(key="download-heading") {
                     BrowseHeading("Загрузки",if(ready.isEmpty())null else "Слушать всё"){ready.firstOrNull()?.let {playback.play(it,ready)}}
@@ -127,51 +123,51 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                                 Text(when(filter){"favorites"->"Любимые треки";"local"->"На устройстве";"smart"->smartPlaylists.firstOrNull {it.id==smartId}?.name?:"Умный плейлист";else->"Треки"},style=MaterialTheme.typography.titleMedium)
                                 Text(trackCountLabel(visible.size),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton({sortMenu=true},Modifier.size(48.dp)){Icon(LiquidIcons.Sort,"Сортировка треков")}
-                            if(visible.isNotEmpty())IconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp)){Icon(LiquidIcons.Play,"Воспроизвести список")}
+                            IconButton({sortMenu=true},Modifier.size(48.dp)){Icon(AppIcons.Sort,"Сортировка треков")}
+                            if(visible.isNotEmpty())IconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp)){Icon(AppIcons.Play,"Воспроизвести список")}
                         }
                     }
                     if(visible.isEmpty())item(key="tracks-empty") {EmptyState(when(filter){"favorites"->"Здесь будут любимые треки";"smart"->"Нет подходящих треков";else->"Пока нет музыки"},
                         when(filter){"favorites"->"Нажмите сердечко в плеере или выберите «В избранное» в меню трека.";"smart"->"Измените правила или добавьте подходящую музыку.";else->"Добавьте файлы с устройства или найдите музыку в поиске."},
                         if(filter in setOf("favorites","smart"))null else "Добавить файлы",onImport)}
                     items(visible,key={"track:${it.id}"}) {track->LiquidListItem {LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true)}}
-                    if(filter in setOf("local","all"))item(key="import") {OutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(LiquidIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
+                    if(filter in setOf("local","all"))item(key="import") {OutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(AppIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
                 }
             }
         }
     }
-    if(sortMenu)LiquidAlertDialog(onDismissRequest={sortMenu=false},title={LiquidMenuHeader("Сортировка", icon = LiquidIcons.Sort)},text={Column {
+    if(sortMenu)LiquidAlertDialog(onDismissRequest={sortMenu=false},title={LiquidMenuHeader("Сортировка", icon = AppIcons.Sort)},text={Column {
         val choices=if(filter=="playlists")listOf("recent" to "Недавно созданные","title" to "По названию")
             else listOf("recent" to if(filter in setOf("playlist","smart"))"Порядок плейлиста" else "Недавно добавленные","title" to "По названию","artist" to "По исполнителю")
         choices.forEach {(id,title)->LiquidMenuAction(title, {
             if(filter=="smart" && smartId!=null)smartSort=id else model.setSort(id)
             sortMenu=false
         }, selected = effectiveSort==id)}
-    }},confirmButton={TextButton({sortMenu=false}){Text("Закрыть")}})
+    }},confirmButton={WindowAction({sortMenu=false}){Text("Закрыть")}})
     contextSmart?.let {id->smartPlaylists.firstOrNull {it.id==id}?.let {item->
-        LiquidAlertDialog(onDismissRequest={contextSmart=null},title={LiquidMenuHeader(item.name, "Умный плейлист", icon = Icons.Outlined.AutoAwesome)},text={Column {
-            LiquidMenuAction("Обновить подборку", {model.discovery.refreshSmart();contextSmart=null}, Icons.Outlined.Refresh)
-            LiquidMenuAction("Изменить правила", {editingSmart=id;contextSmart=null}, Icons.Outlined.Edit)
+        LiquidAlertDialog(onDismissRequest={contextSmart=null},title={LiquidMenuHeader(item.name, "Умный плейлист", icon = AppIcons.Sparkles)},text={Column {
+            LiquidMenuAction("Обновить подборку", {model.discovery.refreshSmart();contextSmart=null}, AppIcons.Refresh)
+            LiquidMenuAction("Изменить правила", {editingSmart=id;contextSmart=null}, AppIcons.Edit)
             LiquidMenuDivider()
-            LiquidMenuAction("Удалить умный плейлист", {deletingSmart=id;contextSmart=null}, Icons.Outlined.DeleteOutline, destructive = true)
-        }},confirmButton={TextButton({contextSmart=null}){Text("Закрыть")}})
+            LiquidMenuAction("Удалить умный плейлист", {deletingSmart=id;contextSmart=null}, AppIcons.Delete, destructive = true)
+        }},confirmButton={WindowAction({contextSmart=null}){Text("Закрыть")}})
     }}
     contextPlaylist?.let {id->playlists.firstOrNull {it.playlist.id==id}?.let {item->
         LiquidAlertDialog(onDismissRequest={contextPlaylist=null},title={LiquidMenuHeader(item.playlist.name, trackCountLabel(item.count),
-            artwork = covers[id]?.takeIf { it.isNotBlank() }, icon = LiquidIcons.Library)},text={Column {
-            LiquidMenuAction("Переименовать", {nameDraft=item.playlist.name;editing=id;contextPlaylist=null}, Icons.Outlined.Edit)
+            artwork = covers[id]?.takeIf { it.isNotBlank() }, icon = AppIcons.Library)},text={Column {
+            LiquidMenuAction("Переименовать", {nameDraft=item.playlist.name;editing=id;contextPlaylist=null}, AppIcons.Edit)
             LiquidMenuDivider()
-            LiquidMenuAction("Удалить плейлист", {deleting=id;contextPlaylist=null}, Icons.Outlined.DeleteOutline, destructive = true)
-        }},confirmButton={TextButton({contextPlaylist=null}){Text("Закрыть")}})
+            LiquidMenuAction("Удалить плейлист", {deleting=id;contextPlaylist=null}, AppIcons.Delete, destructive = true)
+        }},confirmButton={WindowAction({contextPlaylist=null}){Text("Закрыть")}})
     }}
     if(creatingSmart)SmartPlaylistDialog(onDismiss={creatingSmart=false},onSave={name,rules->model.discovery.createSmart(name,rules);creatingSmart=false;onFilter("smart")})
     editingSmart?.let {id->smartPlaylists.firstOrNull {it.id==id}?.let {playlist->SmartPlaylistDialog(playlist,onDismiss={editingSmart=null},onSave={name,rules->model.discovery.editSmart(id,name,rules);editingSmart=null})}}
     deletingSmart?.let {id->LiquidAlertDialog(onDismissRequest={deletingSmart=null},title={Text("Удалить умный плейлист?")},text={Text("Правила будут удалены. Музыка останется в библиотеке.")},
-        confirmButton={TextButton({model.discovery.deleteSmart(id);deletingSmart=null}){Text("Удалить")}},dismissButton={TextButton({deletingSmart=null}){Text("Отмена")}})}
+        confirmButton={WindowAction({model.discovery.deleteSmart(id);deletingSmart=null}, destructive = true){Text("Удалить")}},dismissButton={WindowAction({deletingSmart=null}){Text("Отмена")}})}
     editing?.let {id->LiquidAlertDialog(onDismissRequest={editing=null},title={Text("Название плейлиста")},text={OutlinedTextField(nameDraft,{nameDraft=it.take(120)},singleLine=true,label={Text("Название")})},
-        confirmButton={TextButton({model.renamePlaylist(id,nameDraft);editing=null},enabled=nameDraft.isNotBlank()){Text("Сохранить")}},dismissButton={TextButton({editing=null}){Text("Отмена")}})}
+        confirmButton={WindowAction({model.renamePlaylist(id,nameDraft);editing=null},enabled=nameDraft.isNotBlank()){Text("Сохранить")}},dismissButton={WindowAction({editing=null}){Text("Отмена")}})}
     deleting?.let {id->LiquidAlertDialog(onDismissRequest={deleting=null},title={Text("Удалить плейлист?")},text={Text("Треки останутся в вашей библиотеке.")},
-        confirmButton={TextButton({model.deletePlaylist(id);deleting=null;if(filter=="playlist")onBack()}){Text("Удалить")}},dismissButton={TextButton({deleting=null}){Text("Отмена")}})}
+        confirmButton={WindowAction({model.deletePlaylist(id);deleting=null;if(filter=="playlist")onBack()}, destructive = true){Text("Удалить")}},dismissButton={WindowAction({deleting=null}){Text("Отмена")}})}
 }
 
 /** Compatibility seam for existing controls; no fixture artwork enters production. */
@@ -186,13 +182,13 @@ fun LibraryTile(title:String,count:String,icon:ImageVector,modifier:Modifier=Mod
 fun LibraryPlaylistRow(item:PlaylistWithCount,onOpen:()->Unit,onRename:()->Unit,onDelete:()->Unit) {
     var more by remember {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().heightIn(min=68.dp).clickable(role=Role.Button,onClick=onOpen),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){Icon(LiquidIcons.Library,null)}
+        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){Icon(AppIcons.Library,null)}
         Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(item.playlist.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium);Text(trackCountLabel(item.count),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-        Box {IconButton({more=true},Modifier.size(48.dp)){Icon(LiquidIcons.More,"Действия с плейлистом ${item.playlist.name}")};LiquidMenu(more,{more=false}) {
-            LiquidMenuHeader(item.playlist.name, trackCountLabel(item.count), icon = LiquidIcons.Library)
-            LiquidMenuAction("Переименовать", {more=false;onRename()}, Icons.Outlined.Edit)
+        Box {IconButton({more=true},Modifier.size(48.dp)){Icon(AppIcons.More,"Действия с плейлистом ${item.playlist.name}")};LiquidMenu(more,{more=false}) {
+            LiquidMenuHeader(item.playlist.name, trackCountLabel(item.count), icon = AppIcons.Library)
+            LiquidMenuAction("Переименовать", {more=false;onRename()}, AppIcons.Edit)
             LiquidMenuDivider()
-            LiquidMenuAction("Удалить", {more=false;onDelete()}, Icons.Outlined.DeleteOutline, destructive = true)
+            LiquidMenuAction("Удалить", {more=false;onDelete()}, AppIcons.Delete, destructive = true)
         }}
     }
 }

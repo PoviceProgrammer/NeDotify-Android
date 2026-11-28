@@ -28,6 +28,13 @@ data class AppNavigationState(
 
     fun selectTab(tab:RootTab):AppNavigationState=copy(selectedTab=tab)
 
+    /** Settings opens over the current section and keeps that section's navigation history. */
+    internal fun selectChromeTab(tab: RootTab): AppNavigationState {
+        val previous = if (current.page == AppPage.SETTINGS) back() else this
+        val target = previous.selectTab(tab)
+        return if (target.current.page == AppPage.SETTINGS) target.back() else target
+    }
+
     fun openTabRoot(tab:RootTab):AppNavigationState {
         if(tab==RootTab.LIBRARY)return open(AppDestination(AppPage.LIBRARY))
         val root=stacks[tab]?.firstOrNull()?:AppDestination(AppPage.valueOf(tab.name))

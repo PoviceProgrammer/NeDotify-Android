@@ -58,7 +58,7 @@ class AuditUiRegressionTest {
         compose.runOnIdle {assertEquals(2,toggles)}
     }
 
-    @Test fun profileHeaderOffersSettingsWithoutAnotherProfileButton() {
+    @Test fun profileOffersSettingsInBottomNavigationWithoutAnotherProfileButton() {
         var settings=0
         content {
             LiquidAppChrome(RootTab.HOME,title="Профиль",showProfile=false,onTab={},onSettings={settings++}) {}
@@ -93,10 +93,10 @@ class AuditUiRegressionTest {
         val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("MiniPlayer (${mini.bottom}) should sit above bottom navigation (${nav.top})", mini.bottom <= nav.top)
-        compose.onNodeWithText("Главная").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Главная").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(RootTab.HOME, tab) }
-        compose.onNodeWithText("Поиск").assertIsDisplayed()
-        compose.onNodeWithText("Библиотека").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Поиск").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Библиотека").assertIsDisplayed()
     }
 
     private fun content(body:@androidx.compose.runtime.Composable ()->Unit) {

@@ -127,7 +127,7 @@ internal fun observeSmartPlaylistState(
                 } else {
                     val times = if (rules.addedWithinDays != null || rules.notPlayedDays != null) clock else clock.take(1)
                     times.flatMapLatest { now ->
-                        limitedDiscoveryRefresh(changes()) {
+                        limitedDiscoveryRefresh(changes(), intervalMs = 350) {
                             val evaluatedAt = maxOf(now, System.currentTimeMillis())
                             evaluate(rules, evaluatedAt, nonce)
                         }
@@ -185,7 +185,7 @@ class DiscoveryController(private val repository: LibraryRepository, private val
     val smartTracks: StateFlow<List<Track>> = smartTrackState.map { it.tracks }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun loadRecommendations() = recommendationsLoader.request(force = true)
+    fun loadRecommendations() = recommendationsLoader.request()
     fun refreshRecommendations() {
         forceNextHomeRefresh.set(true)
         recommendationsLoader.request(force = true)

@@ -83,11 +83,17 @@ object DesktopLibraryConverter {
                 else -> "local"
             }
             if (remote == "local" && source !in setOf("local", "", "file")) unresolved++
-            val localIdentity=digest(listOf(nativeId,row.text("title"),row.text("artist"),row.text("album"),row.text("duration"),row.text("added_at")).joinToString("\u0000"))
             // One unusable date must not abort the whole import: the value is lost, and the
             // loss is disclosed in the notice instead of vanishing into a default.
             val addedAt = lenientTimestamp(row["added_at"]) ?: run { unreadableDates++; 0L }
             val lastPlayed = lenientTimestamp(row["last_played"]) ?: run { unreadableDates++; 0L }
+            val localIdentity = if (stableIdentity != null) {
+                // Current desktop databases use AUTOINCREMENT. The creation time also
+                // distinguishes a reused row ID in copies that supply a new creation time.
+                digest("row\u0000$nativeId\u0000$addedAt")
+            } else {
+                digest(listOf(nativeId,row.text("title"),row.text("artist"),row.text("album"),row.text("duration"),row.text("added_at")).joinToString("\u0000"))
+            }
             val track = Track(if (remote == "local") "local:desktop:$localIdentity" else "$remote:$sourceId",
                 row.text("title").ifBlank { "Без названия" }.safePrefix(2_048),
                 row.text("artist").ifBlank { "Неизвестный исполнитель" }.safePrefix(2_048),

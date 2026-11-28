@@ -1,0 +1,104 @@
+package ru.nedotify.app.downloads
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+
+class ProgressiveDownloadHttpTest {
+    private var validator: String? = null
+    private var restart = false
+    private val client = OkHttpClient.Builder()
+        .addInterceptor(ProgressiveDownloadHttp({ validator }, { validator = it }, { restart = true }, OkHttpClient()))
+        .build()
+
+    @Test fun `weak etag never falls back to last modified`() = MockWebServer().use { server ->
+        val date = "Tue, 24 Nov 2026 08:00:00 GMT"
+        server.enqueue(MockResponse().setHeader("ETag", "W/\"weak\"")
+            .setHeader("Date", date).setHeader("Last-Modified", date).setBody("abcd"))
+        assertEquals("abcd", read(server))
+        assertNull(validator)
+    }
+
+    @Test fun `last modified is usable without an etag when older than the server date`() = MockWebServer().use { server ->
+        val modified = "Tue, 24 Nov 2026 08:00:00 GMT"
+        server.enqueue(MockResponse().setHeader("Date", "Tue, 24 Nov 2026 08:01:00 GMT")
+            .setHeader("Last-Modified", modified).setBody("abcd"))
+        server.enqueue(partial("bytes 2-3/4", "cd").setHeader("Last-Modified", modified))
+        assertEquals("abcd", read(server))
+        assertEquals(modified, validator)
+        assertEquals("cd", read(server, "bytes=2-"))
+        assertNull(server.takeRequest().getHeader("If-Range"))
+        assertEquals(modified, server.takeRequest().getHeader("If-Range"))
+    }
+
+    @Test fun `short responses are continued without restarting the cached prefix`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(partial("bytes 2-3/6", "cd"))
+        server.enqueue(partial("bytes 4-5/6", "ef"))
+        assertEquals("cdef", read(server, "bytes=2-"))
+        assertEquals("bytes=2-", server.takeRequest().getHeader("Range"))
+        val next = server.takeRequest()
+        assertEquals("bytes=4-", next.getHeader("Range"))
+        assertEquals("\"original\"", next.getHeader("If-Range"))
+        assertFalse(restart)
+    }
+
+    @Test fun `unknown complete length can be established by a matching range end`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(partial("bytes 2-3/*", "cd"))
+        server.enqueue(partial("bytes 4-5/*", "ef"))
+        server.enqueue(MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */6"))
+        assertEquals("cdef", read(server, "bytes=2-"))
+        assertEquals(listOf("bytes=2-", "bytes=4-", "bytes=6-"), List(3) { server.takeRequest().getHeader("Range") })
+        assertFalse(restart)
+    }
+
+    @Test fun `a changed representation midway through a ranged response cannot be joined`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(partial("bytes 2-3/6", "cd"))
+        server.enqueue(partial("bytes 4-5/6", "uv").setHeader("ETag", "\"other\""))
+        assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+        assertTrue(restart)
+    }
+
+    @Test fun `full replacement never becomes the suffix of the old bytes`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(MockResponse().setHeader("ETag", "\"replacement\"").setBody("wxyz"))
+        assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+        assertEquals("\"original\"", server.takeRequest().getHeader("If-Range"))
+        assertEquals("\"original\"", validator)
+        assertTrue(restart)
+    }
+
+    @Test fun `wrong range bounds and lengths are rejected before caching`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        for ((header, body) in listOf("bytes 1-3/4" to "bcd", "bytes 2-4/4" to "cde", "bytes 2-3/4" to "cde")) {
+            restart = false
+            server.enqueue(partial(header, body))
+            assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+            assertTrue(restart)
+        }
+    }
+
+    @Test fun `partial response with a different strong etag is rejected`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(partial("bytes 2-3/4", "yz").setHeader("ETag", "\"replacement\""))
+        assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+        assertEquals("\"original\"", validator)
+        assertTrue(restart)
+    }
+
+    private fun partial(range: String, body: String) =
+        MockResponse().setResponseCode(206).setHeader("Content-Range", range).setBody(body)
+
+    private fun read(server: MockWebServer, range: String? = null): String {
+        val request = Request.Builder().url(server.url("/audio")).apply {
+            if (range != null) header("Range", range)
+        }.build()
+        return client.newCall(request).execute().use { checkNotNull(it.body).string() }
+    }
+}

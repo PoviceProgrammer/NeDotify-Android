@@ -27,6 +27,6 @@ fun streamExpiry(url:String,now:Long=System.currentTimeMillis()):Long {
         // A malformed signed policy must not extend an otherwise long-lived URL.
         if(policyDeadlines.isEmpty())deadlines+=now+60_000 else deadlines+=policyDeadlines
     }
-    return (deadlines.minOrNull()?: (now+15*60_000))-60_000
+    return ((deadlines.minOrNull()?: (now+15*60_000))-60_000).coerceAtLeast(1)
 }
 private fun secondsToMs(raw:String):Long?=raw.toLongOrNull()?.takeIf {it>=0 && it<=Long.MAX_VALUE/1000}?.times(1000)

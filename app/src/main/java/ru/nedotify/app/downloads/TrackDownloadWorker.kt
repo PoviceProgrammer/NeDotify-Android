@@ -4,7 +4,6 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
@@ -18,10 +17,14 @@ import ru.nedotify.app.MainActivity
 import ru.nedotify.app.NeDotifyApp
 import ru.nedotify.app.R
 import ru.nedotify.app.data.MediaUrlPolicy
+import ru.nedotify.app.data.DOWNLOAD_AUDIO_UNAVAILABLE
+import ru.nedotify.app.data.ResolvedStream
 import ru.nedotify.app.data.SourceFailure
+import ru.nedotify.app.data.SourceConnectionFailure
+import ru.nedotify.app.data.YouTubeGuestAudioUnavailable
 import ru.nedotify.app.data.mediaStatusMessage
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @UnstableApi
 class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
@@ -33,7 +36,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         val generation=id.toString()
         return downloads.trackLock(trackId).withLock {
             val record=dao.download(trackId)
-            if(record?.generation!=generation || record.state in setOf("paused","complete","removing"))return@withLock Result.success()
+            if(record?.generation!=generation || record.state !in setOf("queued","preparing","downloading"))return@withLock Result.success()
             val track=dao.track(trackId)?:return@withLock Result.failure()
             try {
                 if(app.repository.preferences.appearance.first().offline) {
@@ -44,23 +47,10 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 // let all of them hold a foreground-service quota while they
                 // wait for one of the two permits.
                 var foreground=false
-                downloadGate(downloads.slots,{foreground=tryDownloadForeground {setForeground(notification(track.title))}}) {
-                    if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
-                    val stream=app.repository.resolveForDownload(track)
-                    val mime=stream.mimeType.orEmpty()
-                    // The media-URL policy: the stream must be a media URL of a
-                    // source the app knows. The check against the *own* source
-                    // of the track happened at the resolution boundary, where
-                    // the source that produced the URL is known — a fallback
-                    // of another provider has its own source.
-                    if(!MediaUrlPolicy.acceptsAnySource(stream.url))throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
-                    if(dao.downloadSource(trackId,generation,stream.url,mime)==0)throw CancellationException("Replaced")
+                suspend fun transferAsset(url: String, mime: String, hlsManifest: HlsPackage?) {
                     val storage=withContext(Dispatchers.IO){downloads.storage}
-                    val hls=mime.equals("application/x-mpegURL",true)
-                    // The manifest of an HLS stream names the segments of the
-                    // package: they are the contract of its completeness.
-                    val hlsManifest=if(hls)storage.verifyVod(stream.url) else null
-                    if(hlsManifest!=null)withContext(Dispatchers.IO){storage.refreshManifests(trackId,stream.url)}
+                    val hls = hlsManifest != null
+                    if(dao.downloadSource(trackId,generation,url,mime)==0)throw CancellationException("Replaced")
                     currentCoroutineContext().ensureActive()
                     if(dao.downloadState(trackId,generation,"downloading")==0)throw CancellationException("Replaced")
                     // The disk must have room. A full disk fails in exactly the
@@ -71,16 +61,12 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     // A package that was cached under the old key format is
                     // unreachable: the signature is part of the old key and
                     // it changes with every resolution.
+                    if (hlsManifest != null) withContext(Dispatchers.IO) { storage.prepareHls(trackId, hlsManifest) }
                     val observed=DownloadStorage.observedKeys()
-                    val downloader=storage.downloader(trackId,stream.url,mime,observed)
-                    val committedBefore=withContext(Dispatchers.IO){storage.bytes(trackId)}
+                    val downloader=withContext(Dispatchers.IO){storage.downloader(trackId,url,mime,observed)}
                     var declared=-1L
-                    var tooLarge=false
-                    var diskFull=false
-                    // The watchdog reads the progress from another thread: the
-                    // value must be read atomically, and a 64-bit value is not
-                    // read atomically on a 32-bit runtime.
-                    val lastProgress=AtomicLong(SystemClock.elapsedRealtime())
+                    val stopped=AtomicReference<Exception?>()
+                    val progressClock=DownloadProgressClock(SystemClock.elapsedRealtime())
                     coroutineScope {
                         val updates=Channel<Triple<Long,Long,Float>>(Channel.CONFLATED)
                         val writer=launch {
@@ -97,63 +83,118 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                         // the attempt is cancelled and retried, and the retry
                         // resumes the bytes that were already committed.
                         val watchdog=launch {
+                            var remaining=STALL_TIMEOUT_MS
                             while(isActive) {
-                                delay(STALL_TIMEOUT_MS)
-                                if(SystemClock.elapsedRealtime()-lastProgress.get()>=STALL_TIMEOUT_MS) {
-                                    downloader.cancel()
-                                    throw IOException("Загрузка остановилась")
-                                }
+                                delay(remaining)
+                                remaining=STALL_TIMEOUT_MS-progressClock.idleFor(SystemClock.elapsedRealtime())
+                                if(remaining<=0)throw IOException("Загрузка остановилась")
                             }
                         }
                         var lastUpdate=0L
-                        try {awaitDownload(downloader,Downloader.ProgressListener {total,bytes,percent->
-                            val now=SystemClock.elapsedRealtime()
-                            lastProgress.set(now)
-                            if(total>0)declared=total
-                            // SegmentDownloader includes its already cached segments.
-                            val committed=bytes
-                            if(exceedsDownloadCeiling(committed)){tooLarge=true;downloader.cancel()}
-                            // The size-aware space check: the package must
-                            // still fit on the volume while it is written.
-                            if(declared>0 && !diskFull) {
-                                val freeNow=free-(committed-committedBefore).coerceAtLeast(0)
-                                if(freeNow<declared-committed){diskFull=true;downloader.cancel()}
-                            }
-                            val reported=if(declared>0) (committed.toDouble()/declared*100).coerceIn(0.0,100.0).toFloat() else percent
-                            if(now-lastUpdate>=750 || reported>=100){lastUpdate=now;updates.trySend(Triple(committed,total,reported))}
-                        })} finally {updates.close();withContext(NonCancellable){writer.join()};watchdog.cancel()}
+                        try {
+                            awaitDownload(downloader,Downloader.ProgressListener {total,bytes,percent->
+                                val now=SystemClock.elapsedRealtime()
+                                progressClock.onProgress(bytes,now)
+                                declared=maxOf(declared,total)
+                                val freeNow = storage.freeBytes()
+                                val failure=when {
+                                    exceedsDownloadCeiling(maxOf(bytes,declared))->
+                                        SourceFailure("Файл слишком большой для офлайн-загрузки")
+                                    freeNow == null -> FreeSpaceUnknownException()
+                                    !canContinueDownload(freeNow, declared, bytes) -> diskFullFailure()
+                                    else->null
+                                }
+                                if(failure!=null) {
+                                    if(stopped.compareAndSet(null,failure))downloader.cancel()
+                                } else if(now-lastUpdate>=750) {
+                                    lastUpdate=now
+                                    val reported=if(declared>0)(bytes.toDouble()/declared*100).coerceIn(0.0,99.0).toFloat()
+                                        else percent.coerceAtMost(99f)
+                                    updates.trySend(Triple(bytes,declared,reported))
+                                }
+                            })
+                            stopped.get()?.let {throw it}
+                        } catch(error:Exception) {
+                            currentCoroutineContext().ensureActive()
+                            throw (stopped.get()?:error)
+                        } finally {
+                            watchdog.cancel()
+                            updates.close()
+                        }
+                        writer.join()
                     }
-                    if(tooLarge)throw SourceFailure("Файл слишком большой для офлайн-загрузки")
-                    if(diskFull)throw diskFullFailure()
                     currentCoroutineContext().ensureActive()
-                    // The keep list holds the resources of the attempt and the
-                    // resources the manifest names: a segment that was already
-                    // complete was not downloaded again, and it must survive
-                    // the prune.
-                    val keep=HashSet(observed.keys)
-                    if(hlsManifest!=null) {
-                        keep.addAll(hlsManifest.manifests.map {downloadCacheKey(trackId,it)})
-                        keep.addAll(hlsManifest.segments.map {downloadCacheKey(trackId,it)})
+                    val keep = HashSet(observed.keys)
+                    if (hlsManifest != null) {
+                        keep += downloadCacheKey(trackId, url)
+                        keep.addAll(hlsManifest.resources.map { downloadCacheKey(trackId, it.url) })
                     }
                     val size=withContext(Dispatchers.IO){storage.prune(trackId,keep);storage.bytes(trackId)}
-                    if(size<=0)throw SourceFailure("Источник вернул пустой файл")
-                    // The declared total is the provider's own size. A package
-                    // that is shorter is not the recording and must not be
-                    // published as complete. An HLS package is judged by its
-                    // manifest: every segment it names must be in the cache.
                     val verdict=if(hlsManifest!=null) {
-                        val expected=hlsManifest.segments.map {downloadCacheKey(trackId,it)}
-                        val everyCommitted=withContext(Dispatchers.IO){expected.all(storage::resourceComplete)}
-                        val resources=withContext(Dispatchers.IO){storage.keys(trackId).size}
-                        hlsCompletion(hlsManifest.segments.size,resources,everyCommitted)
+                        if (withContext(Dispatchers.IO) { storage.completeHls(trackId, hlsManifest) })
+                            DownloadCompletion.Complete
+                        else DownloadCompletion.Incomplete("HLS загружен не полностью")
                     } else downloadCompletion(expectedTotal(declared),
-                        withContext(Dispatchers.IO){storage.cachedBytes(downloadCacheKey(trackId,stream.url))})
+                        withContext(Dispatchers.IO){storage.cachedBytes(downloadCacheKey(trackId,url))})
                     when(verdict) {
-                        is DownloadCompletion.Incomplete->throw SourceFailure(verdict.reason)
+                        is DownloadCompletion.Incomplete->{
+                            withContext(Dispatchers.IO) { if (hls) storage.remove(trackId) else storage.removeProgressive(trackId, url) }
+                            throw InvalidDownloadedAudio(verdict.reason)
+                        }
                         DownloadCompletion.Complete->Unit
                     }
-                    dao.downloadProgress(trackId,generation,size,maxOf(size,declared),100f)
-                    dao.downloadState(trackId,generation,"complete")
+                    try {
+                        storage.verifyAudio(trackId, url, mime, track.durationMs, hlsManifest)
+                    } catch (invalid: SourceFailure) {
+                        // The bytes passed the transfer check but failed audio validation.
+                        // A retry has to fetch them again instead of reusing the same package.
+                        withContext(Dispatchers.IO) { storage.remove(trackId) }
+                        throw InvalidDownloadedAudio(invalid.message.orEmpty()).also { it.initCause(invalid) }
+                    }
+                    if(dao.completeDownload(trackId,generation,size,maxOf(size,declared))==0)
+                        throw CancellationException("Replaced")
+                }
+                var soundCloudTransfer = false
+                suspend fun transfer(stream: ResolvedStream) {
+                    soundCloudTransfer = MediaUrlPolicy.accepts("soundcloud", stream.url)
+                    val mime = stream.mimeType.orEmpty()
+                    if (!MediaUrlPolicy.acceptsAnySource(stream.url))
+                        throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
+                    if (!mime.equals("application/x-mpegURL", true)) {
+                        transferAsset(stream.url, mime, null)
+                        return
+                    }
+                    val storage = withContext(Dispatchers.IO) { downloads.storage }
+                    val quality = app.repository.audioSettings.settings.first().quality
+                    val rejected = mutableSetOf<String>()
+                    var rejectedTransfer: Exception? = null
+                    while (true) {
+                        val pack = try {
+                            storage.verifyVod(stream.url, quality, rejected)
+                        } catch (error: SourceFailure) {
+                            if (error.httpCode == 429 || error.httpCode == 503 &&
+                                (!soundCloudTransfer || error.retryAfter != null)) throw error
+                            rejectedTransfer?.let { throw it }
+                            if (error.httpCode != null || error is SourceConnectionFailure) throw error
+                            throw InvalidDownloadedAudio(error.message.orEmpty()).also { it.initCause(error) }
+                        }
+                        try {
+                            transferAsset(pack.url, mime, pack)
+                            return
+                        } catch (error: Exception) {
+                            if (pack.variant == null || !canTryAnotherDownloadCandidate(error, soundCloudTransfer)) throw error
+                            rejected += pack.variant
+                            rejectedTransfer = error
+                            if (dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
+                        }
+                    }
+                }
+                downloadGate(downloads.slots,{foreground=tryDownloadForeground {setForeground(notification(track.title))}}) {
+                    if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
+                    app.repository.downloadWithCandidates(track, { canTryAnotherDownloadCandidate(it, soundCloudTransfer) }) { stream ->
+                        if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
+                        transfer(stream)
+                    }
                 }
                 Result.success()
             } catch(cancelled:CancellationException) {
@@ -161,9 +202,16 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 throw cancelled
             } catch(error:Exception) {
                 val status=mediaResponseStatus(error)
-                val retry=downloadRetry(error,runAttemptCount,status)
-                dao.downloadState(trackId,generation,if(retry)"queued" else "failed",failureText(error,status))
-                if(retry)Result.retry() else Result.failure()
+                val attempts = record.retryAttempts + runAttemptCount
+                val retry=downloadRetry(error,attempts,status)
+                val message = failureText(error, status)
+                val notBefore = if (retry) downloadRetryNotBefore(error, status, System.currentTimeMillis()) else null
+                if (notBefore != null) {
+                    if (downloads.deferRetry(record, notBefore, attempts + 1, message)) Result.success() else Result.failure()
+                } else {
+                    dao.downloadState(trackId,generation,if(retry)"queued" else "failed",message)
+                    if(retry)Result.retry() else Result.failure()
+                }
             }
         }
     }
@@ -173,7 +221,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         val notification=NotificationCompat.Builder(applicationContext,channel).setSmallIcon(R.drawable.ic_nedotify)
             .setContentTitle("Скачивание музыки").setContentText(title).setContentIntent(open)
             .setProgress(100,percent.coerceIn(0f,100f).toInt(),percent<0).setOngoing(true).setOnlyAlertOnce(true).build()
-        return ForegroundInfo((id.hashCode() and 0x3fffffff)+100,notification,if(Build.VERSION.SDK_INT>=29)ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
+        return ForegroundInfo((id.hashCode() and 0x3fffffff)+100,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
     companion object {
         /**
@@ -190,6 +238,18 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
     }
 }
 
+internal fun canTryAnotherDownloadCandidate(error: Exception, soundCloudTransfer: Boolean): Boolean {
+    if (error is CancellationException || error is FreeSpaceUnknownException || isDiskFull(error)) return false
+    val status = mediaResponseStatus(error)
+    if (status in setOf(401, 403, 404, 410) || error is InvalidDownloadedAudio) return true
+    if (!soundCloudTransfer || status == 429 ||
+        downloadRetryNotBefore(error, status, System.currentTimeMillis()) != null) return false
+    if (status != null) return status in 500..599
+    return generateSequence<Throwable>(error) { it.cause }.take(12).any {
+        it is SourceConnectionFailure || it is IOException && it !is SourceFailure && it !is java.io.FileNotFoundException
+    }
+}
+
 /** A normal WorkManager JobService retains its execution budget when Android refuses FGS. */
 internal suspend fun tryDownloadForeground(start:suspend ()->Unit):Boolean = try {start();true}
 catch(cancelled:CancellationException) {throw cancelled}
@@ -201,12 +261,15 @@ class RemoveDownloadWorker(context:Context,params:WorkerParameters):CoroutineWor
         val app=applicationContext as NeDotifyApp
         val trackId=inputData.getString("trackId")?:return Result.failure()
         return app.downloads.trackLock(trackId).withLock {
-            if(app.repository.dao.download(trackId)?.generation!=id.toString())return@withLock Result.success()
+            val record = app.repository.dao.download(trackId)
+            if(record?.generation!=id.toString() || record.state != "removing")return@withLock Result.success()
             try {
                 app.downloads.offlineReads.withRemoval(trackId) {withContext(Dispatchers.IO){app.downloads.storage.remove(trackId)}}
                 app.repository.dao.deleteDownload(trackId,id.toString());Result.success()
-            } catch(_:IOException){
-                if(runAttemptCount<3)Result.retry() else {
+            } catch(cancelled:CancellationException) {
+                throw cancelled
+            } catch(error:Exception){
+                if(error is IOException && runAttemptCount<3)Result.retry() else {
                     app.repository.dao.downloadState(trackId,id.toString(),"remove_failed","Не удалось удалить файлы. Повторите удаление")
                     Result.failure()
                 }
@@ -219,8 +282,12 @@ fun failureText(error:Exception,status:Int?):String=when {
     foregroundStartRestricted(error)->"Android ограничил фоновую загрузку. Откройте приложение и повторите загрузку позже"
     isDiskFull(error)->DISK_FULL_MESSAGE
     error is FreeSpaceUnknownException->error.message.orEmpty()
+    error is YouTubeGuestAudioUnavailable -> DOWNLOAD_AUDIO_UNAVAILABLE
+    error is InvalidDownloadedAudio->error.message.orEmpty()
     error is SourceFailure->error.message.orEmpty().take(240)
     status==401 || status==403->mediaStatusMessage(status)?:"Ссылка истекла или источник ограничил доступ. Повторите загрузку"
+    status==429->"Источник ограничил частоту запросов. Повторите позже"
+    status!=null && status in 500..599->"Источник временно недоступен. Повторите позже"
     error is java.io.FileNotFoundException->"Не удалось сохранить музыку. Проверьте свободное место"
     error is IOException->"Соединение прервано. Загрузку можно продолжить"
     else->"Не удалось скачать трек. Повторите попытку"

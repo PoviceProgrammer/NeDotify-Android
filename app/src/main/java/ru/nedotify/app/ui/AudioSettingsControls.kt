@@ -3,8 +3,6 @@ package ru.nedotify.app.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +23,7 @@ import kotlin.math.roundToInt
  * saved must not look like a saved one.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun AudioSettingsControls(
     settings: AudioSettings,
     onChange: ((AudioSettings) -> AudioSettings) -> Unit,
@@ -62,7 +61,7 @@ fun AudioSettingsControls(
         }
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.GraphicEq, null, tint = Blue)
+                Icon(AppIcons.Equalizer, null, tint = Blue)
                 Text("Эквалайзер", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 10.dp))
                 Switch(value.eqEnabled, { enabled -> onChange { it.copy(eqEnabled = enabled) } }, enabled = canConfigureEq, modifier = Modifier.semantics { contentDescription = "Эквалайзер" })
             }
@@ -121,10 +120,14 @@ fun AudioSettingsControls(
         }
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Кэш потоков", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(64, 128, 256, 512, 1024).forEach { mb ->
-                    FilterChip(value.cacheLimitMb == mb, { onChange { it.copy(cacheLimitMb = mb) } },
-                        label = { Text(if (mb == 1024) "1 ГБ" else "$mb МБ") })
+                    FilterChip(
+                        selected = value.cacheLimitMb == mb,
+                        onClick = { onChange { it.copy(cacheLimitMb = mb) } },
+                        label = { Text(if (mb == 1024) "1 ГБ" else "$mb МБ") },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
                 }
             }
             Text("Лимит применяется после сохранения. Скачанная музыка хранится отдельно от кэша потоков.",

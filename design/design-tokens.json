@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "colors": {
     "dark": {
-      "background": "#0B1119",
-      "surface": "#1D2630",
-      "surfaceRaised": "#2D3541",
+      "background": "#10141B",
+      "surface": "#1B222C",
+      "surfaceRaised": "#27313D",
       "onSurface": "#F8F9FB",
       "onSurfaceVariant": "#BEC8D1",
       "primary": "#DFBCCD",
@@ -14,10 +14,10 @@
     },
     "light": {
       "background": "#F5F3EF",
-      "surface": "#E8E8E7",
+      "surface": "#EBECEF",
       "surfaceRaised": "#FFFFFF",
       "onSurface": "#17232A",
-      "onSurfaceVariant": "#54636B",
+      "onSurfaceVariant": "#465561",
       "primary": "#2D4852",
       "onPrimary": "#FFFFFF",
       "outline": "#66768B",
@@ -53,6 +53,11 @@
       "size": 12,
       "lineHeight": 16,
       "weight": 500
+    },
+    "sectionTitle": {
+      "size": 20,
+      "lineHeight": 26,
+      "weight": 600
     },
     "title": {
       "size": 24,

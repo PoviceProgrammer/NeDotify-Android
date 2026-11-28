@@ -12,12 +12,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
 
 /** Native Liquid Music content is driven only by the device's real library and sources. */
 @Composable
 fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsViewModel,playback:PlaybackConnection,
-    onImport:()->Unit,onSearch:()->Unit,onLibrary:(String)->Unit,onOpenPlaylist:(String)->Unit={library.openPlaylist(it)}) {
+    onImport:()->Unit,onSearch:()->Unit,onLibrary:(String)->Unit,onOpenPlaylist:(String)->Unit={library.openPlaylist(it)},
+    onOpenPlayer: () -> Unit = {}, artworkBackground: Boolean = false, handleBack: Boolean = true,
+    openedMixId: String? = null, onMixChange: (String?) -> Unit = {}) {
     val tracks by model.tracks.collectAsStateWithLifecycle()
     val recent by model.recent.collectAsStateWithLifecycle()
     val playlists by model.playlists.collectAsStateWithLifecycle()
@@ -25,13 +28,13 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     val downloadsState by downloads.downloadStates.collectAsStateWithLifecycle()
     val now by playback.playback.collectAsStateWithLifecycle()
     val recommendations by model.discovery.recommendation.collectAsStateWithLifecycle()
-    var openedMixId by rememberSaveable {mutableStateOf<String?>(null)}
+
     var mixSort by rememberSaveable(openedMixId) {mutableStateOf("recent")}
     var mixSortMenu by remember {mutableStateOf(false)}
     LaunchedEffect(model.discovery) {model.discovery.loadRecommendations()}
     val openedMix=openedMixId?.let {id->recommendations.dailyMixes.firstOrNull {it.id==id}}
     if(openedMix!=null) {
-        BackHandler {openedMixId=null}
+        HomeMixBackHandler(handleBack) {onMixChange(null)}
         val mixTracks=remember(openedMix.tracks,mixSort) {
             when(mixSort) {
                 "title"->openedMix.tracks.sortedBy {it.title.lowercase()}
@@ -39,11 +42,11 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
                 else->openedMix.tracks
             }
         }
-        val downloadable=remember(mixTracks,downloadsState) {mixTracks.filter {track->track.source!="local" && track.localUri.isBlank() && downloadsState[track.id] !in setOf("complete","queued","preparing","downloading","removing")}}
+        val downloadable=remember(mixTracks,downloadsState) {mixTracks.filter {track->canScheduleDownload(track, downloadsState[track.id])}}
         LiquidPlaylistContent(
             LiquidPlaylistState(openedMix.title,mixTracks,openedMix.coverUrls.firstOrNull().orEmpty(),now.id,smart=false,loading=false,shuffled=now.shuffle),
             LiquidPlaylistActions(
-                back={openedMixId=null},
+                back={onMixChange(null)},
                 more={mixSortMenu=true},
                 play={mixTracks.firstOrNull()?.let {playback.play(it,mixTracks)}},
                 shuffle={if(mixTracks.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(mixTracks.random(),mixTracks)}},
@@ -53,20 +56,27 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
             ),
             trackRow={track,index->LibraryTrackRow(track,library,downloads,playback,mixTracks,allowDelete=false,number=index+1)}
         )
-        if(mixSortMenu)LiquidAlertDialog(onDismissRequest={mixSortMenu=false},title={LiquidMenuHeader("Сортировка", openedMix.title, icon = LiquidIcons.Sort)},text={Column {
+        if(mixSortMenu)LiquidAlertDialog(onDismissRequest={mixSortMenu=false},title={LiquidMenuHeader("Сортировка", openedMix.title, icon = AppIcons.Sort)},text={Column {
             listOf("recent" to "Порядок микса","title" to "По названию","artist" to "По исполнителю").forEach {(id,title)->
                 LiquidMenuAction(title, {mixSort=id;mixSortMenu=false}, selected = mixSort==id)
             }
-        }},confirmButton={TextButton({mixSortMenu=false}){Text("Закрыть")}})
+        }},confirmButton={WindowAction({mixSortMenu=false}){Text("Закрыть")}})
         return
     }
     val favorites=remember(tracks){tracks.filter {it.favorite}}
-    val hero=tracks.firstOrNull {it.id==now.id}?:recent.firstOrNull()?:favorites.firstOrNull()?:tracks.firstOrNull()
+    val currentTrack = now.takeIf { it.id.isNotBlank() }
     LiquidHomeContent(
-        LiquidHomeState(hero,recent,playlists.map {LiquidPlaylistCard(it.playlist.id,it.playlist.name,it.count,covers[it.playlist.id].orEmpty())},
+        LiquidHomeState(recent.firstOrNull(),recent,playlists.map {LiquidPlaylistCard(it.playlist.id,it.playlist.name,it.count,covers[it.playlist.id].orEmpty())},
             favorites,downloadsState.count {it.value=="complete"},tracks.count {it.source=="local" || it.localUri.isNotBlank()},
-            recommendations.tracks,recommendations.loading,recommendations.error,recommendations.dailyMixes,recommendations.description),
+            recommendations.tracks,recommendations.loading,recommendations.error,recommendations.dailyMixes,recommendations.description,
+            currentTrack = currentTrack, emptyLibrary = tracks.isEmpty(), artworkBackground = artworkBackground),
         LiquidHomeActions(playback::play,onOpenPlaylist,onLibrary,onImport,onSearch,playback::startFlow,
-            model.discovery::refreshRecommendations,{openedMixId=it.id})
+            model.discovery::refreshRecommendations,{onMixChange(it.id)},
+            openCurrent = onOpenPlayer, resumeCurrent = playback::toggle)
     )
+}
+
+@Composable
+internal fun HomeMixBackHandler(visible: Boolean, onClose: () -> Unit) {
+    BackHandler(enabled = visible, onBack = onClose)
 }

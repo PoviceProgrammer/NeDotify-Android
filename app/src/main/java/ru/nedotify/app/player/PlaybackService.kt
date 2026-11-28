@@ -5,10 +5,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.core.content.IntentCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -16,6 +19,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ShuffleOrder
@@ -65,10 +69,14 @@ class PlaybackService:MediaSessionService() {
     private var pendingSet:Job?=null
     private val checkpoint=QueueCheckpoint(POSITION_STEP_MS)
     private var audioSettings=AudioSettings()
-    private var autoplayAttempt=""
     private var autoplayRetryAt=0L
     private var destroyed=false
     private var restoreCompleted=false
+    private var queueNeedsSelection=false
+    private var pendingResumption:RestoredQueue?=null
+    private var resumptionStartGeneration:Long?=null
+    private var temporaryForeground=false
+    private var foregroundCleanup:Job?=null
     private val detachingOffline=mutableMapOf<String,String>()
     private val checkpointPolling=MutableStateFlow(false)
     private val autoplayPolling=MutableStateFlow(false)
@@ -81,7 +89,7 @@ class PlaybackService:MediaSessionService() {
     private var lastPlayController:MediaSession.ControllerInfo?=null
     private val selectionGate=PendingSelectionGate()
     private data class RestoredQueue(val items:List<MediaItem>,val index:Int,val position:Long,
-        val shuffleOrder:IntArray?,val repeat:Int,val shuffled:Boolean)
+        val shuffleOrder:IntArray?,val repeat:Int,val shuffled:Boolean,val needsSelection:Boolean)
 
     override fun onCreate() {
         super.onCreate()
@@ -93,16 +101,18 @@ class PlaybackService:MediaSessionService() {
         // a new one, and the bytes that were already fetched would be
         // orphaned. The resolver puts the identity of the track into the data
         // spec, and the key factory turns it into the key.
+        fun upstream()=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(repository.network.mediaHttp))
+        val fresh=DataSource.Factory {PlaybackDataSource(local,::upstream)}
         val source=DataSource.Factory {PlaybackDataSource(local) {
-            val upstream=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(repository.network.mediaHttp))
             CacheDataSource.Factory().setCache(app.audioCache)
             .setCacheKeyFactory {spec->streamingCacheKey(spec.key,spec.uri.toString())}
-            .setUpstreamDataSourceFactory(upstream)
+            .setUpstreamDataSourceFactory(upstream())
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)}}
         // Resolve a prepared item before the factory chooses its parser. The two
         // decks share immutable configuration; factory creation is serialized below.
         val loadErrors=DefaultLoadErrorHandlingPolicy()
         val formats=DefaultMediaSourceFactory(source).setLoadErrorHandlingPolicy(loadErrors)
+        val hlsFormats=HlsMediaSource.Factory(playbackHlsDataSources(fresh,source)).setLoadErrorHandlingPolicy(loadErrors)
         val online=object:MediaSource.Factory by formats {
             override fun createMediaSource(item:MediaItem):MediaSource {
                 if(item.localConfiguration?.uri?.scheme!="nedotify")return synchronized(formats){formats.createMediaSource(item)}
@@ -110,8 +120,10 @@ class PlaybackService:MediaSessionService() {
                     val track=repository.track(it.mediaId)?:throw SourceFailure("Трек отсутствует в библиотеке")
                     val resolved=repository.resolve(track)
                     val hls=resolved.mimeType.equals("application/x-mpegURL",true)
-                    synchronized(formats){formats.createMediaSource(it.buildUpon().setUri(resolved.url.toUri()).setMimeType(resolved.mimeType)
-                        .setCustomCacheKey(if(hls)null else track.id).build())}
+                    val concrete=it.buildUpon().setUri(resolved.url.toUri()).setMimeType(resolved.mimeType)
+                        .setCustomCacheKey(if(hls)null else track.id).build()
+                    if(hls)synchronized(hlsFormats){hlsFormats.createMediaSource(concrete)}
+                    else synchronized(formats){formats.createMediaSource(concrete)}
                 }
             }
         }
@@ -125,23 +137,72 @@ class PlaybackService:MediaSessionService() {
             onUserInteraction={interactionVersion++;restore?.cancel();recovery?.cancel();retryCount=0;decks.suppressPlaybackError(false)}
             // The environment changed or another controller paused: a play that is
             // already queued must not resume, but the pending selection is untouched.
-            onPlaybackInterrupted={selectionGate.interruptPlay()}
+            onPlaybackInterrupted={explicitPause->
+                selectionGate.interruptPlay()
+                val controller=if(::session.isInitialized)session.controllerForCurrentRequest else null
+                // The app controller records its pause when the user taps, before
+                // the IPC. Media buttons, focus and noisy changes originate here.
+                if(!explicitPause || controller==null || controller.packageName!=packageName || session.isMediaNotificationController(controller))
+                    app.playbackStartIntent.interrupt()
+            }
             onPlaybackRefused={reason->reportRefusal(reason)}
-            onQueueSet={id,index->restoreCompleted=true;autoplayAttempt="";explicitQueueBoundaryId=id;explicitQueueBoundaryIndex=index}
+            onQueueSet={id,index->
+                restoreCompleted=true;setQueueRecovery(false);autoplayRetryAt=0L
+                explicitQueueBoundaryId=id;explicitQueueBoundaryIndex=index
+            }
+            onQueueInstalled={items->
+                val resumption=pendingResumption
+                pendingResumption=null
+                val startGeneration=items.playbackStartGeneration()
+                if(resumption!=null && startGeneration!=null &&
+                    resumption.items.playbackStartGeneration()==startGeneration &&
+                    resumption.items.map(MediaItem::mediaId)==items.map(MediaItem::mediaId)) {
+                    applyQueueModes(resumption)
+                    resumptionStartGeneration=startGeneration
+                }
+            }
+            onQueueMediaSelected={
+                if(queueNeedsSelection){setQueueRecovery(false);restoreCompleted=true}
+            }
             onQueueMutation={selectionGate.queueChangeExecuted(session.controllerForCurrentRequest)}
             // The gate decides once per executed play; the decision is consumed.
             playRefusal={playWhenReady->
                 lastPlayController=session.controllerForCurrentRequest
-                val stale=selectionGate.evaluatePlay(playWhenReady,lastPlayController)
+                val stale=selectionGate.evaluatePlay(playWhenReady,lastPlayController) ||
+                    resumptionStartGeneration?.let {playWhenReady && !app.playbackStartIntent.permits(it)}==true
+                if(playWhenReady)resumptionStartGeneration=null
                 // An allowed play has no offender: the next refusal is broadcast.
-                if(!stale)lastPlayController=null
-                playbackRefusal(playWhenReady,stale)
+                if(playWhenReady && queueNeedsSelection)SELECT_QUEUE_TRACK
+                else {
+                    if(!stale)lastPlayController=null
+                    playbackRefusal(playWhenReady,stale)
+                }
             }
-            canStartPlayback={selectionGate.canStartPlayback(session.controllerForCurrentRequest)}
+            canStartPlayback={items->
+                items.playbackStartGeneration()?.let(app.playbackStartIntent::permits)!=false &&
+                    selectionGate.canStartPlayback(session.controllerForCurrentRequest)
+            }
             onHandover={id->history.transition(id,true)}
-            onFocusDenied={session.sendError(SessionError(SessionError.ERROR_INVALID_STATE,"Аудиовыход занят. Повторите воспроизведение"))}
+            prepareForAudioFocus={
+                Build.VERSION.SDK_INT<35 || isPlaybackOngoing || startTemporaryForeground()
+            }
+            onFocusDenied={foregroundReady->
+                releaseTemporaryForeground()
+                val message=if(foregroundReady)"Аудиовыход занят. Повторите воспроизведение"
+                    else "Откройте NeDotify, чтобы возобновить воспроизведение"
+                session.sendError(SessionError(SessionError.ERROR_INVALID_STATE,message))
+            }
         }
-        session=MediaSession.Builder(this,decks).setSessionActivity(PendingIntent.getActivity(this,0,
+        val sessionPlayer = object : androidx.media3.common.ForwardingPlayer(decks) {
+            override fun seekToPrevious() {
+                if (isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) && hasPreviousMediaItem()) {
+                    seekToPreviousMediaItem()
+                } else {
+                    super.seekToPrevious()
+                }
+            }
+        }
+        session=MediaSession.Builder(this,sessionPlayer).setSessionActivity(PendingIntent.getActivity(this,0,
             Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setCallback(object:MediaSession.Callback {
                 @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -166,14 +227,45 @@ class PlaybackService:MediaSessionService() {
                 override fun onConnect(mediaSession:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
                     return if(controller.packageName==packageName || controller.isTrusted)
                         MediaSession.ConnectionResult.accept(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                            .add(DETACH_OFFLINE_COMMAND).build(),MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                            .apply {
+                                if(controller.packageName==packageName) {
+                                    add(DETACH_OFFLINE_COMMAND)
+                                    add(REMOVE_TRACK_COMMAND)
+                                    add(PLAY_NEXT_COMMAND)
+                                }
+                            }.build(),MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                     else MediaSession.ConnectionResult.reject()
                 }
                 override fun onCustomCommand(mediaSession:MediaSession,controller:MediaSession.ControllerInfo,command:SessionCommand,args:Bundle):ListenableFuture<SessionResult> {
-                    if(command.customAction!=DETACH_OFFLINE_ACTION)return super.onCustomCommand(mediaSession,controller,command,args)
+                    val removeTrack=command.customAction==REMOVE_TRACK_ACTION
+                    val playNext = command.customAction == PLAY_NEXT_ACTION
+                    if(!removeTrack && !playNext && command.customAction!=DETACH_OFFLINE_ACTION)
+                        return super.onCustomCommand(mediaSession,controller,command,args)
+                    if(controller.packageName!=packageName)
+                        return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                     val id=args.getString(OFFLINE_TRACK_ID).orEmpty()
                     if(id.isBlank())return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                     return resolveFuture(controller,false) {
+                        if (playNext) {
+                            val item = mediaItems(readQueue(listOf(id), 0).items).single()
+                            restore?.join()
+                            currentCoroutineContext().ensureActive()
+                            val wasEmpty = player.mediaItemCount == 0
+                            decks.enqueueNext(item)
+                            if (wasEmpty) setQueueRecovery(false)
+                            if (!queueNeedsSelection) restoreCompleted = true
+                            checkpointQueue()
+                            return@resolveFuture SessionResult(SessionResult.RESULT_SUCCESS)
+                        }
+                        if(removeTrack) {
+                            decks.removeTrackFromQueue(id)
+                            val closed=withTimeoutOrNull(10_000) {
+                                decks.awaitPendingDecoderCommands()
+                                app.downloads.offlineReads.awaitClosed(id)
+                                true
+                            } ?: false
+                            return@resolveFuture SessionResult(if(closed) SessionResult.RESULT_SUCCESS else SessionError.ERROR_IO)
+                        }
                         val track=repository.dao.track(id)
                         val generation=repository.dao.download(id)?.generation
                         currentCoroutineContext().ensureActive()
@@ -181,7 +273,16 @@ class PlaybackService:MediaSessionService() {
                         if(generation!=null)detachingOffline[id]=generation
                         try {
                             decks.detachOfflineSource(id,track?.let {trackMediaItem(it,null)})
-                            withTimeout(10_000){decks.awaitPendingDecoderCommands();app.downloads.offlineReads.awaitClosed(id)}
+                            val closed=withTimeoutOrNull(10_000){
+                                decks.awaitPendingDecoderCommands()
+                                app.downloads.offlineReads.awaitClosed(id)
+                                true
+                            } ?: false
+                            if(!closed) {
+                                if(detachingOffline[id]==generation)detachingOffline.remove(id)
+                                sourceRefreshVersion.value++
+                                return@resolveFuture SessionResult(SessionError.ERROR_IO)
+                            }
                             // Room's removing/new-generation emission normally clears the
                             // fence immediately. If the caller abandons removal after the
                             // acknowledgment, restore source eligibility after a bounded wait.
@@ -199,9 +300,14 @@ class PlaybackService:MediaSessionService() {
                     // does not, so the pending selection is guarded by its own version.
                     interactionVersion++;selectionVersion++
                     restore?.cancel();recovery?.cancel();pendingSet?.cancel();retryCount=0;decks.cancelTransition(false)
-                    return resolveFuture(controller,true) {
+                    pendingResumption=null
+                    val generation=items.playbackStartGeneration()?.takeIf {controller.packageName==packageName}
+                    return resolveFuture(controller,true,{generation?.let(app.playbackStartIntent::permits)!=false}) {
                         val selected=readQueue(items.map {it.mediaId},startIndex)
-                        MediaSession.MediaItemsWithStartPosition(mediaItems(selected.items),selected.startIndex,
+                        if (generation != null && items.isNotEmpty() && !selected.keptRequestedStart)
+                            throw SourceFailure("Выбранный трек больше не доступен")
+                        val resolved=mediaItems(selected.items).withPlaybackStartGeneration(generation)
+                        MediaSession.MediaItemsWithStartPosition(resolved,selected.startIndex,
                             if(selected.keptRequestedStart)startPositionMs else 0L)
                     }
                 }
@@ -211,12 +317,24 @@ class PlaybackService:MediaSessionService() {
                     return resolveFuture(controller,false) {mediaItems(readQueue(items.map {it.mediaId},0).items).toMutableList()}
                 }
                 override fun onPlaybackResumption(mediaSession:MediaSession,controller:MediaSession.ControllerInfo,isForPlayback:Boolean):ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                    interactionVersion++;selectionVersion++;restore?.cancel()
-                    return resolveFuture(controller,true) {
-                        val snapshot=QueueSnapshotCodec.decode(repository.preferences.queue())?:throw SourceFailure("Сохранённая очередь пуста")
-                        val selected=readQueue(snapshot.ids,snapshot.index)
-                        MediaSession.MediaItemsWithStartPosition(mediaItems(selected.items),selected.startIndex,
-                            if(selected.keptRequestedStart)snapshot.positionMs else 0L)
+                    if(isForPlayback) {
+                        interactionVersion++;selectionVersion++;restore?.cancel()
+                    }
+                    val generation=app.playbackStartIntent.generation
+                    return resolveFuture(controller,isForPlayback,{app.playbackStartIntent.permits(generation)}) {
+                        val saved=readRestoredQueue() ?: throw SourceFailure("Сохранённая очередь пуста")
+                        currentCoroutineContext().ensureActive()
+                        if(saved.needsSelection) {
+                            if(isForPlayback)installRestoredQueue(saved)
+                            throw SourceFailure(queueRecoveryNotice(saved.items.isNotEmpty()))
+                        }
+                        if(!isForPlayback) {
+                            MediaSession.MediaItemsWithStartPosition(listOf(saved.items[saved.index]),0,saved.position)
+                        } else {
+                            val resumed=saved.copy(items=saved.items.withPlaybackStartGeneration(generation))
+                            pendingResumption=resumed
+                            MediaSession.MediaItemsWithStartPosition(resumed.items,resumed.index,resumed.position)
+                        }
                     }
                 }
                 override fun onPlayerInteractionFinished(mediaSession:MediaSession,controllerInfo:MediaSession.ControllerInfo,commands:Player.Commands) {
@@ -227,6 +345,7 @@ class PlaybackService:MediaSessionService() {
         decks.addListener(QueueCheckpointListener(::checkpointQueue))
         decks.addListener(object:Player.Listener {
             override fun onMediaItemTransition(item:MediaItem?,reason:Int) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) app.playbackStartIntent.clearYouTubeFallback()
                 recovery?.cancel();retryCount=0;decks.suppressPlaybackError(false)
                 // The boundary belongs to the queue that set it: only the transition
                 // that the set itself caused is an explicit queue boundary. A later,
@@ -250,7 +369,10 @@ class PlaybackService:MediaSessionService() {
                 updatePolling()
             }
             override fun onPlaybackStateChanged(state:Int) {
-                if(state==Player.STATE_READY){retryCount=0;decks.suppressPlaybackError(false)}
+                if(state==Player.STATE_READY){
+                    app.playbackStartIntent.clearYouTubeFallback()
+                    retryCount=0;decks.suppressPlaybackError(false)
+                }
                 if(state==Player.STATE_ENDED)history.checkpoint(true)
             }
             override fun onPlayerError(error:PlaybackException) {
@@ -262,6 +384,11 @@ class PlaybackService:MediaSessionService() {
                     return
                 }
                 val id=player.currentMediaItem?.mediaId
+                if (id != null && generateSequence<Throwable>(error) { it.cause }.take(12).any { it is YouTubeGuestAudioUnavailable }) {
+                    app.playbackStartIntent.takeYouTubeFallback(id)?.let { app.uiEvents.openYouTubeOriginal.tryEmit(it) }
+                    reportPlaybackError(error)
+                    return
+                }
                 // A self-healing error must not be shown: the automatic recovery runs
                 // first and reports the failure only when it does not help.
                 if(id==null || retryCount>=1 || !player.playWhenReady) {
@@ -290,41 +417,29 @@ class PlaybackService:MediaSessionService() {
                 }
             }
         })
-        val restoreVersion=interactionVersion
+        val restoreVersion=selectionVersion
         restore=scope.launch {
             try {
-                guardedPlaybackMutation(
-                    prepare={
-                        app.awaitUiBootstrap()
-                        val saved=repository.preferences.queue()
-                        val snapshot=saved.takeIf {it.isNotBlank()}?.let {QueueSnapshotCodec.decode(it)}
-                        if(snapshot==null||snapshot.ids.isEmpty())null else {
-                            val ids=snapshot.ids
-                            val selected=readQueue(ids,snapshot.index)
-                            val remap=selected.originalIndices.withIndex().associate {it.value to it.index}
-                            RestoredQueue(mediaItems(selected.items),selected.startIndex,
-                                if(selected.keptRequestedStart)snapshot.positionMs else 0,
-                                snapshot.shuffleOrder.takeIf {it.sorted()==ids.indices.toList()}?.mapNotNull {remap[it]}?.toIntArray(),
-                                snapshot.repeat.coerceIn(0,2),snapshot.shuffle)
-                        }
-                    },
-                    stillCurrent={restoreVersion==interactionVersion && player.mediaItemCount==0},
+                val applied=guardedPlaybackMutation(
+                    prepare={app.awaitUiBootstrap();readRestoredQueue()},
+                    stillCurrent={restoreVersion==selectionVersion && player.mediaItemCount==0},
                     apply={saved->if(saved!=null) {
-                        player.setMediaItems(saved.items,saved.index,saved.position)
-                        saved.shuffleOrder?.let {player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(it,0L))}
-                        player.repeatMode=saved.repeat;player.shuffleModeEnabled=saved.shuffled
-                        // Keep the restored queue paused and lazy until the user's first play.
+                        installRestoredQueue(saved)
+                        sourceRefreshVersion.value++
                     }})
+                if(applied && !queueNeedsSelection)restoreCompleted=true
             } catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){ /* Bad/empty saved data cannot prevent a new queue. */ }
-            finally {if(restoreVersion==interactionVersion && !destroyed)restoreCompleted=true}
+            catch(_:Exception){
+                if(restoreVersion==selectionVersion && !destroyed)
+                    session.sendError(SessionError(SessionError.ERROR_IO,"Не удалось восстановить очередь"))
+            }
         }
         scope.launch {checkpointPolling.collectLatest {playing->if(playing)while(isActive) {
             delay(5000)
             if(player.isPlaying){history.checkpoint();checkpointQueue()}
         }}}
         launchReady {repository.audioSettings.settings.collect {settings->
-            if(settings.autoplay!=audioSettings.autoplay)autoplayAttempt=""
+            if(settings.autoplay!=audioSettings.autoplay)autoplayRetryAt=0L
             audioSettings=settings;decks.configure(settings);updatePolling()
         }}
         scope.launch {autoplayPolling.collectLatest {enabled->if(enabled)while(isActive) {
@@ -338,36 +453,35 @@ class PlaybackService:MediaSessionService() {
             val next=timeline.getNextWindowIndex(player.currentMediaItemIndex,Player.REPEAT_MODE_OFF,player.shuffleModeEnabled)
             if(next!=C.INDEX_UNSET && timeline.getNextWindowIndex(next,Player.REPEAT_MODE_OFF,player.shuffleModeEnabled)!=C.INDEX_UNSET)continue
             val ids=(0 until player.mediaItemCount).map {player.getMediaItemAt(it).mediaId}
-            val key=ids.joinToString("\u0000")
-            if(autoplayAttempt==key) {decks.finishIfEnded();continue}
-            autoplayAttempt=key
             val requestVersion=interactionVersion
             try {
                 val recommendations=repository.flowCandidates(ids.toSet(),12)
                 ensureActive()
                 fun stillCurrent()=requestVersion==interactionVersion && audioSettings.autoplay && decks.playWhenReady &&
+                    player.repeatMode==Player.REPEAT_MODE_OFF &&
                     player.playerError==null && (player.isPlaying || player.playbackState==Player.STATE_ENDED) &&
                     (0 until player.mediaItemCount).map {player.getMediaItemAt(it).mediaId}==ids
                 if(stillCurrent()) {
                     val additions=recommendations.filterNot {it.id in ids}.distinctBy {it.id}
-                    if(additions.isNotEmpty()) {
-                        val appended=guardedPlaybackMutation(
-                            prepare={repository.stageQueue(additions,append=true);mediaItems(additions)},
-                            stillCurrent=::stillCurrent,
-                            apply={items->
-                                val traversal=if(player.shuffleModeEnabled)DualDeckPlayer.shuffleTraversal(player) else null
+                    guardedPlaybackMutation(
+                        prepare={mediaItems(repository.persistAutoplayQueue(additions))},
+                        stillCurrent=::stillCurrent,
+                        apply={prepared->
+                            val items=prepared.filterNot {DeletedTracks.isDeleted(it.mediaId)}
+                            if(items.isEmpty()) {
+                                autoplayRetryAt=SystemClock.elapsedRealtime()+30_000
+                                decks.finishIfEnded()
+                            } else {
+                                val ended=player.playbackState==Player.STATE_ENDED
                                 decks.appendMediaItems(items)
-                                if(traversal!=null)player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(
-                                    appendedShuffleTraversal(traversal,ids.size,items.size),0L))
-                                if(player.playbackState==Player.STATE_ENDED && decks.playWhenReady) {
+                                if(ended && decks.playWhenReady) {
                                     decks.seekTo(ids.size,0L);decks.prepare()
                                 }
-                            })
-                        if(!appended)autoplayAttempt=""
-                    } else {autoplayAttempt="";autoplayRetryAt=SystemClock.elapsedRealtime()+30_000;decks.finishIfEnded()}
-                } else autoplayAttempt=""
+                            }
+                        })
+                }
             } catch(cancelled:CancellationException) {throw cancelled}
-            catch(_:Exception) {autoplayAttempt="";autoplayRetryAt=SystemClock.elapsedRealtime()+30_000}
+            catch(_:Exception) {autoplayRetryAt=SystemClock.elapsedRealtime()+30_000}
         }}}
         launchReady {
             var previousOffline:Boolean?=null
@@ -378,14 +492,17 @@ class PlaybackService:MediaSessionService() {
                 .collectLatest {(offline,assets)->
                     detachingOffline.entries.removeAll {entry->assets[entry.key]?.generation!=entry.value}
                     if(offline && previousOffline!=true) {
-                        interactionVersion++;decks.cancelTransition()
                         // Stop an already-open remote/HLS loader before any Room await. A
                         // paused ExoPlayer may keep buffering; stop retains its queue/position.
                         val current=player.currentMediaItem
-                        if(current!=null && current.localConfiguration?.tag !is OfflineAsset &&
-                            current.localConfiguration?.uri?.scheme !in listOf("content","file")) {decks.pause();decks.stop()}
+                         val remoteOpen=current!=null && current.localConfiguration?.tag !is OfflineAsset &&
+                             current.localConfiguration?.uri?.scheme !in listOf("content","file")
+                         if(previousOffline==false || remoteOpen) {
+                             interactionVersion++;decks.cancelTransition()
+                         }
+                         if(remoteOpen) {decks.pause();decks.stop()}
                     }
-                    if(!offline && previousOffline==true){autoplayAttempt="";autoplayRetryAt=0L}
+                    if(!offline && previousOffline==true)autoplayRetryAt=0L
                     previousOffline=offline
                     try {refreshQueueSources(offline,assets)}
                     catch(cancelled:CancellationException){throw cancelled}
@@ -448,7 +565,41 @@ class PlaybackService:MediaSessionService() {
     private suspend fun readQueue(ids:List<String>,start:Int):QueueSelection<Track> = withContext(Dispatchers.IO) {
         selectQueue(ids,repository.queueTracks(ids),start)
     }
-    private fun <T> resolveFuture(controller:MediaSession.ControllerInfo,replacesQueue:Boolean,block:suspend ()->T):ListenableFuture<T> {
+    private suspend fun readRestoredQueue():RestoredQueue? {
+        val snapshot=QueueSnapshotCodec.decode(repository.preferences.queue()) ?: return null
+        val ids=snapshot.ids
+        if(ids.isEmpty())return null
+        val selected=withContext(Dispatchers.IO) {selectRestoredQueue(snapshot,repository.queueTracks(ids))}
+        val remap=selected.originalIndices.withIndex().associate {it.value to it.index}
+        val order=snapshot.shuffleOrder.takeIf {it.sorted()==ids.indices.toList()}?.mapNotNull(remap::get)?.toIntArray()
+        return RestoredQueue(mediaItems(selected.items),selected.startIndex,
+            if(selected.keptRequestedStart)snapshot.positionMs else 0,
+            order,snapshot.repeat,snapshot.shuffle,!selected.keptRequestedStart)
+    }
+    private fun installRestoredQueue(saved:RestoredQueue) {
+        setQueueRecovery(saved.needsSelection,saved.items.isNotEmpty())
+        if(saved.items.isNotEmpty())player.setMediaItems(saved.items,saved.index,saved.position)
+        applyQueueModes(saved)
+    }
+    private fun applyQueueModes(saved:RestoredQueue) {
+        saved.shuffleOrder?.let {player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(it,0L))}
+        player.repeatMode=saved.repeat
+        player.shuffleModeEnabled=saved.shuffled
+    }
+    private fun queueRecoveryNotice(hasTracks:Boolean):String =
+        if(hasTracks)SELECT_QUEUE_TRACK else "Треки из сохранённой очереди недоступны. Выберите музыку заново"
+
+    private fun setQueueRecovery(needsSelection:Boolean,hasTracks:Boolean=true) {
+        if(queueNeedsSelection==needsSelection)return
+        queueNeedsSelection=needsSelection
+        session.setSessionExtras(Bundle().apply {
+            if(needsSelection)putString(QUEUE_RECOVERY_NOTICE,queueRecoveryNotice(hasTracks))
+        })
+    }
+    private fun <T> resolveFuture(
+        controller:MediaSession.ControllerInfo,replacesQueue:Boolean,
+        permitsPlayback:()->Boolean={true},block:suspend ()->T,
+    ):ListenableFuture<T> {
         val future=SettableFuture.create<T>()
         // A pending selection is guarded by the selection version: only a newer
         // selection supersedes it. A transport command never does.
@@ -463,7 +614,7 @@ class PlaybackService:MediaSessionService() {
                 // The selection was abandoned: the controller must learn that the queue
                 // it asked for will not be installed. A superseded selection is not an
                 // error: the newer one takes its place.
-                if(requestVersion==selectionVersion && scope.isActive)
+                if(replacesQueue && requestVersion==selectionVersion && scope.isActive)
                     session.sendError(controller,SessionError(SessionError.ERROR_INVALID_STATE,"Не удалось подготовить очередь. Повторите выбор трека"))
                 if(replacesQueue)selectionGate.fail(future)
                 future.cancel(false);throw cancelled
@@ -477,7 +628,7 @@ class PlaybackService:MediaSessionService() {
                 future.setException(error)
             }
         }
-        if(replacesQueue){pendingSet=job;selectionGate.begin(future,controller)}
+        if(replacesQueue){pendingSet=job;selectionGate.begin(future,controller,permitsPlayback=permitsPlayback)}
         future.addListener({
             if(future.isCancelled){if(replacesQueue)selectionGate.fail(future);job.cancel()}
             if(replacesQueue)selectionGate.complete(future)
@@ -527,8 +678,37 @@ class PlaybackService:MediaSessionService() {
             player.repeatMode,player.shuffleModeEnabled,shuffled,player.currentPosition)
     }
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo)=session
+    /** Android 15 checks the process's foreground eligibility at the focus call.
+     * Media3 takes over this notification as soon as playback is ready or buffering. */
+    private fun startTemporaryForeground():Boolean {
+        if(isPlaybackOngoing || temporaryForeground)return true
+        val notifications=getSystemService(NotificationManager::class.java)
+        notifications.createNotificationChannel(NotificationChannel("playback-start","Плеер",NotificationManager.IMPORTANCE_LOW))
+        try {
+            ServiceCompat.startForeground(this,DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+                Notification.Builder(this,"playback-start")
+                    .setSmallIcon(ru.nedotify.app.R.drawable.ic_nedotify).setContentTitle("NeDotify")
+                    .setOnlyAlertOnce(true).build(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } catch(_:IllegalStateException) {
+            return false
+        } catch(_:SecurityException) {
+            return false
+        }
+        temporaryForeground=true
+        foregroundCleanup?.cancel()
+        foregroundCleanup=scope.launch {delay(FOREGROUND_START_TIMEOUT_MS);releaseTemporaryForeground()}
+        return true
+    }
+    private fun releaseTemporaryForeground() {
+        if(!temporaryForeground)return
+        temporaryForeground=false
+        if(!isPlaybackOngoing) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            if(!destroyed && player.mediaItemCount>0)triggerNotificationUpdate()
+        }
+    }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        val result=super.onStartCommand(intent,flags,startId)
         val key=intent?.takeIf {it.action==Intent.ACTION_MEDIA_BUTTON}?.let {
             IntentCompat.getParcelableExtra(it,Intent.EXTRA_KEY_EVENT,KeyEvent::class.java)
         }
@@ -537,26 +717,20 @@ class PlaybackService:MediaSessionService() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE,KeyEvent.KEYCODE_MEDIA_NEXT,KeyEvent.KEYCODE_MEDIA_PREVIOUS,
                 KeyEvent.KEYCODE_MEDIA_STOP,KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,KeyEvent.KEYCODE_MEDIA_REWIND,
                 KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD,KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD)}==true
+        if(actionableMediaButton)startTemporaryForeground()
+        val result=super.onStartCommand(intent,flags,startId)
         if(!isPlaybackOngoing) {
-            // An exported session must remain discoverable to trusted controllers. An
-            // arbitrary foreground start, however, cannot be left idle until Android's
-            // foreground deadline. Satisfy and close that started-service contract.
-            val notifications=getSystemService(NotificationManager::class.java)
-            notifications.createNotificationChannel(NotificationChannel("playback-shutdown","Плеер",NotificationManager.IMPORTANCE_LOW))
-            try {
-                startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,Notification.Builder(this,"playback-shutdown")
-                    .setSmallIcon(ru.nedotify.app.R.drawable.ic_nedotify).setContentTitle("NeDotify").build())
-            } catch(_:IllegalStateException) { /* Android may already have withdrawn start eligibility. */ }
+            // Satisfy a startForegroundService contract even for a start that didn't
+            // carry a usable key. A cold media-button request may still be opening Room.
+            startTemporaryForeground()
             if(!decks.playWhenReady && !actionableMediaButton) {
-                stopForeground(STOP_FOREGROUND_REMOVE);stopSelf(startId)
+                releaseTemporaryForeground();stopSelf(startId)
                 return START_NOT_STICKY
             }
-            // The media-button path is asynchronous. A malformed/unsupported button
-            // must not leave a started foreground service behind after that dispatch.
             scope.launch {
-                delay(1500)
-                if(!isPlaybackOngoing && (!decks.playWhenReady || player.mediaItemCount==0)) {
-                    stopForeground(STOP_FOREGROUND_REMOVE);stopSelf(startId)
+                delay(FOREGROUND_START_TIMEOUT_MS)
+                if(!isPlaybackOngoing) {
+                    releaseTemporaryForeground();stopSelf(startId)
                 }
             }
         }
@@ -565,6 +739,7 @@ class PlaybackService:MediaSessionService() {
     override fun onTaskRemoved(rootIntent:Intent?) {if(!decks.playWhenReady || player.mediaItemCount==0)stopSelf()}
     override fun onDestroy() {
         destroyed=true
+        releaseTemporaryForeground()
         history.playing(false);checkpointQueue(true);scope.cancel();session.release();decks.release()
         super.onDestroy()
     }
@@ -578,5 +753,6 @@ class PlaybackService:MediaSessionService() {
          * crash; the queue identity is always saved at once.
          */
         private const val POSITION_STEP_MS=30_000L
+        private const val FOREGROUND_START_TIMEOUT_MS=10_000L
     }
 }

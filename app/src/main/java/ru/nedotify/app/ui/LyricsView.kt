@@ -1,6 +1,5 @@
 package ru.nedotify.app.ui
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -8,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,16 +35,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -65,26 +62,24 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -100,13 +95,13 @@ import kotlin.math.sin
 
 internal enum class LyricsPage { LOADING, ERROR, INSTRUMENTAL, PLAIN, SYNCED }
 
-internal val LocalLyricsBackdropProvided = compositionLocalOf { false }
-
-private const val LyricsFocalRatio = 0.42f
+private const val LyricsFocalRatio = 0.38f
+private const val LyricsIntroFocalRatio = 0.24f
 private const val LyricsBrowsePauseMs = 4_000L
 private const val LyricsIntroThresholdMs = 800L
-private val SpotifyScrollEase = CubicBezierEasing(0.18f, 1f, 0.30f, 1f)
-private val SpotifyInkEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private const val LyricsFocusDurationMs = 280
+private const val LyricsScrollDurationMs = 380
+private val LyricsEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 internal data class WordCharRange(
     val startChar: Int,
@@ -189,7 +184,6 @@ private fun buildVisualLineStrips(layout: TextLayoutResult, ranges: List<WordCha
             maxOf(stripTop, rawBottom)
         }
         previousBottom = stripBottom
-        val isRtl = layout.getParagraphDirection(visualLine) == ResolvedTextDirection.Rtl
         val lineSegments = ArrayList<VisualWordSegment>()
         for (range in ranges) {
             val segStart = maxOf(range.startChar, lineStart)
@@ -215,7 +209,7 @@ private fun buildVisualLineStrips(layout: TextLayoutResult, ranges: List<WordCha
                 endTimeMs = range.endTimeMs,
                 partStartFraction = partStart,
                 partEndFraction = partEnd,
-                isRtl = isRtl,
+                isRtl = layout.getBidiRunDirection(segStart) == ResolvedTextDirection.Rtl,
             )
         }
         lineSegments.sortBy { it.left }
@@ -312,58 +306,6 @@ internal fun rememberLyricsDisplayPosition(
     return displayPos
 }
 
-/** Darkened blurred album cover backdrop tailored for crisp white Spotify-style lyrics. */
-@Composable
-internal fun LyricsCoverBackdrop(
-    artwork: String,
-    offline: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val atmosphere = rememberCoverAtmosphere(artwork, offline)
-    val accent = atmosphere?.accent ?: Color(0xFF3E4A60)
-    Box(modifier.background(Color(0xFF0A0D12))) {
-        Crossfade(
-            targetState = atmosphere?.blurred,
-            modifier = Modifier.fillMaxSize(),
-            animationSpec = tween(480, easing = LiquidEase),
-            label = "lyrics-cover-backdrop",
-        ) { bitmap ->
-            val image = remember(bitmap) { bitmap?.asImageBitmap() }
-            if (image != null) {
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    alpha = 0.88f,
-                    filterQuality = FilterQuality.Low,
-                )
-            }
-        }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        listOf(accent.copy(alpha = if (atmosphere != null) 0.16f else 0.12f), Color.Transparent)
-                    )
-                )
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color(0xFF080A0F).copy(alpha = 0.62f),
-                        0.38f to Color(0xFF080A0F).copy(alpha = 0.54f),
-                        0.72f to Color(0xFF080A0F).copy(alpha = 0.68f),
-                        1.00f to Color(0xFF080A0F).copy(alpha = 0.86f),
-                    )
-                )
-        )
-    }
-}
-
 @Composable
 internal fun LyricsContent(
     state: LyricsState,
@@ -377,7 +319,6 @@ internal fun LyricsContent(
     positionUpdates: State<Long>? = null,
     playing: Boolean = false,
     playbackSpeed: Float = 1f,
-    artwork: String = "",
 ) {
     val list = key(trackId) { rememberLazyListState() }
     var browsing by remember(trackId) { mutableStateOf(false) }
@@ -395,11 +336,19 @@ internal fun LyricsContent(
     val dragging by list.interactionSource.collectIsDraggedAsState()
     val current = state.takeIf { it.trackId == trackId }
     val lines = current?.lines.orEmpty()
-    val rawPosition = positionUpdates?.value ?: position
+    val page = when {
+        current == null || current.loading && !current.hasContent -> LyricsPage.LOADING
+        current.error != null -> LyricsPage.ERROR
+        current.instrumental -> LyricsPage.INSTRUMENTAL
+        lines.isEmpty() -> LyricsPage.PLAIN
+        else -> LyricsPage.SYNCED
+    }
+    val synced = page == LyricsPage.SYNCED
+    val rawPosition = if (synced) positionUpdates?.value ?: position else position
     val displayPosState = rememberLyricsDisplayPosition(
         trackId = trackId,
         authoritativePositionMs = rawPosition,
-        playing = playing,
+        playing = playing && synced,
         playbackSpeed = playbackSpeed,
         durationMs = duration,
         pendingSeekMs = pendingSeek,
@@ -408,14 +357,7 @@ internal fun LyricsContent(
     val active by remember(lines, displayPosState) {
         derivedStateOf { activeLyricLine(lines, displayPosState.value) }
     }
-    val reducedMotion = rememberReducedMotion()
-    val page = when {
-        current == null || current.loading -> LyricsPage.LOADING
-        current.error != null -> LyricsPage.ERROR
-        current.instrumental -> LyricsPage.INSTRUMENTAL
-        lines.isEmpty() -> LyricsPage.PLAIN
-        else -> LyricsPage.SYNCED
-    }
+    val reducedMotion = LocalReduceMotion.current
 
     LaunchedEffect(dragging) { if (dragging) browsing = true }
     LaunchedEffect(list, browsing, dragging) {
@@ -441,26 +383,27 @@ internal fun LyricsContent(
     val targetItemIndex = if (lines.isEmpty()) 0
     else if (active < 0) 0
     else (active + lineOffset).coerceIn(0, lines.lastIndex + lineOffset)
+    val focalRatio = if (active < 0) LyricsIntroFocalRatio else LyricsFocalRatio
 
     val density = LocalDensity.current
-    val defaultLinePx = remember(density) { with(density) { 56.dp.toPx() } }
+    val defaultLinePx = remember(density) { with(density) { 68.dp.toPx() } }
     val viewportHeight by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height } }
 
-    LaunchedEffect(targetItemIndex, list, browsing, dragging, autoScroll, page, reducedMotion, viewportHeight) {
+    LaunchedEffect(targetItemIndex, focalRatio, list, browsing, dragging, autoScroll, page, reducedMotion, viewportHeight) {
         if (!autoScroll || browsing || dragging || page != LyricsPage.SYNCED || viewportHeight <= 0 || lines.isEmpty()) {
             return@LaunchedEffect
         }
         val layout = snapshotFlow { list.layoutInfo }.first {
             it.totalItemsCount > targetItemIndex && it.viewportSize.height > 0
         }
-        val focalY = layout.viewportStartOffset + layout.viewportSize.height * LyricsFocalRatio
+        val focalY = layout.viewportStartOffset + layout.viewportSize.height * focalRatio
         val visible = layout.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
         val snap = reducedMotion || !hasFocused
         if (visible != null) {
             val delta = visible.offset + visible.size / 2f - focalY
             if (abs(delta) > 1f) {
                 if (snap) list.scrollBy(delta)
-                else list.animateScrollBy(delta, tween(durationMillis = 480, easing = SpotifyScrollEase))
+                else list.animateScrollBy(delta, tween(durationMillis = LyricsScrollDurationMs, easing = LyricsEase))
             }
         } else {
             val firstVisible = layout.visibleItemsInfo.firstOrNull()?.index ?: 0
@@ -476,14 +419,14 @@ internal fun LyricsContent(
                 val anchor = if (targetItemIndex < firstVisible) layout.visibleItemsInfo.first()
                 else layout.visibleItemsInfo.last()
                 val estimatedCenter = anchor.offset + anchor.size / 2f + (targetItemIndex - anchor.index) * avgSize
-                list.animateScrollBy(estimatedCenter - focalY, tween(durationMillis = 460, easing = SpotifyScrollEase))
+                list.animateScrollBy(estimatedCenter - focalY, tween(durationMillis = LyricsScrollDurationMs, easing = LyricsEase))
                 val settledLayout = list.layoutInfo
                 val settled = settledLayout.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
                 if (settled != null) {
-                    val fineFocal = settledLayout.viewportStartOffset + settledLayout.viewportSize.height * LyricsFocalRatio
+                    val fineFocal = settledLayout.viewportStartOffset + settledLayout.viewportSize.height * focalRatio
                     val fineDelta = settled.offset + settled.size / 2f - fineFocal
                     if (abs(fineDelta) > 1.5f) {
-                        list.animateScrollBy(fineDelta, tween(durationMillis = 180, easing = SpotifyScrollEase))
+                        list.animateScrollBy(fineDelta, tween(durationMillis = 160, easing = LyricsEase))
                     }
                 }
             } else {
@@ -494,7 +437,7 @@ internal fun LyricsContent(
                 }
                 val settled = afterLayout.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
                 if (settled != null) {
-                    val fineFocal = afterLayout.viewportStartOffset + afterLayout.viewportSize.height * LyricsFocalRatio
+                    val fineFocal = afterLayout.viewportStartOffset + afterLayout.viewportSize.height * focalRatio
                     val fineDelta = settled.offset + settled.size / 2f - fineFocal
                     if (abs(fineDelta) > 1f) list.scrollBy(fineDelta)
                 }
@@ -503,250 +446,251 @@ internal fun LyricsContent(
         hasFocused = true
     }
 
-    val needsOwnBackdrop = !LocalLyricsBackdropProvided.current &&
-        (artwork.isNotBlank() || MaterialTheme.colorScheme.background.luminance() >= 0.5f)
-    val surfaceModifier = if (needsOwnBackdrop) modifier.clip(RoundedCornerShape(22.dp)) else modifier
-
-    Box(surfaceModifier) {
-        if (needsOwnBackdrop) {
-            LyricsCoverBackdrop(artwork, LocalOffline.current, Modifier.fillMaxSize())
-        }
-        LiquidSwap(page, Modifier.fillMaxSize(), label = "lyrics-state") { shown ->
-            Box(Modifier.fillMaxSize()) {
-                when (shown) {
-                    LyricsPage.LOADING -> {
-                        Column(
-                            Modifier.fillMaxSize().padding(vertical = 28.dp, horizontal = 12.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            CircularProgressIndicator(color = Color.White)
-                            Spacer(Modifier.height(14.dp))
-                            Text("Ищем текст…", color = Color.White.copy(alpha = 0.72f))
-                        }
+    LiquidSwap(page, modifier, label = "lyrics-state") { shown ->
+        Box(Modifier.fillMaxSize()) {
+            when (shown) {
+                LyricsPage.LOADING -> {
+                    Column(
+                        Modifier.fillMaxSize().padding(vertical = 28.dp, horizontal = 12.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.height(16.dp))
+                        Text("Ищем текст…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
 
-                    LyricsPage.ERROR -> {
-                        Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 14.dp)) {
-                            EmptyState("Текст недоступен", current?.error.orEmpty(), "Повторить", onRetry)
-                        }
-                    }
+                LyricsPage.ERROR -> {
+                    LyricsNotice("Текст недоступен", current?.error.orEmpty(), onRetry)
+                }
 
-                    LyricsPage.INSTRUMENTAL -> {
-                        Column(Modifier.padding(top = 14.dp)) {
-                            EmptyState("Без слов", "У этого трека инструментальная версия")
-                        }
-                    }
+                LyricsPage.INSTRUMENTAL -> {
+                    LyricsNotice("Инструментальный трек")
+                }
 
-                    LyricsPage.PLAIN -> {
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
-                            val plain = current?.plain.orEmpty()
-                            if (plain.isBlank()) {
-                                Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 14.dp)) {
-                                    EmptyState("Текст не найден", "Для этого трека пока нет текста", "Повторить поиск", onRetry)
-                                }
-                            } else {
-                                val fontSize = if (maxWidth < 310.dp) 20.sp else if (maxWidth >= 520.dp) 25.sp else 22.sp
-                                val lineHeight = if (maxWidth < 310.dp) 29.sp else if (maxWidth >= 520.dp) 36.sp else 32.sp
-                                val horizontalPad = if (maxWidth < 310.dp) 6.dp else if (maxWidth >= 520.dp) 18.dp else 8.dp
-                                Column(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .lyricsEdgeFade()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = horizontalPad, vertical = 22.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Column(Modifier.widthIn(max = 680.dp).fillMaxWidth()) {
-                                        Text(
-                                            "Текст без синхронизации",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White.copy(alpha = 0.56f),
-                                        )
-                                        Text(
-                                            plain,
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = fontSize,
-                                            lineHeight = lineHeight,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = (-0.25).sp,
-                                            color = Color.White.copy(alpha = 0.92f),
-                                            modifier = Modifier.padding(top = 14.dp),
-                                        )
-                                        current?.source?.takeIf { it.isNotBlank() }?.let { src ->
-                                            LyricsSourceFooter(src, Modifier.padding(top = 28.dp, bottom = 12.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    LyricsPage.SYNCED -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val isNarrow = maxWidth < 310.dp
-                        val isWide = maxWidth >= 520.dp
-                        val fontSize = when {
-                            isNarrow -> 22.sp
-                            isWide -> 31.sp
-                            else -> 26.sp
-                        }
-                        val lineHeight = when {
-                            isNarrow -> 30.sp
-                            isWide -> 41.sp
-                            else -> 34.sp
-                        }
-                        val horizontalPad = when {
-                            isNarrow -> 6.dp
-                            isWide -> 16.dp
-                            else -> 8.dp
-                        }
-                        val baseTextStyle = remember(fontSize, lineHeight) {
-                            TextStyle(
-                                fontFamily = FontFamily.SansSerif,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.35).sp,
-                                textAlign = TextAlign.Start,
-                            )
-                        }
-                        val halfLineDp = with(density) { (lineHeight / 2).toDp() }
-                        val focalTopPadding = (maxHeight * LyricsFocalRatio - halfLineDp - 10.dp).coerceAtLeast(16.dp)
-                        val focalBottomPadding = (maxHeight * (1f - LyricsFocalRatio)).coerceAtLeast(24.dp)
-                        val sourceName = current?.source.orEmpty()
-
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .lyricsEdgeFade()
-                                .nestedScroll(manualScroll),
-                            state = list,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            contentPadding = PaddingValues(
-                                top = if (autoScroll) focalTopPadding else 16.dp,
-                                bottom = if (autoScroll) focalBottomPadding else 28.dp,
-                            ),
-                        ) {
-                            if (hasIntroDots) {
-                                item(key = "intro-dots") {
-                                    val introActive = active < 0
-                                    val introAlpha by animateFloatAsState(
-                                        targetValue = if (introActive) 1f else 0f,
-                                        animationSpec = if (reducedMotion) snap() else tween(280, easing = SpotifyInkEase),
-                                        label = "intro-dots-alpha",
+                LyricsPage.PLAIN -> {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val plain = current?.plain.orEmpty()
+                        if (plain.isBlank()) {
+                            LyricsNotice("Текст не найден", onRetry = onRetry)
+                        } else {
+                            val fontSize = if (maxWidth < 340.dp) 22.sp else if (maxWidth >= 520.dp) 28.sp else 24.sp
+                            val lineHeight = if (maxWidth < 340.dp) 32.sp else if (maxWidth >= 520.dp) 40.sp else 34.sp
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .lyricsEdgeFade()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Column(Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp)) {
+                                    Text(
+                                        "Текст без синхронизации",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Box(
-                                        Modifier
-                                            .widthIn(max = 680.dp)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = horizontalPad, vertical = 10.dp)
-                                            .graphicsLayer { alpha = introAlpha },
-                                    ) {
-                                        InstrumentalDots(
-                                            active = introActive,
-                                            playing = playing,
-                                            reducedMotion = reducedMotion,
-                                            tint = Color.White,
-                                        )
+                                    Text(
+                                        plain,
+                                        fontSize = fontSize,
+                                        lineHeight = lineHeight,
+                                        fontWeight = FontWeight.Medium,
+                                        color = LyricsInk,
+                                        modifier = Modifier.padding(top = 16.dp),
+                                    )
+                                    current?.source?.takeIf { it.isNotBlank() }?.let { src ->
+                                        LyricsSourceFooter(src, Modifier.padding(top = 32.dp, bottom = 12.dp))
                                     }
                                 }
                             }
+                        }
+                    }
+                }
 
-                            itemsIndexed(lines, key = { index, line -> "$index:${line.timeMs}" }) { index, line ->
-                                val selected = index == active
-                                val isPast = active >= 0 && index < active
-                                val targetAlpha = when {
-                                    selected -> 1f
-                                    isPast -> 0.28f
-                                    else -> 0.48f
+                LyricsPage.SYNCED -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val isNarrow = maxWidth < 340.dp
+                    val isWide = maxWidth >= 520.dp
+                    val fontSize = when {
+                        isNarrow -> 28.sp
+                        isWide -> 38.sp
+                        else -> 32.sp
+                    }
+                    val lineHeight = when {
+                        isNarrow -> 36.sp
+                        isWide -> 48.sp
+                        else -> 40.sp
+                    }
+                    val baseTextStyle = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp,
+                            textAlign = TextAlign.Start,
+                    )
+                    val accent = MaterialTheme.colorScheme.primary
+                    val halfLineDp = with(density) { (lineHeight / 2).toDp() }
+                    val focalTopPadding = (maxHeight * focalRatio - halfLineDp - 12.dp).coerceAtLeast(16.dp)
+                    val focalBottomPadding = (maxHeight * (1f - LyricsFocalRatio)).coerceAtLeast(24.dp)
+                    val sourceName = current?.source.orEmpty()
+                    val textPivot = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 0f else 1f
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .lyricsEdgeFade()
+                            .nestedScroll(manualScroll),
+                        state = list,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        contentPadding = PaddingValues(
+                            top = if (autoScroll) focalTopPadding else 16.dp,
+                            bottom = if (autoScroll) focalBottomPadding else 28.dp,
+                        ),
+                    ) {
+                        if (hasIntroDots) {
+                            item(key = "intro-dots") {
+                                val introActive = active < 0
+                                val introAlpha by animateFloatAsState(
+                                    targetValue = if (introActive) 1f else 0f,
+                                    animationSpec = if (reducedMotion) snap() else tween(240, easing = LyricsEase),
+                                    label = "intro-dots-alpha",
+                                )
+                                Box(
+                                    Modifier
+                                        .widthIn(max = LyricsMeasure)
+                                        .fillMaxWidth()
+                                        .padding(start = 40.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
+                                        .graphicsLayer { alpha = introAlpha },
+                                ) {
+                                    InstrumentalDots(
+                                        active = introActive,
+                                        playing = playing,
+                                        reducedMotion = reducedMotion,
+                                        tint = accent,
+                                        modifier = Modifier.semantics { contentDescription = "Вступление" },
+                                    )
                                 }
-                                val lineAlpha by animateFloatAsState(
-                                    targetValue = targetAlpha,
-                                    animationSpec = if (reducedMotion) snap() else tween(300, easing = SpotifyInkEase),
-                                    label = "lyric-line-alpha",
-                                )
-                                val glowStrength by animateFloatAsState(
-                                    targetValue = if (selected) 1f else 0f,
-                                    animationSpec = if (reducedMotion) snap() else tween(300, easing = SpotifyInkEase),
-                                    label = "lyric-line-glow",
-                                )
+                            }
+                        }
 
-                                val rowModifier = Modifier
-                                    .widthIn(max = 680.dp)
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = duration > 0 && line.timeMs <= duration) {
-                                        val target = line.timeMs.coerceIn(0, duration)
-                                        pendingSeek = target
-                                        browsing = false
-                                        onSeek(target)
-                                    }
-                                    .semantics {
-                                        this.selected = selected
-                                        stateDescription = if (selected) "Текущая строка" else ""
-                                    }
-                                    .padding(horizontal = horizontalPad, vertical = 10.dp)
+                        itemsIndexed(lines, key = { index, line -> "$index:${line.timeMs}" }) { index, line ->
+                            val selected = index == active
+                            val isPast = active >= 0 && index < active
+                            val targetAlpha = when {
+                                selected -> 1f
+                                isPast -> 0.54f
+                                else -> 0.71f
+                            }
+                            val lineAlpha = animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = if (reducedMotion) snap() else tween(LyricsFocusDurationMs, easing = LyricsEase),
+                                label = "lyric-line-alpha",
+                            )
+                            val focus = animateFloatAsState(
+                                targetValue = if (selected) 1f else 0f,
+                                animationSpec = if (reducedMotion) snap() else tween(LyricsFocusDurationMs, easing = LyricsEase),
+                                label = "lyric-line-focus",
+                            )
 
+                            val rowModifier = Modifier
+                                .widthIn(max = LyricsMeasure)
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    enabled = duration > 0 && line.timeMs in 0..duration,
+                                    onClickLabel = "К этой строке",
+                                ) {
+                                    val target = line.timeMs.coerceIn(0, duration)
+                                    pendingSeek = target
+                                    browsing = false
+                                    onSeek(target)
+                                }
+                                .semantics {
+                                    this.selected = selected
+                                    if (selected) stateDescription = "Текущая строка"
+                                    if (line.text.isBlank()) contentDescription = "Инструментальный фрагмент"
+                                }
+                                .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)
+
+                            Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(width = 4.dp, height = 28.dp)
+                                        .graphicsLayer {
+                                            val progress = focus.value
+                                            alpha = progress
+                                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                                            scaleY = if (reducedMotion) 1f else .45f + .55f * progress
+                                        }
+                                        .background(accent, RoundedCornerShape(2.dp)),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                // Transform the glyphs only so the list and seek targets keep their geometry.
+                                val ink = Modifier.weight(1f).graphicsLayer {
+                                    val progress = focus.value
+                                    alpha = lineAlpha.value
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                    if (!reducedMotion) {
+                                        translationY = -3.dp.toPx() * progress
+                                        scaleX = 1f + .02f * progress
+                                        scaleY = scaleX
+                                        transformOrigin = TransformOrigin(textPivot, .5f)
+                                    }
+                                }
                                 if (line.text.isBlank()) {
-                                    Box(rowModifier) {
-                                        InstrumentalDots(
-                                            active = selected,
-                                            playing = playing,
-                                            reducedMotion = reducedMotion,
-                                            tint = Color.White.copy(alpha = lineAlpha),
-                                        )
-                                    }
+                                    InstrumentalDots(
+                                        active = selected,
+                                        playing = playing,
+                                        reducedMotion = reducedMotion,
+                                        tint = accent,
+                                        modifier = ink,
+                                    )
                                 } else if (selected && line.words.isNotEmpty()) {
                                     WordSyncedLyricText(
                                         line = line,
                                         textStyle = baseTextStyle,
                                         positionProvider = { displayPosState.value },
-                                        mutedAlpha = 0.42f,
-                                        modifier = rowModifier,
+                                        focus = focus,
+                                        modifier = ink,
                                     )
                                 } else {
-                                    val style = if (glowStrength > 0.01f) {
-                                        baseTextStyle.copy(
-                                            color = Color.White.copy(alpha = lineAlpha),
-                                            shadow = Shadow(
-                                                color = Color.White.copy(alpha = 0.24f * glowStrength),
-                                                blurRadius = 18f,
-                                            ),
-                                        )
-                                    } else {
-                                        baseTextStyle.copy(color = Color.White.copy(alpha = lineAlpha))
-                                    }
                                     Text(
                                         text = line.text,
-                                        style = style,
-                                        modifier = rowModifier,
-                                    )
-                                }
-                            }
-
-                            if (sourceName.isNotBlank()) {
-                                item(key = "lyrics-source") {
-                                    LyricsSourceFooter(
-                                        source = sourceName,
-                                        modifier = Modifier
-                                            .widthIn(max = 680.dp)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = horizontalPad, vertical = 18.dp),
+                                        style = baseTextStyle,
+                                        color = LyricsInk,
+                                        modifier = ink,
                                     )
                                 }
                             }
                         }
 
-                        LiquidReveal(
-                            visible = autoScroll && browsing,
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-                        ) {
-                            FilledTonalButton(onClick = { browsing = false }) {
-                                Icon(LiquidIcons.Lyrics, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("К текущей строке")
+                        if (sourceName.isNotBlank()) {
+                            item(key = "lyrics-source") {
+                                LyricsSourceFooter(
+                                    source = sourceName,
+                                    modifier = Modifier
+                                        .widthIn(max = LyricsMeasure)
+                                        .fillMaxWidth()
+                                        .padding(start = 40.dp, end = 24.dp, top = 24.dp, bottom = 16.dp),
+                                )
                             }
+                        }
+                    }
+
+                    LiquidReveal(
+                        visible = autoScroll && browsing,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { browsing = false },
+                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) {
+                            Icon(AppIcons.Lyrics, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("К текущей строке")
                         }
                     }
                 }
@@ -756,11 +700,29 @@ internal fun LyricsContent(
 }
 
 @Composable
+private fun LyricsNotice(title: String, message: String = "", onRetry: (() -> Unit)? = null) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(AppIcons.Lyrics, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+            Text(title, style = MaterialTheme.typography.titleLarge, color = LyricsInk, textAlign = TextAlign.Center)
+            if (message.isNotBlank()) Text(
+                message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+            )
+            if (onRetry != null) TextButton(onRetry) { Text("Повторить поиск") }
+        }
+    }
+}
+
+@Composable
 private fun WordSyncedLyricText(
     line: LrcLine,
     textStyle: TextStyle,
     positionProvider: () -> Long,
-    mutedAlpha: Float,
+    focus: State<Float>,
     modifier: Modifier = Modifier,
 ) {
     val wordRanges = remember(line) { alignWordsToLine(line) }
@@ -770,8 +732,7 @@ private fun WordSyncedLyricText(
         if (layout == null || wordRanges.isEmpty()) emptyList() else buildVisualLineStrips(layout, wordRanges)
     }
 
-    val activeColor = Color.White
-    val mutedColor = Color.White.copy(alpha = mutedAlpha)
+    val activeColor = LyricsInk
     val density = LocalDensity.current
     val maxFeatherPx = remember(density) { with(density) { 12.dp.toPx() } }
 
@@ -781,6 +742,7 @@ private fun WordSyncedLyricText(
             .drawWithContent {
                 drawContent()
                 val pos = positionProvider()
+                val mutedColor = LyricsInk.copy(alpha = 1f - .42f * focus.value)
                 for (strip in strips) {
                     if (strip.bottom <= strip.top) continue
                     clipRect(0f, strip.top, size.width, strip.bottom) {
@@ -925,14 +887,12 @@ private fun InstrumentalDots(
 
 @Composable
 private fun LyricsSourceFooter(source: String, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-        Text(
-            text = "Источник: $source",
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.45f),
-        )
-    }
+    Text(
+        text = "Источник · $source",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
 }
 
 private fun Modifier.lyricsEdgeFade(): Modifier =
@@ -943,8 +903,8 @@ private fun Modifier.lyricsEdgeFade(): Modifier =
             drawRect(
                 brush = Brush.verticalGradient(
                     0.00f to Color.Transparent,
-                    0.10f to Color.Black,
-                    0.84f to Color.Black,
+                    0.07f to Color.Black,
+                    0.90f to Color.Black,
                     1.00f to Color.Transparent,
                 ),
                 blendMode = BlendMode.DstIn,

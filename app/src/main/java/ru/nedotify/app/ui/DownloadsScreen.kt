@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -16,48 +15,67 @@ import androidx.compose.ui.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.*
 import java.util.Locale
 
 @Composable
 fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>) {
     val item=row.download;val track=row.track
+    val exporting by model.exporting.collectAsStateWithLifecycle()
+    val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
     var confirmRemove by remember {mutableStateOf(false)}
-    Column(Modifier.fillMaxWidth().glass(14.dp).clickable(enabled=item.state=="complete"){playback.play(track,queue)}
-        .animateContentSize(tween(300,easing=LiquidEase)).padding(12.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Cover(track.coverUrl,Modifier.size(48.dp))
-            Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
-                Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelLarge)
-                Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                LiquidSwap(item.state,label="download-state") { phase ->
-                Text(when(phase) {
-                    "complete"->"Скачано · ${downloadSize(item.bytes)}"
-                    "downloading"->"${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
-                    "preparing"->"Подготовка загрузки…"
-                    "queued"->"В очереди · ожидание сети или свободного места"
-                    "paused"->"На паузе · ${downloadSize(item.bytes)}"
-                    "removing"->"Удаление…"
-                    else->item.error.ifBlank {"Загрузка прервана"}
-                },style=MaterialTheme.typography.labelMedium,color=if(phase=="complete")Blue else MaterialTheme.colorScheme.onSurfaceVariant)
+    val resize = if (LocalReduceMotion.current) Modifier
+        else Modifier.animateContentSize(tween(DesignTokens.Motion.normal, easing = LiquidEase))
+    val playNext: (() -> Unit)? = if (item.state == "complete") ({ playback.playNext(track) }) else null
+    SwipeToPlayNext(playNext) {
+        Column(Modifier.fillMaxWidth().glass().clickable(enabled=item.state=="complete"){playback.play(track,queue)}
+            .then(resize).padding(DesignTokens.Spacing.md.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Cover(track.coverUrl,Modifier.size(48.dp))
+                Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
+                    Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurface)
+                    Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    LiquidSwap(item.state,label="download-state") { phase ->
+                    Text(when(phase) {
+                        "complete"->"Скачано · ${downloadSize(item.bytes)}"
+                        "downloading"->"${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
+                        "preparing"->"Подготовка загрузки…"
+                        "queued"->if (item.retryNotBefore > System.currentTimeMillis()) "В очереди · источник попросил подождать" else "В очереди · ожидание сети или свободного места"
+                        "paused"->"На паузе · ${downloadSize(item.bytes)}"
+                        "removing"->"Удаление…"
+                        else->item.error.ifBlank {"Загрузка прервана"}
+                    },style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                LiquidSwap(item.state,Modifier.size(48.dp),label="download-action") { phase ->
+                when(phase) {
+                    "queued","preparing","downloading"->IconButton({model.pauseDownload(track.id)}){Icon(AppIcons.Pause,"Приостановить загрузку")}
+                    "paused","failed"->IconButton({model.resumeDownload(track.id)}){Icon(AppIcons.Play,if(phase=="failed")"Повторить загрузку" else "Продолжить загрузку",tint=Blue)}
+                    "remove_failed"->IconButton({model.removeDownload(track.id)}){Icon(AppIcons.Refresh,"Повторить удаление",tint=Blue)}
+                    "complete"->Icon(AppIcons.CheckCircle,"Доступен без сети",tint=Blue,modifier=Modifier.padding(12.dp))
+                }
+                }
+                if(item.state!="removing")IconButton({confirmRemove=true}){Icon(AppIcons.Delete,if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку")}
+            }
+            if (track.id in waitingForExport) {
+                TextButton(onClick = { model.cancelExportWait(track.id) }) {
+                    Text("Отменить сохранение аудиофайла")
+                }
+            } else if (item.state == "complete") {
+                TextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null) {
+                    Icon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (exporting == track.id) "Сохраняем M4A…" else "Сохранить аудиофайл (M4A)")
                 }
             }
-            LiquidSwap(item.state,Modifier.size(48.dp),label="download-action") { phase ->
-            when(phase) {
-                "queued","preparing","downloading"->IconButton({model.pauseDownload(track.id)}){Icon(Icons.Filled.Pause,"Приостановить загрузку")}
-                "paused","failed"->IconButton({model.resumeDownload(track.id)}){Icon(Icons.Filled.PlayArrow,if(phase=="failed")"Повторить загрузку" else "Продолжить загрузку",tint=Blue)}
-                "remove_failed"->IconButton({model.removeDownload(track.id)}){Icon(Icons.Outlined.Refresh,"Повторить удаление",tint=Blue)}
-                "complete"->Icon(Icons.Outlined.CheckCircle,"Доступен без сети",tint=Blue,modifier=Modifier.padding(12.dp))
-            }
-            }
-            if(item.state!="removing")IconButton({confirmRemove=true}){Icon(Icons.Outlined.DeleteOutline,if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку")}
-        }
-        LiquidReveal(item.state=="downloading") {
-            val modifier=Modifier.fillMaxWidth().padding(top=9.dp).height(3.dp).semantics {contentDescription="Ход загрузки ${track.title}"}
-            val progress=animatedProgress(item.percent/100f)
-            LiquidSwap(item.percent>=0,label="download-progress") { known ->
-                if(known)LinearProgressIndicator(progress={progress.value},modifier=modifier,color=Blue)
-                else LinearProgressIndicator(modifier=modifier,color=Blue)
+            LiquidReveal(item.state=="downloading") {
+                val modifier=Modifier.fillMaxWidth().padding(top=9.dp).height(3.dp).semantics {contentDescription="Ход загрузки ${track.title}"}
+                val progress=animatedProgress(item.percent/100f)
+                LiquidSwap(item.percent>=0,label="download-progress") { known ->
+                    if(known)LinearProgressIndicator(progress={progress.value},modifier=modifier,color=Blue)
+                    else LinearProgressIndicator(modifier=modifier,color=Blue)
+                }
             }
         }
     }
@@ -70,9 +88,9 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier=Modifier.padding(top=8.dp,bottom=12.dp))
             LiquidMenuDivider()
-            LiquidMenuAction("Оставить", {confirmRemove=false}, Icons.Outlined.Close)
+            LiquidMenuAction("Оставить", {confirmRemove=false}, AppIcons.Close)
             LiquidMenuAction("Удалить", {model.removeDownload(track.id);confirmRemove=false},
-                Icons.Outlined.DeleteOutline, destructive=true)
+                AppIcons.Delete, destructive=true)
         }}, confirmButton={})
 }
 

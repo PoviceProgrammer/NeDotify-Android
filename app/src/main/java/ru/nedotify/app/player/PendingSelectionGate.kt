@@ -7,9 +7,11 @@ import com.google.common.util.concurrent.ListenableFuture
  * MediaSession.controllerForCurrentRequest; media buttons use the same command path.
  * All methods run on the session application looper. */
 internal class PendingSelectionGate {
-    private class Selection {var failed=false}
-    private data class Command(val epoch:Long,val selection:Selection?,var failed:Boolean=false)
-    private data class Resolution(val future:ListenableFuture<*>,val selection:Selection,val commands:List<Command>)
+    private class Selection {
+        var failed=false
+        var permitsPlayback:()->Boolean={true}
+    }
+    private data class Command(val epoch:Long,var selection:Selection?)
     private data class ControllerQueue(
         val plays:ArrayDeque<Command> = ArrayDeque(),
         val changes:ArrayDeque<Selection> = ArrayDeque(),
@@ -18,7 +20,7 @@ internal class PendingSelectionGate {
     private var pending:ListenableFuture<*>?=null
     private var epoch=0L
     private val controllers=mutableMapOf<Any?,ControllerQueue>()
-    private val resolutions=mutableMapOf<ListenableFuture<*>,Resolution>()
+    private val resolutions=mutableMapOf<ListenableFuture<*>,Selection>()
     private var freshPlays=0
 
     /** Called at enqueue time for SET/CHANGE_MEDIA_ITEMS, before its asynchronous resolver runs. */
@@ -27,16 +29,18 @@ internal class PendingSelectionGate {
         val selection=Selection();queue.changes.addLast(selection);queue.latest=selection
     }
     fun queueChangeExecuted(controller:Any?) {controllers[controller]?.changes?.removeFirstOrNull()}
-    fun begin(future:ListenableFuture<*>,controller:Any?=null,replacesQueue:Boolean=true) {
+    fun begin(future:ListenableFuture<*>,controller:Any?=null,replacesQueue:Boolean=true,permitsPlayback:()->Boolean={true}) {
         if(replacesQueue){pending?.takeIf {!it.isDone}?.cancel(false);pending=future}
         val queue=controllers.getOrPut(controller){ControllerQueue()}
         val selection=queue.changes.removeFirstOrNull()?:Selection().also {queue.latest=it}
+        selection.permitsPlayback=permitsPlayback
         // Commands already behind this set, and commands received while it resolves,
         // refer to the same selection. Neither a newer set nor another controller is poisoned.
-        resolutions[future]=Resolution(future,selection,queue.plays.filter {it.selection==null})
+        queue.plays.filter {it.selection==null}.forEach {it.selection=selection}
+        resolutions[future]=selection
     }
     fun fail(future:ListenableFuture<*>) {
-        resolutions[future]?.let {resolution->resolution.selection.failed=true;resolution.commands.forEach {it.failed=true}}
+        resolutions[future]?.failed=true
     }
     fun complete(future:ListenableFuture<*>) {resolutions.remove(future);if(pending===future)pending=null}
     fun expectQueuedPlay(controller:Any?=null) {
@@ -52,8 +56,12 @@ internal class PendingSelectionGate {
     fun evaluatePlay(playWhenReady:Boolean,controller:Any?=null):Boolean {
         if(freshPlays>0){freshPlays--;return false}
         val command=controllers[controller]?.plays?.removeFirstOrNull()?:return false
-        return playWhenReady&&(command.failed || command.selection?.failed==true || command.epoch<epoch)
+        return playWhenReady && isStale(command)
     }
-    fun canStartPlayback(controller:Any?):Boolean = controllers[controller]?.plays?.none {it.failed || it.selection?.failed==true || it.epoch<epoch}?:true
+    private fun isStale(command:Command):Boolean =
+        command.epoch<epoch ||
+            command.selection?.let {it.failed || !it.permitsPlayback()}==true
+
+    fun canStartPlayback(controller:Any?):Boolean = controllers[controller]?.plays?.none(::isStale)?:true
     val canStartPlayback:Boolean get()=controllers.keys.all(::canStartPlayback)
 }

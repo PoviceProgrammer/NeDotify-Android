@@ -38,7 +38,11 @@ internal object YouTubeCatalog {
             else sections.mapNotNull { it.obj("musicShelfRenderer") }
         val rows = shelves.flatMap { it.rows("contents") }.ifEmpty { if (continuing) appendedRows(data).orEmpty() else emptyList() }
         val hits = rows.mapNotNull { row ->
-            if (kind == null) track(row, "", searchResult = true)?.let { MusicSearchHit.Recording(it) }
+            if (kind == null) {
+                val renderer = row.obj("musicResponsiveListItemRenderer") ?: return@mapNotNull null
+                val playable = if (renderer.opt("isAvailable") == false) false else renderer.opt("isPlayable") as? Boolean
+                searchTrack(row)?.let { MusicSearchHit.Recording(it, playable) }
+            }
             else {
                 val renderer = row.obj("musicResponsiveListItemRenderer") ?: return@mapNotNull null
                 when (kind) {
@@ -188,6 +192,8 @@ internal object YouTubeCatalog {
         return CatalogAlbum(key, title, row.artwork(), artists, year(metadata),
             metadata.firstNotNullOfOrNull { count(it.str("text")) }, releaseType)
     }
+
+    fun searchTrack(wrapper: JSONObject): Track? = track(wrapper, "", searchResult = true)
 
     private fun track(wrapper: JSONObject, fallbackArtist: String, album: CatalogAlbum? = null, searchResult: Boolean = false): Track? {
         val row = wrapper.obj("musicResponsiveListItemRenderer") ?: return null

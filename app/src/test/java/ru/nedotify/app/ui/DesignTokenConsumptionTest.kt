@@ -1,7 +1,9 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.nedotify.app.data.Appearance
 import ru.nedotify.app.ui.tokens.DesignTokens
@@ -28,6 +30,29 @@ class DesignTokenConsumptionTest {
         assertEquals(Color(DesignTokens.Light.onSurfaceVariant),theme.onSurfaceVariant)
         assertEquals(Color(DesignTokens.Light.primary),theme.primary)
         assertEquals(Color(DesignTokens.Light.error),theme.error)
+    }
+
+    @Test fun textAndArtworkAccentsMeetContrastOnTheirSurfaces() {
+        fun assertContrast(ink: Color, background: Color) {
+            val a = ink.luminance() + .05f
+            val b = background.luminance() + .05f
+            assertTrue("$ink on $background", maxOf(a, b) / minOf(a, b) >= 4.5f)
+        }
+        for (dark in listOf(false, true)) {
+            for (accent in listOf("neutral", "cyan", "blue", "violet", "mint")) {
+                val color = accentColor(accent, dark)
+                val scheme = neDotifyColorScheme(dark, color, contrastInk(color, Color.White))
+                assertContrast(scheme.onPrimary, color)
+                for (surface in listOf(scheme.background, scheme.surface, scheme.surfaceContainerHigh)) {
+                    assertContrast(scheme.onSurface, surface)
+                    assertContrast(scheme.onSurfaceVariant, surface)
+                }
+            }
+        }
+        // An intermediate cover tone can fail against the preferred dark ink.
+        for (cover in listOf(Color(0xFF666666), Color(0xFF707070), Color(0xFF777777))) {
+            assertContrast(contrastInk(cover, Color(0xFF1C2028)), cover)
+        }
     }
 
     @Test fun explicitLegacyCyanKeepsItsSavedPalette() {

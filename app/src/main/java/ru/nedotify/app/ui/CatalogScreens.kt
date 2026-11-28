@@ -8,11 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,7 +94,7 @@ internal fun ArtistScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = albumColumns(maxWidth)
         LazyColumn(
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "search") { CatalogSearchLink(onSearch) }
@@ -114,7 +110,7 @@ internal fun ArtistScreen(
                                 Text(page.description, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
                                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Icon(LiquidIcons.Chevron, "Подробнее", Modifier.padding(start = 8.dp).size(24.dp))
+                            Icon(AppIcons.Chevron, "Подробнее", Modifier.padding(start = 8.dp).size(24.dp))
                         }
                     }
                 }
@@ -144,8 +140,8 @@ internal fun ArtistScreen(
     }
     if (bioOpen && page != null) LiquidAlertDialog(onDismissRequest = { bioOpen = false },
         title = { Text("Об исполнителе") },
-        text = { Text(page.description, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton({ bioOpen = false }) { Text("Закрыть") } })
+        text = { Text(page.description) },
+        confirmButton = { WindowAction({ bioOpen = false }) { Text("Закрыть") } })
 }
 
 @Composable
@@ -155,7 +151,7 @@ internal fun AlbumScreen(
 ) {
     val load = rememberCatalogLoad(key) { model.album(key) }
     val page = load.data
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "search") { CatalogSearchLink(onSearch) }
         if (page == null) item(key = "loading") { CatalogStatus(load, "Не удалось открыть альбом") }
@@ -174,7 +170,7 @@ private fun CatalogSearchLink(onSearch: () -> Unit) {
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(LiquidIcons.Search, null, Modifier.size(20.dp))
+            Icon(AppIcons.Search, null, Modifier.size(20.dp))
             Text("Поиск в NeDotify", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -234,12 +230,12 @@ private fun AlbumHeader(page: AlbumPage, playback: PlaybackConnection, onArtist:
 private fun CatalogPlaybackButtons(label: String, tracks: List<Track>, playback: PlaybackConnection) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Button({ playback.playCollection(tracks) }, enabled = tracks.isNotEmpty()) {
-            Icon(LiquidIcons.Play, null, Modifier.size(18.dp))
+            Icon(AppIcons.Play, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(label)
         }
         FilledTonalButton({ playback.playCollection(tracks, shuffled = true) }, enabled = tracks.size > 1) {
-            Icon(LiquidIcons.Shuffle, null, Modifier.size(18.dp))
+            Icon(AppIcons.Shuffle, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Перемешать")
         }
@@ -257,7 +253,7 @@ private fun LazyListScope.catalogTrackRows(tracks: List<Track>, library: Library
 }
 
 @Composable
-internal fun VerifiedArtist(size: Dp) = Icon(Icons.Outlined.CheckCircle, "Подтверждённый исполнитель",
+internal fun VerifiedArtist(size: Dp) = Icon(AppIcons.CheckCircle, "Подтверждённый исполнитель",
     Modifier.size(size), tint = MaterialTheme.colorScheme.primary)
 
 @Composable

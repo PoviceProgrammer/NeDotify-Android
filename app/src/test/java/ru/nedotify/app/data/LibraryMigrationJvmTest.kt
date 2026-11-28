@@ -11,8 +11,27 @@ import org.junit.Test
 
 /** Execute the production migration SQL against real SQLite, then compare with Room's schema. */
 class LibraryMigrationJvmTest {
+    @Test fun flowDiscoverySamplesBeyondTheFirstFiveThousandRows() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            createSchema(db, 6)
+            execute(db,"""WITH RECURSIVE rows(n) AS (
+                SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<10000
+            )
+            INSERT INTO tracks(id,title,artist,album,durationMs,source,sourceId,sourceUrl,localUri,coverUrl,favorite,addedAt,mimeType)
+            SELECT printf('%05d',n),'Track','Artist','Album',180000,'local','','','content://sample/'||n,'',0,n,'audio/mpeg'
+            FROM rows""")
+            val sql = FLOW_DISCOVERY_CANDIDATES_SQL.replace(":now", "10000")
+                .replace("ORDER BY RANDOM()", "ORDER BY id")
+            val ids = query(db, "SELECT id FROM ($sql)").map {requireNotNull(it.single()).toInt()}
+            assertEquals(5000, ids.size)
+            assertEquals(5000, ids.distinct().size)
+            assertTrue(ids.contains(1))
+            assertTrue(ids.contains(10000))
+        }
+    }
+
     @Test fun everyReleasedSchemaMigratesWithoutLosingLibraryData() {
-        for(version in 1..3) {
+        for(version in 1..5) {
             DriverManager.getConnection("jdbc:sqlite::memory:").use {db->
                 execute(db,"PRAGMA foreign_keys=ON")
                 createSchema(db,version)
@@ -21,7 +40,7 @@ class LibraryMigrationJvmTest {
                 execute(db,"INSERT INTO playlists VALUES('playlist','Retained',123)")
                 execute(db,"INSERT INTO playlist_tracks VALUES('playlist','track',0)")
                 execute(db,"INSERT INTO history VALUES('session','track',123,456,1)")
-                if(version>=2)execute(db,"INSERT INTO offline_downloads VALUES('track','generation','complete',10,20,50.0,'','uri','audio/mpeg',123)")
+                if(version>=2)execute(db,"INSERT INTO offline_downloads(trackId,generation,state,bytes,total,percent,error,uri,mimeType,updatedAt) VALUES('track','generation','complete',10,20,50.0,'','uri','audio/mpeg',123)")
                 if(version>=3)execute(db,"INSERT INTO smart_playlists VALUES('smart','Мой выбор','{}',123)")
                 val adapter=Proxy.newProxyInstance(SupportSQLiteDatabase::class.java.classLoader,arrayOf(SupportSQLiteDatabase::class.java)) {_,method,args->
                     if(method.name!="execSQL" || args?.size!=1)throw AssertionError("Unsupported migration method ${method.name}")
@@ -29,10 +48,12 @@ class LibraryMigrationJvmTest {
                 } as SupportSQLiteDatabase
                 if(version==1)LibraryDatabase.MIGRATION_1_2.migrate(adapter)
                 if(version<=2)LibraryDatabase.MIGRATION_2_3.migrate(adapter)
-                LibraryDatabase.MIGRATION_3_4.migrate(adapter)
+                if(version<=3)LibraryDatabase.MIGRATION_3_4.migrate(adapter)
+                if(version<=4)LibraryDatabase.MIGRATION_4_5.migrate(adapter)
+                LibraryDatabase.MIGRATION_5_6.migrate(adapter)
                 DriverManager.getConnection("jdbc:sqlite::memory:").use {fresh->
-                    createSchema(fresh,4)
-                    assertEquals("schema v$version → v4",signature(fresh),signature(db))
+                    createSchema(fresh,6)
+                    assertEquals("schema v$version → v6",signature(fresh),signature(db))
                 }
                 assertEquals(listOf(listOf("content://retained","1","0","0","0")),
                     query(db,"SELECT localUri,favorite,importedPlayCount,importedLastPlayed,importedDownloaded FROM tracks"))
@@ -67,7 +88,7 @@ class LibraryMigrationJvmTest {
      */
     @Test fun theExportedSchemaDescribesTheEntitiesOfTheModule() {
         val entities=entityColumns(source("ru/nedotify/app/data/Models.kt"))
-        val exported=schema(4).getJSONArray("entities")
+        val exported=schema(5).getJSONArray("entities")
         val tables=mutableSetOf<String>()
         for(index in 0 until exported.length()) {
             val entity=exported.getJSONObject(index)

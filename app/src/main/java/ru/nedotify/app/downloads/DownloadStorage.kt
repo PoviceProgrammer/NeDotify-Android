@@ -5,21 +5,29 @@ import android.os.StatFs
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.UriUtil
+import androidx.media3.common.util.Util
 import androidx.media3.database.DatabaseProvider
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.offline.ProgressiveDownloader
 import androidx.media3.exoplayer.hls.offline.HlsDownloader
 import androidx.media3.exoplayer.hls.playlist.*
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.inspector.MetadataRetriever
 import kotlinx.coroutines.*
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import ru.nedotify.app.data.*
-import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -34,27 +42,24 @@ import java.util.concurrent.ConcurrentHashMap
 class ObservedKeys {
     /** The cache keys the attempt used. */
     val keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-    /** The URLs the attempt opened. */
-    val urls: MutableSet<String> = ConcurrentHashMap.newKeySet()
 }
 
-/**
- * The resources an HLS manifest names.
- *
- * The manifest is the contract of an HLS package: the offline playback reads
- * the manifest out of the cache and then every segment the manifest names.
- * A package whose segments are not all in the cache breaks **in the middle
- * of the track**, because the offline path has no upstream to fall back to.
- *
- * @param manifests the URLs of the manifests themselves.
- * @param segments the URLs of the audio segments, resolved the way Media3
- *   resolves them (`UriUtil.resolveToUri` against the manifest's base URI).
- *   Two segments of two variants may share a URL: the list holds the
- *   **distinct** resources of the package, because the package holds
- *   resources, not names.
- */
-data class HlsPackage(val manifests: List<String>, val segments: List<String>)
+internal data class HlsResource(val url: String, val offset: Long = 0, val length: Long = C.LENGTH_UNSET.toLong())
+
+internal data class HlsPackage(
+    val url: String,
+    val manifest: ByteArray,
+    val revision: String,
+    val resources: List<HlsResource>,
+    val durationUs: Long,
+    val shortestSegmentUs: Long,
+    val variant: String? = null,
+) {
+    val segments get() = resources.map(HlsResource::url).distinct()
+}
+
+private const val HLS_REVISION = "nedotify.offline.hlsRevision"
+private const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 
 @UnstableApi
 class DownloadStorage(private val context:Context,private val network:MusicNetwork,database:DatabaseProvider) {
@@ -69,19 +74,22 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
      * loader thread, and a cache read there is a disk read in the middle of
      * a download.
      */
-    fun factory(id:String,online:Boolean,observed:ObservedKeys?=null):CacheDataSource.Factory = CacheDataSource.Factory()
+    fun factory(id:String,online:Boolean,observed:ObservedKeys?=null):CacheDataSource.Factory =
+        cacheFactory(id,observed,if(online)OkHttpDataSource.Factory(network.mediaHttp) else null)
+
+    private fun cacheFactory(id:String,observed:ObservedKeys?,upstream:DataSource.Factory?):CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(cache).setCacheKeyFactory {spec->
             val url=spec.uri.toString()
-            observed?.urls?.add(url)
             downloadCacheKey(id,url).also {observed?.keys?.add(it)}
         }
-        .setUpstreamDataSourceFactory(if(online)OkHttpDataSource.Factory(network.mediaHttp) else null)
-        .setFlags(if(online)CacheDataSource.FLAG_BLOCK_ON_CACHE else 0)
+        .setUpstreamDataSourceFactory(upstream)
+        .setFlags(if(upstream!=null)CacheDataSource.FLAG_BLOCK_ON_CACHE else 0)
     /** The bytes of one resource of the package. */
     fun cachedBytes(key:String):Long=cache.getCachedBytes(key,0,C.LENGTH_UNSET.toLong())
-    fun resourceComplete(key:String):Boolean {
-        val length=ContentMetadata.getContentLength(cache.getContentMetadata(key))
-        return if(length!=C.LENGTH_UNSET.toLong())length>0 && cache.isCached(key,0,length) else cachedBytes(key)>0
+    fun resourceComplete(key: String, offset: Long = 0, length: Long = C.LENGTH_UNSET.toLong()): Boolean {
+        val required = if (length != C.LENGTH_UNSET.toLong()) length
+            else ContentMetadata.getContentLength(cache.getContentMetadata(key)) - offset
+        return required > 0 && cache.isCached(key, offset, required)
     }
     /**
      * The free space of the volume the packages are stored on.
@@ -91,95 +99,203 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
      * a probe that pretends there is room is exactly the wrong default.
      */
     fun freeBytes():Long?=runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull()
-    /**
-     * The manifest of the stream must be a media resource of a known source.
-     *
-     * The manifest is read through the media client, so the same host
-     * allow-list applies to it: a provider cannot point the download at a
-     * manifest on a host of its own choosing.
-     *
-     * The manifest also names the segments of the package: they are returned
-     * so that the completeness of the package can be judged **before** it is
-     * published as a finished track.
-     */
-    suspend fun verifyVod(url:String):HlsPackage=withContext(Dispatchers.IO) {
-        withTimeout(45_000) {
-            suspend fun parse(uri:String):HlsPlaylist {
-                val parsed=uri.toHttpUrlOrNull()
-                if(parsed==null || MediaUrlPolicy.sourceFor(parsed)==null)
-                    throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
-                // The general metadata client reads unrestricted response bodies;
-                // a manifest must be bounded before its parser allocates lines.
-                val text=ProviderHttp(network.mediaHttp).text(okhttp3.Request.Builder().url(uri).build(),2*1024*1024)
-                return try {HlsPlaylistParser().parse(uri.toUri(),ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))}
-                catch(error:androidx.media3.common.ParserException) {throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also {it.initCause(error)}}
-                catch(error:IllegalArgumentException) {throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also {it.initCause(error)}}
-            }
-            fun validate(playlist:HlsPlaylist) {
-                if(playlist !is HlsMediaPlaylist || !playlist.hasEndTag)throw SourceFailure(streamVerdictMessage(StreamVerdict.Live))
-                if(playlist.segments.isEmpty())throw SourceFailure(streamVerdictMessage(StreamVerdict.Empty))
-                if(playlist.protectionSchemes!=null)throw SourceFailure(streamVerdictMessage(StreamVerdict.DrmProtected))
-            }
-            val root=parse(url)
-            val manifests=mutableListOf(url)
-            val segments=mutableListOf<String>()
-            if(root is HlsMultivariantPlaylist) {
-                if(root.mediaPlaylistUrls.isEmpty())throw SourceFailure("В записи нет аудиопотоков")
-                if(root.mediaPlaylistUrls.size>16)throw SourceFailure("Слишком много вариантов HLS для загрузки")
-                for(uri in root.mediaPlaylistUrls) {
-                    val media=parse(uri.toString())
-                    validate(media)
-                    manifests+=uri.toString()
-                    segments+=segmentUrls(media)
+    internal suspend fun verifyVod(
+        url: String,
+        quality: String = "high",
+        rejectedVariants: Set<String> = emptySet(),
+    ): HlsPackage = withContext(Dispatchers.IO) {
+        withinBudget(45_000, "Источник не вернул конечный HLS-плейлист вовремя") {
+            val root = fetchHls(url, HlsPlaylistParser())
+            val master = root.playlist as? HlsMultivariantPlaylist
+            if (master == null) return@withinBudget hlsPackage(url, root)
+
+            val audio = master.audios.sortedByDescending { it.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 }
+                .mapNotNull { it.url?.toString() }
+            val variants = master.variants
+                .filter { it.format.codecs == null || Util.getCodecsOfType(it.format.codecs, C.TRACK_TYPE_AUDIO) != null }
+                .let { entries ->
+                    if (quality == "high") entries.sortedByDescending { it.format.bitrate }
+                    else entries.sortedBy { it.format.bitrate }
+                }.map { it.url.toString() }
+            val choices = (audio + variants).distinct()
+            if (choices.isEmpty()) throw SourceFailure("В записи нет аудиопотоков")
+            if (choices.size > 16) throw SourceFailure("Слишком много вариантов HLS для загрузки")
+
+            var failure: IOException? = null
+            for (choice in choices) {
+                val variant = mediaIdentity(choice)
+                if (variant in rejectedVariants) continue
+                try {
+                    val media = fetchHls(choice, HlsPlaylistParser(master, null))
+                    return@withinBudget hlsPackage(url, media, master.variableDefinitions).copy(variant = variant)
+                } catch (error: IOException) {
+                    if (failure == null || mediaResponseStatus(error) in setOf(429, 503)) failure = error
                 }
-            } else {
-                validate(root)
-                segments+=segmentUrls(root)
             }
-            HlsPackage(manifests,segments.distinct())
+            throw (failure ?: SourceFailure("Все варианты HLS недоступны"))
         }
     }
-    /**
-     * The URLs of the segments of a media playlist.
-     *
-     * The resolution is the one Media3 uses (`UriUtil.resolveToUri` against
-     * the playlist's base URI), so that the key of a segment is the key the
-     * downloader used for it.
-     */
-    private fun segmentUrls(playlist:HlsPlaylist):List<String> {
-        if(playlist !is HlsMediaPlaylist)return emptyList()
-        val base=playlist.baseUri
-        return buildList {
-            for(segment in playlist.segments) {
-                add(UriUtil.resolveToUri(base,segment.url).toString())
-                segment.initializationSegment?.let {init->
-                    add(UriUtil.resolveToUri(base,init.url).toString())
-                    init.fullSegmentEncryptionKeyUri?.let {add(UriUtil.resolveToUri(base,it).toString())}
+
+    private data class HlsManifest(val url: String, val text: String, val playlist: HlsPlaylist)
+
+    private suspend fun fetchHls(url: String, parser: HlsPlaylistParser): HlsManifest {
+        if (!MediaUrlPolicy.acceptsAnySource(url))
+            throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
+        val (finalUrl, text) = ProviderHttp(network.mediaHttp)
+            .textResponse(okhttp3.Request.Builder().url(url).build(), 2 * 1024 * 1024)
+        return try {
+            val playlist = parser.parse(finalUrl.toString().toUri(), text.byteInputStream())
+            HlsManifest(finalUrl.toString(), text, playlist)
+        } catch (error: androidx.media3.common.ParserException) {
+            throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also { it.initCause(error) }
+        } catch (error: IllegalArgumentException) {
+            throw SourceFailure("Источник вернул повреждённый HLS-плейлист").also { it.initCause(error) }
+        }
+    }
+
+    private fun hlsPackage(rootUrl: String, manifest: HlsManifest, imported: Map<String, String> = emptyMap()): HlsPackage {
+        val media = manifest.playlist as? HlsMediaPlaylist
+        if (media == null || !media.hasEndTag) throw SourceFailure(streamVerdictMessage(StreamVerdict.Live))
+        if (media.segments.isEmpty()) throw SourceFailure(streamVerdictMessage(StreamVerdict.Empty))
+        if (media.protectionSchemes != null || media.segments.any { it.drmInitData != null })
+            throw SourceFailure(streamVerdictMessage(StreamVerdict.DrmProtected))
+        if (media.segments.any { it.hasGapTag }) throw SourceFailure("В HLS-плейлисте отсутствуют аудиофрагменты")
+
+        val resources = buildList {
+            fun addResource(segment: HlsMediaPlaylist.SegmentBase) {
+                val url = UriUtil.resolveToUri(media.baseUri, segment.url).toString()
+                add(HlsResource(url, segment.byteRangeOffset, segment.byteRangeLength))
+                segment.fullSegmentEncryptionKeyUri?.let { key ->
+                    add(HlsResource(UriUtil.resolveToUri(media.baseUri, key).toString(), length = 16L))
                 }
-                segment.fullSegmentEncryptionKeyUri?.let {add(UriUtil.resolveToUri(base,it).toString())}
+            }
+            for (segment in media.segments) {
+                segment.initializationSegment?.let(::addResource)
+                addResource(segment)
             }
         }.distinct()
+        // Standalone playback has no master scope for EXT-X-DEFINE IMPORT.
+        val definitions = Regex("""(?m)^#EXT-X-DEFINE:IMPORT="([^"]+)"[^\r\n]*""")
+        val resolvedText = definitions.replace(manifest.text) { match ->
+            val name = match.groupValues[1]
+            val value = imported[name] ?: throw SourceFailure("Не удалось разрешить переменную HLS")
+            "#EXT-X-DEFINE:NAME=\"$name\",VALUE=\"$value\""
+        }
+        val bytes = resolvedText.toByteArray()
+        val revision = MessageDigest.getInstance("SHA-256")
+            .digest((rootUrl + "\n" + manifest.url + "\n" + resolvedText).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return HlsPackage(manifest.url, bytes, revision, resources, media.durationUs, media.segments.minOf { it.durationUs })
     }
+
+    internal fun prepareHls(id: String, pack: HlsPackage) {
+        val key = downloadCacheKey(id, pack.url)
+        val metadata = cache.getContentMetadata(key)
+        if (metadata.get(HLS_REVISION, null as String?) == pack.revision && resourceComplete(key)) return
+        remove(id)
+        val cached = cacheFactory(id, null, DataSource.Factory { ByteArrayDataSource(pack.manifest) })
+        CacheWriter(cached.createDataSource(), DataSpec(pack.url.toUri()), null, null).cache()
+        cache.applyContentMetadataMutations(key, ContentMetadataMutations().set(HLS_REVISION, pack.revision))
+    }
+
+    internal fun completeHls(id: String, pack: HlsPackage): Boolean {
+        val manifest = downloadCacheKey(id, pack.url)
+        return cache.getContentMetadata(manifest).get(HLS_REVISION, null as String?) == pack.revision &&
+            resourceComplete(manifest) && pack.resources.all { resource ->
+                resourceComplete(downloadCacheKey(id, resource.url), resource.offset, resource.length)
+            }
+    }
+
     fun downloader(id:String,url:String,mime:String,observed:ObservedKeys):Downloader {
         val item=MediaItem.Builder().setUri(url).setMimeType(mime.ifBlank {null}).build()
-        val factory=factory(id,true,observed)
-        return if(mime.equals("application/x-mpegURL",true))HlsDownloader.Factory(factory).create(item)
-            else ProgressiveDownloader(item,factory,Runnable::run)
+        if(mime.equals("application/x-mpegURL",true))return HlsDownloader.Factory(factory(id,true,observed)).create(item)
+        val key=downloadCacheKey(id,url)
+        val metadata=cache.getContentMetadata(key)
+        val cached=cachedBytes(key)
+        if (metadata.contains(OFFLINE_RESTART_REQUIRED) ||
+            (cached>0 && (!cache.isCached(key,0,cached) ||
+                (!metadata.contains(OFFLINE_VALIDATOR) && cached!=ContentMetadata.getContentLength(metadata))))
+        ) cache.removeResource(key)
+        fun setMetadata(name:String,value:String?) {
+            val changes=ContentMetadataMutations()
+            if(value==null)changes.remove(name) else changes.set(name,value)
+            cache.applyContentMetadataMutations(key,changes)
+        }
+        val http=network.mediaHttp.newBuilder().apply {
+            // Inspect the final response outside the existing media redirect chain.
+            interceptors().add(0,ProgressiveDownloadHttp(
+                validator={cache.getContentMetadata(key).get(OFFLINE_VALIDATOR,null as String?)},
+                saveValidator={setMetadata(OFFLINE_VALIDATOR,it)},
+                requireRestart={setMetadata(OFFLINE_RESTART_REQUIRED,"1")},
+                continuations=network.mediaHttp,
+            ))
+        }.build()
+        val upstream=OkHttpDataSource.Factory(http)
+        return ProgressiveDownloader(item,cacheFactory(id,observed,upstream),Runnable::run)
     }
-    /** Refresh cached manifests before resume: old segment signatures must not survive a new URL. */
-    fun refreshManifests(id:String,root:String) {
-        val rootKey=downloadCacheKey(id,root)
-        for(key in keys(id)) {
-            val first=cache.getCachedSpans(key).firstOrNull {it.position==0L}
-            val manifest=first?.file?.let {file->runCatching {
-                file.inputStream().use {input->val marker=ByteArray(7);input.read(marker)==7 && String(marker,Charsets.US_ASCII)=="#EXTM3U"}
-            }.getOrDefault(false)}?:false
-            if(key==rootKey || manifest)cache.removeResource(key)
+
+    fun removeProgressive(id:String,url:String) = cache.removeResource(downloadCacheKey(id,url))
+
+    internal suspend fun verifyAudio(id: String, url: String, mime: String, expectedMs: Long, hls: HlsPackage? = null) {
+        val item = MediaItem.Builder().setUri(url).setMimeType(mime.ifBlank { null }).build()
+        val source = DefaultMediaSourceFactory(factory(id, online = false))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+        try {
+            if (hls != null) {
+                audioDurationDefect(expectedMs, hls.durationUs / 1000)?.let { throw SourceFailure(it) }
+                withinBudget(180_000, "Проверка скачанного аудио не завершилась") {
+                    val toleranceUs = (hls.shortestSegmentUs / 3).coerceIn(50_000L, 750_000L)
+                    verifyDecodedAudio(context, item, source, hls.durationUs, toleranceUs)
+                }
+                return
+            }
+            val (durationMs, checkAacSamples) = withinBudget(15_000, "Проверка скачанного аудио не завершилась") {
+                MetadataRetriever.Builder(context, item).setMediaSourceFactory(source).build().use { retriever ->
+                    val trackGroups = retriever.retrieveTrackGroups().awaitResult()
+                    val audio = (0 until trackGroups.length).map(trackGroups::get).filter { it.type == C.TRACK_TYPE_AUDIO }
+                    if (audio.isEmpty()) throw SourceFailure("Скачанный файл не содержит аудио")
+                    val checkAac = audio.any { group ->
+                        (0 until group.length).any { index ->
+                            val format = group.getFormat(index)
+                            format.sampleMimeType == MimeTypes.AUDIO_AAC &&
+                                (mime in setOf(MimeTypes.AUDIO_MP4, MimeTypes.VIDEO_MP4) ||
+                                    format.containerMimeType in setOf(MimeTypes.AUDIO_MP4, MimeTypes.VIDEO_MP4))
+                        }
+                    }
+                    val timeline = retriever.retrieveTimeline().awaitResult()
+                    val duration = if (timeline.isEmpty) C.TIME_UNSET else timeline.getWindow(0, Timeline.Window()).durationMs
+                    audioDurationDefect(expectedMs, duration)?.let { throw SourceFailure(it) }
+                    duration to checkAac
+                }
+            }
+            val decodeBudget = (durationMs / 4).coerceIn(180_000L, 600_000L)
+            withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
+                if (checkAacSamples) {
+                    val uri = url.toUri()
+                    val length = cachedBytes(downloadCacheKey(id, url))
+                    verifyAacSamples(uri, length, factory(id, online = false).createDataSource())
+                }
+                verifyDecodedAudio(context, item, source, durationMs * 1_000, 750_000L)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is SourceFailure) throw error
+            throw SourceFailure("Скачанный файл не удалось прочитать как аудио").also { it.initCause(error) }
         }
     }
     fun keys(id:String):List<String> {val prefix=downloadPrefix(id);return cache.keys.filter {it.startsWith(prefix)}}
     fun bytes(id:String)=keys(id).sumOf {key->cache.getCachedSpans(key).sumOf {it.length}}
     fun remove(id:String) {keys(id).forEach(cache::removeResource)}
+
+    /** Only resources in a recognizable download namespace can be reclaimed. */
+    internal fun removeOrphanPackages(retainedPrefixes: Set<String>) {
+        val namespace = Regex("^[0-9a-f]{64}\\|")
+        cache.keys.forEach { key ->
+            val prefix = namespace.find(key)?.value
+            if (prefix != null && prefix !in retainedPrefixes) cache.removeResource(key)
+        }
+    }
     /**
      * Remove the resources of the track that are not part of the package.
      *
@@ -204,7 +320,7 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
 
 /** Cancellation must stop the downloader before the next generation touches the same namespace. */
 @UnstableApi
-suspend fun awaitDownload(downloader:Downloader,progress:Downloader.ProgressListener)=coroutineScope {
+suspend fun awaitDownload(downloader:Downloader,progress:Downloader.ProgressListener)=supervisorScope {
     val running=async(Dispatchers.IO){runInterruptible {downloader.download(progress)}}
     try {running.await();ensureActive()}
     finally {downloader.cancel();withContext(NonCancellable){running.join()}}

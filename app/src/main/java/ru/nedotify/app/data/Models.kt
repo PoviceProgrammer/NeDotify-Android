@@ -5,7 +5,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.ensureActive
 
-@Entity(tableName = "tracks", indices = [Index("source"), Index("favorite"), Index("addedAt")])
+@Entity(tableName = "tracks", indices = [Index("source"), Index(value = ["source", "localUri"]), Index("favorite"), Index("addedAt")])
 data class Track(
     @PrimaryKey val id: String,
     val title: String,
@@ -70,10 +70,20 @@ data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
 data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0)
 data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="",val source:String="local",val coverUrl:String="")
 
+data class SearchLibraryEntry(
+    @Embedded val track: SearchTrack,
+    val localUri: String,
+    val mimeType: String,
+    val durationMs: Long,
+    val downloadedBytes: Long,
+)
+
 @Entity(tableName="offline_downloads",foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)])
 data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,val state:String="queued",
     val bytes:Long=0,val total:Long=-1,val percent:Float=-1f,val error:String="",
-    val uri:String="",val mimeType:String="",val updatedAt:Long=System.currentTimeMillis())
+    val uri:String="",val mimeType:String="",val updatedAt:Long=System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "0") val retryNotBefore: Long = 0,
+    @ColumnInfo(defaultValue = "0") val retryAttempts: Int = 0)
 
 data class DownloadWithTrack(@Embedded val download:OfflineDownload,
     @Relation(parentColumn="trackId",entityColumn="id") val track:Track)
@@ -86,7 +96,16 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") fun observeTracks(): kotlinx.coroutines.flow.Flow<List<Track>>
     @Query("SELECT COUNT(*) FROM tracks WHERE favorite=1") fun observeFavoriteCount():kotlinx.coroutines.flow.Flow<Int>
     @Query("SELECT * FROM tracks WHERE id=:id") suspend fun track(id: String): Track?
+    @Query("""
+        SELECT * FROM tracks WHERE id IN (
+            SELECT trackId FROM history ORDER BY startedAt DESC LIMIT 100
+        )
+        UNION
+        SELECT * FROM (SELECT * FROM tracks ORDER BY addedAt DESC LIMIT 100)
+    """)
+    suspend fun recentLyricsCandidates(): List<Track>
     @Query("SELECT * FROM tracks WHERE source='local' AND localUri=:uri ORDER BY addedAt,id LIMIT 1") suspend fun localTrack(uri:String):Track?
+    @Query("SELECT EXISTS(SELECT 1 FROM tracks WHERE coverUrl=:cover)") suspend fun usesArtwork(cover:String):Boolean
     @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun tracks(ids:List<String>):List<Track>
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun ensureTracks(tracks:List<Track>)
     @Upsert suspend fun put(track: Track)
@@ -116,6 +135,8 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") suspend fun allTracks(): List<Track>
     @Query("SELECT * FROM provider_mappings WHERE trackId=:id ORDER BY source") suspend fun providerMappings(id:String):List<ProviderMapping>
     @Upsert suspend fun putProviderMapping(mapping:ProviderMapping)
+    @Query("DELETE FROM provider_mappings WHERE trackId=:trackId AND source=:source AND sourceId=:sourceId")
+    suspend fun deleteProviderMapping(trackId: String, source: String, sourceId: String)
     @Query("SELECT * FROM local_track_aliases") suspend fun localTrackAliases():List<LocalTrackAlias>
     @Upsert suspend fun putLocalTrackAliases(aliases:List<LocalTrackAlias>)
     @Query("DELETE FROM history WHERE trackId=:id") suspend fun deleteTrackHistory(id:String)
@@ -141,7 +162,7 @@ interface LibraryDao {
     @RawQuery(observedEntities=[Track::class,ListeningSession::class,OfflineDownload::class])
     fun observeDiscoveryChanges(query:androidx.sqlite.db.SupportSQLiteQuery):kotlinx.coroutines.flow.Flow<Int>
     @Query(DISCOVERY_CANDIDATES_SQL) suspend fun allDiscoveryCandidates(now:Long):List<DiscoveryCandidate>
-    @Query(DISCOVERY_CANDIDATES_SQL + " LIMIT 5000") suspend fun discoveryCandidates(now:Long):List<DiscoveryCandidate>
+    @Query(FLOW_DISCOVERY_CANDIDATES_SQL) suspend fun discoveryCandidates(now:Long):List<DiscoveryCandidate>
     @Transaction suspend fun backupSnapshot():BackupSnapshot =
         BackupSnapshot(allTracks(),allPlaylists(),allPlaylistLinks(),allSessions(),allSmartPlaylists(),localTrackAliases())
     @Transaction suspend fun exportSnapshot():BackupSnapshot =
@@ -167,6 +188,15 @@ interface LibraryDao {
     suspend fun attachLocal(id:String,uri:String,mime:String):Int
     @Query("SELECT id,title,artist,album,source,coverUrl FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
     suspend fun searchPage(limit:Int,offset:Int):List<SearchTrack>
+    @Query("""
+        SELECT t.id,t.title,t.artist,t.album,t.source,t.coverUrl,t.localUri,t.mimeType,t.durationMs,
+               COALESCE(d.bytes,0) AS downloadedBytes
+        FROM tracks AS t
+        LEFT JOIN offline_downloads AS d ON t.id=d.trackId AND d.state='complete'
+        WHERE t.localUri!='' OR d.trackId IS NOT NULL
+        ORDER BY t.addedAt DESC,t.id
+    """)
+    fun observeSearchLibrary(): kotlinx.coroutines.flow.Flow<List<SearchLibraryEntry>>
     @Query("SELECT p.*,COUNT(pt.trackId) AS count FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlistId=p.id GROUP BY p.id ORDER BY p.createdAt DESC,p.id")
     fun playlists(): kotlinx.coroutines.flow.Flow<List<PlaylistWithCount>>
     @Query("SELECT p.id AS playlistId, COALESCE((SELECT t.coverUrl FROM playlist_tracks pt JOIN tracks t ON t.id=pt.trackId WHERE pt.playlistId=p.id AND TRIM(t.coverUrl)!='' ORDER BY pt.position,pt.trackId LIMIT 1),'') AS coverUrl FROM playlists p")
@@ -255,14 +285,27 @@ interface LibraryDao {
     @Transaction @Query("SELECT * FROM offline_downloads ORDER BY updatedAt DESC,trackId")
     fun downloads():kotlinx.coroutines.flow.Flow<List<DownloadWithTrack>>
     @Query("SELECT * FROM offline_downloads WHERE trackId=:id") suspend fun download(id:String):OfflineDownload?
+    @Query("SELECT * FROM offline_downloads WHERE trackId=:id")
+    fun observeDownload(id:String): kotlinx.coroutines.flow.Flow<OfflineDownload?>
     @Query("SELECT * FROM offline_downloads WHERE trackId IN (:ids) AND state='complete'")
     suspend fun completedDownloads(ids:List<String>):List<OfflineDownload>
     @Query("SELECT * FROM offline_downloads") suspend fun allDownloads():List<OfflineDownload>
     @Upsert suspend fun putDownload(download:OfflineDownload)
     @Query("UPDATE offline_downloads SET state=:state,error=:error,updatedAt=:time WHERE trackId=:id AND generation=:generation")
     suspend fun downloadState(id:String,generation:String,state:String,error:String="",time:Long=System.currentTimeMillis()):Int
+    @Query("""UPDATE offline_downloads SET generation=:replacement,state='queued',error=:error,updatedAt=:time,
+        retryNotBefore=:notBefore,retryAttempts=:attempts WHERE trackId=:id AND generation=:generation
+        AND state IN ('queued','preparing','downloading')""")
+    suspend fun deferDownload(id: String, generation: String, replacement: String, notBefore: Long, attempts: Int,
+        error: String, time: Long = System.currentTimeMillis()): Int
     @Query("UPDATE offline_downloads SET bytes=:bytes,total=:total,percent=:percent WHERE trackId=:id AND generation=:generation AND state='downloading'")
     suspend fun downloadProgress(id:String,generation:String,bytes:Long,total:Long,percent:Float)
+    @Query("""UPDATE offline_downloads SET state='complete',retryNotBefore=0,retryAttempts=0,bytes=:bytes,total=:total,percent=100,error='',updatedAt=:time
+        WHERE trackId=:id AND generation=:generation AND state='downloading'""")
+    suspend fun completeDownload(id:String,generation:String,bytes:Long,total:Long,time:Long=System.currentTimeMillis()):Int
+    @Query("""UPDATE offline_downloads SET generation=:replacement,state='paused',retryNotBefore=0,retryAttempts=0,error='',updatedAt=:time
+        WHERE trackId=:id AND generation=:generation AND state IN ('queued','preparing','downloading')""")
+    suspend fun pauseDownload(id:String,generation:String,replacement:String,time:Long=System.currentTimeMillis()):Int
     @Query("UPDATE offline_downloads SET uri=:uri,mimeType=:mime WHERE trackId=:id AND generation=:generation AND state='preparing'")
     suspend fun downloadSource(id:String,generation:String,uri:String,mime:String):Int
     @Query("UPDATE offline_downloads SET state='queued' WHERE trackId=:id AND generation=:generation AND state IN ('preparing','downloading')")
@@ -299,10 +342,21 @@ internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolea
         mimeType=if(keepAttachment && old.mimeType.isNotBlank())old.mimeType else mimeType)
 }
 
-@Database(entities=[Track::class,Playlist::class,PlaylistTrack::class,ListeningSession::class,OfflineDownload::class,SmartPlaylist::class,ProviderMapping::class,LocalTrackAlias::class],version=4,exportSchema=true)
+@Database(entities=[Track::class,Playlist::class,PlaylistTrack::class,ListeningSession::class,OfflineDownload::class,SmartPlaylist::class,ProviderMapping::class,LocalTrackAlias::class],version=6,exportSchema=true)
 abstract class LibraryDatabase: RoomDatabase() {
     abstract fun library():LibraryDao
     companion object {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_source_localUri ON tracks (source, localUri)")
+            }
+        }
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE offline_downloads ADD COLUMN retryNotBefore INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE offline_downloads ADD COLUMN retryAttempts INTEGER NOT NULL DEFAULT 0")
+            }
+        }
         val MIGRATION_3_4=object:Migration(3,4) {
             override fun migrate(db:SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN importedPlayCount INTEGER NOT NULL DEFAULT 0")

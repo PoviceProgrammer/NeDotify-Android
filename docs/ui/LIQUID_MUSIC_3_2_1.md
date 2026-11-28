@@ -8,7 +8,7 @@ The design source is the user supplied NeDotify_Android_v3_2_1_UI_Prototype.zip,
 |---|---|
 | Floating dock and three tabs | LiquidAppChrome.kt; real safeDrawing/IME insets, rail on large windows |
 | Mini-player | MiniPlayer.kt; metadata opens full player; isolated Play/Pause; real Media3 mirror; progress subscription only in leaf |
-| Pause / Play | Latest PO adjustment: visible Pause 54×34 dp, radius 11 dp; Play circle 42 dp; fixed 56×48 dp target; 210 ms morph, honors reduced motion |
+| Pause / Play | Beta control dimensions: visible Pause 64×44 dp with a 14 dp radius, Play circle 48 dp, and a fixed 64×48 dp touch target. The 210 ms morph honors reduced motion. |
 | Home | LiquidScreens.kt + HomeScreen.kt; actual current/recent track hero, real playlist quick access, listening history and actual recommendations |
 | Full player | LiquidPlayerContent.kt + PlayerScreen.kt; cover, timeline, Previous/Next retained, queue and lyrics; errors remain visible |
 | Playlist / Library | LiquidScreens.kt + LibraryScreen.kt; cover/details/actions, actual track rows, two-column playlist grid, existing filters and smart/download/CRUD flows |

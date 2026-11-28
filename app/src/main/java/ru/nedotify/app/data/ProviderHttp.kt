@@ -8,6 +8,13 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal class SourceConnectionFailure(message: String, cause: Throwable) : SourceFailure(message) {
+    init { initCause(cause) }
+}
+
+internal fun Response.retryAfterHeader(): String? =
+    if (code in setOf(429, 503)) header("Retry-After")?.takeIf { it.length in 1..128 } else null
+
 data class ProviderEndpoints(
     val spotifyApi:HttpUrl="https://api.spotify.com/v1/".toHttpUrl(),
     val spotifyToken:HttpUrl="https://accounts.spotify.com/api/token".toHttpUrl(),
@@ -32,7 +39,9 @@ data class ProviderEndpoints(
  */
 class ProviderHttp(http:OkHttpClient) {
     private val client=http.newBuilder().followRedirects(false).followSslRedirects(false).build()
-    suspend fun text(request:Request,maxBytes:Int=2*1024*1024):String=suspendCancellableCoroutine {continuation->
+    suspend fun text(request:Request,maxBytes:Int=2*1024*1024):String=textResponse(request,maxBytes).second
+
+    internal suspend fun textResponse(request:Request,maxBytes:Int):Pair<HttpUrl,String> = suspendCancellableCoroutine {continuation->
         val call=client.newCall(request)
         continuation.invokeOnCancellation {call.cancel()}
         call.enqueue(object:Callback {
@@ -41,20 +50,26 @@ class ProviderHttp(http:OkHttpClient) {
                 // client rejects a forbidden host and an expired signature
                 // with a `SourceFailure`, and the message must survive.
                 if(continuation.isActive)continuation.resumeWithException(
-                    if(e is SourceFailure)e else SourceFailure("Сервис недоступен. Проверьте подключение и повторите"))
+                    if(e is SourceFailure)e else SourceConnectionFailure("Сервис недоступен. Проверьте подключение и повторите", e))
             }
             override fun onResponse(call:Call,response:Response) {
                 val result=runCatching {response.use {value->
-                    if(!value.isSuccessful)throw SourceFailure(when(value.code){401->"Срок входа истёк. Подключите сервис заново";403->"Сервис ограничил доступ для этого аккаунта или приложения";429->"Слишком много запросов. Повторите позже";else->"Сервис ответил HTTP ${value.code}"},value.code)
+                    if(!value.isSuccessful)throw SourceFailure(when(value.code){401->"Срок входа истёк. Подключите сервис заново";403->"Сервис ограничил доступ для этого аккаунта или приложения";429->"Слишком много запросов. Повторите позже";else->"Сервис ответил HTTP ${value.code}"},value.code,value.retryAfterHeader())
                     val body=value.body?:throw SourceFailure("Сервис вернул пустой ответ")
                     if(body.contentLength()>maxBytes)throw SourceFailure("Ответ сервиса слишком большой")
                     body.byteStream().use {input->
                         val output=ByteArrayOutputStream();val buffer=ByteArray(8192)
                         while(true){val n=input.read(buffer);if(n<0)break;if(output.size()+n>maxBytes)throw SourceFailure("Ответ сервиса слишком большой");output.write(buffer,0,n)}
-                        output.toString("UTF-8")
+                        value.request.url to output.toString("UTF-8")
                     }
                 }}
-                if(continuation.isActive)result.fold(continuation::resume){continuation.resumeWithException(if(it is SourceFailure)it else SourceFailure("Не удалось прочитать ответ сервиса"))}
+                if(continuation.isActive)result.fold(continuation::resume) { error ->
+                    continuation.resumeWithException(when (error) {
+                        is SourceFailure -> error
+                        is IOException -> SourceConnectionFailure("Не удалось прочитать ответ сервиса", error)
+                        else -> error
+                    })
+                }
             }
         })
     }

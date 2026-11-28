@@ -3,6 +3,17 @@ package ru.nedotify.app.data
 import java.util.Locale
 import org.json.JSONObject
 
+internal val librarySourceLabels = linkedMapOf(
+    "local" to "Локальные файлы",
+    "soundcloud" to "SoundCloud",
+    "youtube" to "YouTube Music",
+    "yandex" to "Яндекс Музыка",
+    "deezer" to "Deezer",
+    "spotify" to "Spotify",
+    "lmusic" to "LMusic",
+)
+internal val playableRemoteTrackSources = librarySourceLabels.keys - "local"
+
 enum class SmartOrder { RECENT, OLDEST, TITLE, ARTIST, MOST_PLAYED, LEAST_PLAYED }
 
 /** All enabled filters are combined with AND; no executable SQL is stored in a rule. */
@@ -30,6 +41,9 @@ data class SmartRules(
         if (favorite == true || downloaded == true || source == "local" || minListenedMs > 0L || unplayed == false) {
             return false
         }
+        if (source in setOf("deezer", "spotify", "lmusic") && artist.isBlank() && query.isBlank()) {
+            return false
+        }
         if (notPlayedDays != null && unplayed == null && artist.isBlank() && query.isBlank() &&
             source == null && addedWithinDays == null) {
             return false
@@ -37,7 +51,7 @@ data class SmartRules(
         return true
     }
     fun checked(): SmartRules {
-        if (source != null && source !in setOf("local", "soundcloud", "youtube", "yandex")) invalidRules("неизвестный источник")
+        if (source != null && source !in librarySourceLabels) invalidRules("неизвестный источник")
         if (artist.length > 200 || query.length > 200 || (artist + query).any { it < ' ' || it == '\u007f' })
             invalidRules("слишком длинный или недопустимый текст")
         for(text in listOf(artist,query)) {
@@ -114,7 +128,7 @@ object SmartPlaylistEngine {
                 (artist.isEmpty() || artist in track.artist.key()) &&
                 (query.isEmpty() || listOf(track.title, track.artist, track.album).any { query in it.key() }) &&
                 row.listenedMs >= filter.minListenedMs &&
-                (filter.downloaded == null || (row.downloaded || track.importedDownloaded) == filter.downloaded) &&
+                (filter.downloaded == null || row.downloaded == filter.downloaded) &&
                 (filter.unplayed == null || (row.playCount == 0) == filter.unplayed) &&
                 (lastPlayedCutoff == null || row.lastPlayed == 0L || row.lastPlayed <= lastPlayedCutoff) &&
                 (cutoff == null || track.addedAt in cutoff..now)

@@ -1,6 +1,6 @@
 package ru.nedotify.app.ui
 
-import android.os.Build
+
 import android.os.PowerManager
 import android.content.Context
 import android.content.BroadcastReceiver
@@ -13,14 +13,13 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
@@ -42,12 +41,15 @@ val Night=Color(DesignTokens.Dark.background)
 val LocalGlass=staticCompositionLocalOf { true }
 val LocalPowerSave=staticCompositionLocalOf { false }
 internal val LocalReduceMotion=staticCompositionLocalOf { false }
+private val LocalSystemReduceMotion=staticCompositionLocalOf<Boolean?> { null }
 val LocalOffline=staticCompositionLocalOf { false }
 val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop") }
 
 @Composable
 internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,content:@Composable ()->Unit) {
-    CompositionLocalProvider(LocalReduceMotion provides appearance.reduceMotion, LocalGlass provides appearance.glass) {
+    val systemReduceMotion = LocalSystemReduceMotion.current ?: rememberReducedMotion()
+    val reduceMotion = appearance.reduceMotion || systemReduceMotion
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass) {
         NeDotifyTheme(dark,appearance.accent,
             artworkColor=if(appearance.mode=="artwork")artworkColor?:Color(0xFFDFBCCD) else null,
             dynamicColors=appearance.mode=="material" || appearance.mode=="system",content=content)
@@ -63,7 +65,8 @@ fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,
     } else {
         val (primary,onPrimary)=themeAccentColors(accent,dark)
         remember(dark,artworkColor,primary,onPrimary) {
-            neDotifyColorScheme(dark,artworkColor?:primary,if(artworkColor!=null)Color(0xFF1C2028) else onPrimary)
+            val accentColor = artworkColor ?: primary
+            neDotifyColorScheme(dark, accentColor, contrastInk(accentColor, onPrimary))
         }
     }
     val colors=animatedPalette(target)
@@ -72,10 +75,11 @@ fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,
     val body=type(DesignTokens.Typography.Body.size,DesignTokens.Typography.Body.lineHeight,DesignTokens.Typography.Body.weight)
     val small=type(DesignTokens.Typography.BodySmall.size,DesignTokens.Typography.BodySmall.lineHeight,DesignTokens.Typography.BodySmall.weight)
     val label=type(DesignTokens.Typography.Label.size,DesignTokens.Typography.Label.lineHeight,DesignTokens.Typography.Label.weight)
+    val sectionTitle = DesignTokens.Typography.SectionTitle.let { type(it.size, it.lineHeight, it.weight) }
     val title=type(DesignTokens.Typography.Title.size,DesignTokens.Typography.Title.lineHeight,DesignTokens.Typography.Title.weight)
     val headline=type(DesignTokens.Typography.Headline.size,DesignTokens.Typography.Headline.lineHeight,DesignTokens.Typography.Headline.weight)
     MaterialTheme(colorScheme=colors,typography=Typography(
-        headlineLarge=headline,headlineMedium=headline,headlineSmall=title,
+        headlineLarge=headline,headlineMedium=headline,headlineSmall=sectionTitle,
         titleLarge=title,titleMedium=body.copy(fontWeight=FontWeight.SemiBold),titleSmall=small.copy(fontWeight=FontWeight.SemiBold),
         bodyLarge=body,bodyMedium=body,bodySmall=small,
         labelLarge=small.copy(fontWeight=FontWeight.Medium),labelMedium=label,labelSmall=label
@@ -95,12 +99,8 @@ private fun animatedPalette(target:ColorScheme):ColorScheme {
     val primary=color("primary"){it.primary}
     val primaryContainer=color("selected-container"){it.primaryContainer}
     val secondaryContainer=color("secondary-container"){it.secondaryContainer}
-    fun ink(foreground:Color,base:Color,finalBase:Color):Color {
-        if(base==finalBase)return foreground
-        val a=foreground.luminance()+.05f
-        val b=base.luminance()+.05f
-        return if(maxOf(a,b)/minOf(a,b)>=4.5f)foreground else if(b>.229f)Color.Black else Color.White
-    }
+    fun ink(foreground: Color, base: Color, finalBase: Color): Color =
+        if (base == finalBase) foreground else contrastInk(base, foreground)
     val result=target.copy(primary=primary,onPrimary=ink(target.onPrimary,primary,target.primary),
         primaryContainer=primaryContainer,onPrimaryContainer=ink(target.onPrimaryContainer,primaryContainer,target.primaryContainer),
         background=background,onBackground=ink(target.onBackground,background,target.background),
@@ -118,7 +118,7 @@ private fun animatedPalette(target:ColorScheme):ColorScheme {
 /** Wallpaper-derived accent only; the app's neutral surfaces keep the reference's hierarchy. */
 @Composable
 fun themeAccentColors(name:String,dark:Boolean):Pair<Color,Color> {
-    if(name=="system" && Build.VERSION.SDK_INT>=Build.VERSION_CODES.S) {
+    if(name=="system") {
         val context=LocalContext.current
         val scheme=if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         return scheme.primary to scheme.onPrimary
@@ -138,11 +138,11 @@ fun accentColor(name:String,dark:Boolean):Color=when(name) {
 @Composable
 fun Modifier.glass(radius:Dp=DesignTokens.Radius.medium.dp,frosted:Boolean=false):Modifier {
     val colors=MaterialTheme.colorScheme
-    val canBlur=frosted && Build.VERSION.SDK_INT>=31 && !LocalPowerSave.current && !LocalReduceMotion.current
+    val canBlur=frosted && !LocalPowerSave.current && !LocalReduceMotion.current
     val enabled=canBlur && LocalGlass.current
     val shape=RoundedCornerShape(radius)
-    val border=colors.outlineVariant.copy(alpha=.35f)
-    if(!frosted)return this.clip(shape).background(colors.surface).border(1.dp,border,shape)
+    val border = colors.onSurface.copy(alpha = .10f)
+    if (!frosted) return this.clip(shape).background(colors.surface)
     val blur by androidx.compose.animation.core.animateDpAsState(if(enabled)14.dp else 0.dp,tween(290,easing=LiquidEase),label="glass-blur")
     val tint by androidx.compose.animation.core.animateFloatAsState(if(enabled).78f else 1f,tween(290,easing=LiquidEase),label="glass-tint")
     return this.clip(shape).then(if(canBlur && (enabled || blur>0.dp))Modifier.hazeEffect(LocalBackdrop.current,HazeStyle(
@@ -182,11 +182,12 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 }
 
 @Composable
-fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null) {
+fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music) {
     Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        Icon(LiquidIcons.Music,null,tint=Blue,modifier=Modifier.size(30.dp))
+        Icon(placeholder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp))
         val context=LocalContext.current
-        val model=artworkModel(url,LocalOffline.current,context.filesDir)
+        val model=rememberArtworkModel(url,LocalOffline.current)
         val request=remember(model,context){model?.let {ImageRequest.Builder(context).data(it).crossfade(320).build()}}
         if(request!=null)AsyncImage(request,null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
             error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))
@@ -202,15 +203,19 @@ fun PageTitle(title:String,subtitle:String) {
 @Composable
 fun EmptyState(title:String,text:String,action:String?=null,onAction:()->Unit={}) {
     Column(Modifier.fillMaxWidth().glass().padding(DesignTokens.Spacing.xxl.dp),verticalArrangement=Arrangement.spacedBy(DesignTokens.Spacing.md.dp)) {
-        Box(Modifier.size(60.dp).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center) {
-            Icon(Icons.Outlined.MusicNote,null,tint=Blue,modifier=Modifier.size(28.dp))
-        }
-        Text(title,style=MaterialTheme.typography.titleMedium)
+        Text(title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
         Text(text,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(action!=null)Button(onAction){Text(action)}
     }
 }
 fun clock(ms:Long):String = "%d:%02d".format(java.util.Locale.ROOT,ms.coerceAtLeast(0)/60_000,ms.coerceAtLeast(0)/1000%60)
+
+internal fun contrastInk(background: Color, preferred: Color): Color {
+    val backdrop = background.luminance() + .05f
+    val ink = preferred.luminance() + .05f
+    if (maxOf(backdrop, ink) / minOf(backdrop, ink) >= 4.5f) return preferred
+    return if (backdrop >= .229f) Color.Black else Color.White
+}
 
 /** Every Material role is intentional: dialogs, chips and sliders share the app palette. */
 internal fun neDotifyColorScheme(dark:Boolean,primary:Color,onPrimary:Color):ColorScheme {

@@ -62,6 +62,28 @@ internal suspend fun <T> withinBudget(remaining: Long, message: String, block: s
         withTimeout(remaining) { block() }
     } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
         currentCoroutineContext().ensureActive()
-        throw SourceFailure(message)
+        throw SourceConnectionFailure(message, error)
     }
+}
+
+internal fun SourceFailure.requestsDelay(): Boolean = httpCode == 429 || (httpCode == 503 && retryAfter != null)
+
+/** Resolves variants in provider preference order while respecting an origin's backoff. */
+internal suspend fun <T> resolveProviderVariants(variants: List<T>, resolve: suspend (T) -> ResolvedStream): ResolvedStream {
+    var firstError: Exception? = null
+    var unavailable: SourceFailure? = null
+    for (variant in variants) {
+        try {
+            return resolve(variant)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error is SourceFailure) {
+                if (error.requestsDelay()) throw error
+                if (error.httpCode == 503 && unavailable == null) unavailable = error
+            }
+            if (firstError == null) firstError = error
+        }
+    }
+    throw unavailable ?: firstError ?: SourceFailure("Источник не вернул доступные форматы аудио")
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
-import android.provider.OpenableColumns
 import org.json.JSONTokener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,53 +12,26 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-/**
- * Whether the write-ahead log of the desktop copy could be read.
- *
- * The desktop stores its newest writes in a `-wal` sidecar next to the database. A copy of the
- * `.db` alone is **valid but stale**: the newest track and the whole history are missing, without
- * a word. The importer therefore reads the sidecar when the provider exposes it.
- */
-enum class DesktopWalState { NONE, COPIED, ABSENT }
-
 class DesktopLibraryImport(private val context: Context) {
     suspend fun inspectDocuments(uris:List<Uri>,origin:String):DesktopImportPreview=withContext(Dispatchers.IO) {
-        val selected=uris.distinct()
-        if(selected.size !in 1..2)throw SourceFailure("Выберите один файл .db и, при наличии, его файл .db-wal")
-        val named=selected.map {uri->
-            if(uri.scheme!="content")throw SourceFailure("Выберите копию БД через системное окно")
-            val name=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
-                if(it.moveToFirst())it.getString(0).orEmpty() else ""
-            }.orEmpty()
-            uri to name
-        }
-        val main=named.singleOrNull {!it.second.endsWith("-wal",true)}
-            ?:throw SourceFailure("Выберите файл .db вместе с журналом WAL")
-        val wal=named.singleOrNull {it.second.endsWith("-wal",true)}
-        if(selected.size==2 && (wal==null || wal.second!=main.second+"-wal"))
-            throw SourceFailure("Имя журнала должно совпадать с именем БД и заканчиваться на -wal")
-        inspect(main.first,origin,wal?.first)
+        val database = uris.distinct().singleOrNull()
+            ?: throw SourceFailure("Выберите один файл .db, скопированный после закрытия настольного плеера")
+        inspect(database, origin)
     }
 
-    suspend fun inspect(uri: Uri, origin: String,walUri:Uri?=null): DesktopImportPreview = withContext(Dispatchers.IO) {
+    private suspend fun inspect(uri: Uri, origin: String): DesktopImportPreview = withContext(Dispatchers.IO) {
         if (uri.scheme != "content") throw SourceFailure("Выберите копию БД через системное окно")
         val name = "desktop-import-${UUID.randomUUID()}"
         val temp = File(context.cacheDir, "$name.db")
-        val sidecar = File(context.cacheDir, "$name.db-wal")
         try {
             copyDocument(uri, temp)
             ensureActive()
-            if (!headerOk(temp)) throw SourceFailure("Выбран не файл SQLite")
+            if (!headerOk(temp)) throw SourceFailure("Выберите файл .db SQLite, скопированный после закрытия плеера")
             val wasWal=isWal(temp)
-            if(walUri!=null) {
-                if(walUri.scheme!="content")throw SourceFailure("Выберите журнал через системное окно")
-                copyDocument(walUri,sidecar);ensureActive();DesktopWalValidator.validate(temp,sidecar)
-            }
-            // Opening the copy read-write lets SQLite replay the journal into the copy, so the
-            // import sees the committed data instead of a stale snapshot.
-            recover(temp)
+            // Only the selected database is staged. A separate WAL has no verifiable link
+            // to that database, even when its internal checksums are valid.
             val coroutine=currentCoroutineContext()
-            readSnapshot(temp, origin, if(walUri!=null)DesktopWalState.COPIED else if(wasWal)DesktopWalState.ABSENT else DesktopWalState.NONE) {coroutine.ensureActive()}
+            readSnapshot(temp, origin, wasWal) {coroutine.ensureActive()}
         } catch (error: java.util.concurrent.CancellationException) { throw error }
         catch (error: SourceFailure) { throw error }
         catch (_: OutOfMemoryError) {
@@ -72,13 +44,14 @@ class DesktopLibraryImport(private val context: Context) {
             throw SourceFailure("Не удалось прочитать БД. Закройте настольный плеер и выберите полную копию NeDotify .db")
         }
         finally {
-            temp.delete(); sidecar.delete()
+            temp.delete()
+            File(context.cacheDir, "$name.db-wal").delete()
             File(context.cacheDir, "$name.db-shm").delete()
         }
     }
 
     /** Only fixed, allowlisted columns are queried; source DB is never modified. */
-    internal fun readSnapshot(file: File, origin: String, wal: DesktopWalState = DesktopWalState.NONE,checkActive:()->Unit={}): DesktopImportPreview =
+    internal fun readSnapshot(file: File, origin: String, walMode: Boolean = false,checkActive:()->Unit={}): DesktopImportPreview =
         SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
             val check = db.rawQuery("PRAGMA quick_check(1)", null).use { it.moveToFirst() && it.getString(0) == "ok" }
             if (!check) throw SourceFailure("Копия БД повреждена")
@@ -135,12 +108,9 @@ class DesktopLibraryImport(private val context: Context) {
                 columns,readSourceIdentity(db))
             val notice = buildList {
                 add(preview.notice)
-                if (wal!=DesktopWalState.NONE || journal.equals("wal", true)) {
-                    if (wal == DesktopWalState.COPIED)
-                        add("Журнал WAL прочитан вместе с копией: самые новые записи ПК перенесены.")
-                    else if (wal == DesktopWalState.ABSENT)
-                        add("Копия БД сделана в режиме WAL, а соответствующий файл .db-wal не был выбран. " +
-                            "Самые новые записи ПК могут отсутствовать: закройте плеер на ПК и скопируйте файл .db заново.")
+                if (walMode || journal.equals("wal", true)) {
+                    add("База использует режим WAL. Если файл скопирован при работающем плеере, в нём может не быть последних изменений. " +
+                        "Для полной копии закройте настольный плеер и скопируйте файл .db заново.")
                 }
             }.joinToString("\n\n")
             return DesktopImportPreview(preview.backup, notice)
@@ -165,19 +135,6 @@ class DesktopLibraryImport(private val context: Context) {
                 output.write(buffer, 0, count)
             }
         } } ?: throw SourceFailure("Не удалось прочитать копию ПК")
-    }
-
-    /** Lets SQLite replay the journal of the copy into the copy itself. */
-    private fun recover(file: File) {
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
-            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use {
-                if(it.moveToFirst() && it.getInt(0)!=0)throw SourceFailure("Не удалось применить журнал WAL. Создайте копию после закрытия плеера на ПК")
-            }
-            // API 26/27 SQLite cannot open a WAL database read-only. Convert only our private copy.
-            db.rawQuery("PRAGMA journal_mode=DELETE",null).use {
-                if(!it.moveToFirst() || !it.getString(0).equals("delete",true))throw SourceFailure("Не удалось подготовить копию БД ПК")
-            }
-        }
     }
 
     private fun readSourceIdentity(db:SQLiteDatabase):String? {

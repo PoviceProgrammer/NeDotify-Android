@@ -28,6 +28,7 @@ class DownloadKeysTest {
     }
     @Test fun `automatic retry has a finite budget and does not retry missing recordings`() {
         assertTrue(downloadCanRetry(0,403));assertTrue(downloadCanRetry(2,503));assertTrue(downloadCanRetry(0,null))
+        assertFalse(downloadCanRetry(1,403))
         assertFalse(downloadCanRetry(3,403));assertFalse(downloadCanRetry(0,404));assertFalse(downloadCanRetry(0,400))
     }
 }

@@ -21,7 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +51,9 @@ data class LiquidSearchActions(
     val showMore: (SearchSection) -> Unit = {},
     val openDiscovery: (Track) -> Unit = {},
     val retry: () -> Unit = {},
+    val openSource: (Track) -> Unit = {},
+    val playUnverified: (Track, List<Track>) -> Unit = play,
+    val searchOriginal: () -> Unit = {},
 )
 
 @Composable
@@ -58,26 +63,57 @@ fun LiquidSearchContent(
     modifier: Modifier = Modifier,
     cover: @Composable (String, Modifier) -> Unit = { url, mod -> Cover(url, mod) },
     listState: LazyListState = rememberLazyListState(),
-    trackRow: (@Composable (Track, List<Track>, Boolean) -> Unit)? = null,
+    trackRow: (@Composable (Track, List<Track>, Boolean, String?, () -> Unit) -> Unit)? = null,
 ) {
     val groups = remember(state.result.hits) { state.result.hits.groupBy { it.section } }
-    val queue = remember(state.result.hits) { state.result.hits.filterIsInstance<MusicSearchHit.Recording>().map { it.track } }
+    val queue = remember(state.result.hits) {
+        state.result.hits.filterIsInstance<MusicSearchHit.Recording>()
+            .filterNot { it.externalOnly || it.temporaryUnverified }.map { it.track }
+    }
     val row: @Composable (MusicSearchHit, Boolean) -> Unit = { hit, promoted ->
         when (hit) {
             is MusicSearchHit.Recording -> {
-                if (trackRow != null) trackRow(hit.track, queue, promoted)
-                else LiquidTrackListRow(hit.track, onPlay = { actions.play(hit.track, queue) }, onMore = null, cover = cover)
+                val status = when {
+                    hit.lyricsMatch && hit.temporaryUnverified -> "Найдено по тексту песни · аудио не проверено"
+                    hit.lyricsMatch -> "Найдено по тексту песни"
+                    hit.temporaryUnverified -> "Доступность аудио не подтверждена"
+                    else -> null
+                }
+                if (hit.externalOnly) {
+                    ListItem(
+                        headlineContent = { Text(hit.track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            val sourceName = if (hit.track.source == "hitmos") "Hitmos" else "LMusic"
+                            val label = listOf(hit.track.artist, sourceName).filter(String::isNotBlank).joinToString(" · ")
+                            Column {
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        },
+                        leadingContent = { cover(hit.track.coverUrl, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))) },
+                        trailingContent = { Text("Открыть сайт", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.clickable(role = Role.Button) { actions.openSource(hit.track) },
+                        colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    )
+                } else {
+                    val play = { if (hit.temporaryUnverified) actions.playUnverified(hit.track, queue) else actions.play(hit.track, queue) }
+                    if (trackRow != null) trackRow(hit.track, queue, promoted, status, play)
+                    else Column {
+                        LiquidTrackListRow(hit.track, onPlay = play, onMore = null, cover = cover)
+                        status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
             }
             is MusicSearchHit.Catalog -> SearchCatalogRow(hit.entry, promoted, cover) { actions.openCatalog(hit.entry) }
         }
     }
 
     Column(modifier.fillMaxSize()) {
-        SearchField(state.query, state.section == null, actions)
+        SearchField(state.query, actions)
         LazyColumn(
             Modifier.fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + chromeBottomPadding()),
         ) {
             if (state.offline) item(key = "offline") {
                 Text("Офлайн · музыка на устройстве", style = MaterialTheme.typography.bodySmall,
@@ -87,13 +123,34 @@ fun LiquidSearchContent(
                 searchLanding(state, actions, cover)
             } else {
                 val hits = if (state.section == null) state.result.hits else groups[state.section].orEmpty()
+                if (state.section == null) state.result.suggestedQuery?.let { suggestion ->
+                    item(key = "search-suggestion") {
+                        Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp)) {
+                            Text("Возможно, вы имели в виду: $suggestion", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            TextButton(actions.searchOriginal, Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Искать исходный запрос") }
+                        }
+                    }
+                }
+                state.result.warning?.let { warning ->
+                    item(key = "warning") {
+                        Column(Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }) {
+                            Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            TextButton(actions.retry, Modifier.heightIn(min = 48.dp)) { Text("Повторить поиск") }
+                        }
+                    }
+                }
                 if (state.section == null) {
-                    hits.firstOrNull()?.let { best ->
+                    val best = hits.firstOrNull()
+                    best?.let {
                         item(key = "best-heading") { LiquidSectionHeading("Лучший результат") }
                         item(key = "best") { row(best, true) }
                     }
                     SearchSection.entries.forEach { section ->
-                        val results = groups[section].orEmpty()
+                        val results = groups[section].orEmpty().filterNot { it == best }
                         if (results.isNotEmpty()) {
                             item(key = "heading:${section.name}") {
                                 Box(Modifier.padding(top = 8.dp)) {
@@ -110,15 +167,8 @@ fun LiquidSearchContent(
                 state.result.error?.let { error ->
                     item(key = "error") { EmptyState("Поиск не завершён", error, "Повторить", actions.retry) }
                 }
-                state.result.warning?.let { warning ->
-                    item(key = "warning") {
-                        Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp))
-                        TextButton(actions.retry) { Text("Повторить поиск") }
-                    }
-                }
                 if (!state.result.busy && state.result.error == null && hits.isEmpty()) item(key = "empty") {
-                    EmptyState("Ничего не найдено", if (state.section == null) "Попробуйте другое название или имя."
+                    EmptyState("Ничего не найдено", if (state.section == null) "Попробуйте другое название, имя или строку песни."
                         else "По этому запросу в разделе пока нет результатов.")
                 }
             }
@@ -138,36 +188,34 @@ private fun LazyListScope.searchRows(hits: List<MusicSearchHit>, row: @Composabl
 }
 
 @Composable
-private fun SearchField(query: String, editable: Boolean, actions: LiquidSearchActions) {
+private fun SearchField(query: String, actions: LiquidSearchActions) {
     val shape = RoundedCornerShape(14.dp)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(min = 50.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 52.dp)
             .clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .65f))
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f), shape)
             .padding(start = 14.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(LiquidIcons.Search, null, Modifier.size(22.dp))
-        if (editable) {
-            BasicTextField(query, actions.query, modifier = Modifier.weight(1f).padding(vertical = 12.dp)
-                .semantics { contentDescription = "Поиск музыки" }, singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { actions.submit(query) }),
-                decorationBox = { field ->
-                    Box {
-                        if (query.isBlank()) Text("Что хочешь послушать?", style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        field()
-                    }
-                },
-            )
-            if (query.isNotEmpty()) IconButton({ actions.query("") }) {
-                Icon(LiquidIcons.Close, "Очистить запрос", Modifier.size(20.dp))
-            }
-        } else Text(query, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(AppIcons.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        BasicTextField(query, actions.query, modifier = Modifier.weight(1f).padding(vertical = 12.dp)
+            .semantics { contentDescription = "Поиск музыки" }, maxLines = 3,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { actions.submit(query) }),
+            decorationBox = { field ->
+                Box {
+                    if (query.isBlank()) Text("Что хочешь послушать?", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    field()
+                }
+            },
+        )
+        if (query.isNotEmpty()) IconButton({ actions.query("") }) {
+            Icon(AppIcons.Close, "Очистить запрос", Modifier.size(20.dp))
+        }
     }
 }
 
@@ -176,26 +224,27 @@ private fun LazyListScope.searchLanding(
     actions: LiquidSearchActions,
     cover: @Composable (String, Modifier) -> Unit,
 ) {
-    item(key = "history-heading") {
-        LiquidSectionHeading("Недавно искали", "Очистить".takeIf { state.history.isNotEmpty() }, actions.clearHistory)
+    if (state.history.isNotEmpty()) item(key = "history-heading") {
+        LiquidSectionHeading("Недавно искали", "Очистить", actions.clearHistory)
     }
     items(state.history, key = { "history:$it" }) { query ->
         Row(Modifier.animateItem(LiquidItemIn, LiquidPlacement, LiquidItemOut).fillMaxWidth().heightIn(min = 52.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(LiquidIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
+                Icon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             IconButton({ actions.removeHistory(query) }) {
-                Icon(LiquidIcons.Close, "Удалить запрос «$query»", Modifier.size(19.dp))
+                Icon(AppIcons.Close, "Удалить запрос «$query»", Modifier.size(19.dp))
             }
         }
     }
-    if (state.history.isEmpty()) item(key = "no-history") { SearchHint("Здесь появятся ваши поисковые запросы.") }
-    item(key = "library-heading") { LiquidSectionHeading("Из вашей музыки") }
-    if (state.discoveries.isEmpty()) item(key = "no-music") { SearchHint("Добавьте музыку в библиотеку, чтобы видеть её здесь.") }
+    if (state.discoveries.isNotEmpty()) item(key = "library-heading") { LiquidSectionHeading("Из вашей музыки") }
+    if (state.history.isEmpty() && state.discoveries.isEmpty()) item(key = "search-hint") {
+        SearchHint("Введите название трека, альбома, имя артиста или строку песни.")
+    }
     items(state.discoveries.chunked(2), key = { "discovery:${it.first().id}" }) { pair ->
         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             pair.forEach { track ->
@@ -233,10 +282,19 @@ private fun SearchCatalogRow(hit: CatalogHit, promoted: Boolean, cover: @Composa
                 if (hit is CatalogArtist && hit.verified) VerifiedArtist(16.dp)
             }
             if (album != null && album.artistLabel.isNotBlank()) SearchCaption(album.artistLabel)
-            SearchCaption(if (album == null) "Исполнитель" else if (detail.isNotBlank()) detail else "Релиз")
+            SearchCaption(if (album == null) "Исполнитель · ${catalogSourceLabel(hit.key.source)}" else if (detail.isNotBlank()) detail else "Релиз")
         }
-        Icon(LiquidIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(AppIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+private fun catalogSourceLabel(source: String): String = when (source) {
+    "spotify" -> "Spotify"
+    "itunes" -> "iTunes"
+    "soundcloud" -> "SoundCloud"
+    "youtube" -> "YouTube Music"
+    "deezer" -> "Deezer"
+    else -> source
 }
 
 @Composable

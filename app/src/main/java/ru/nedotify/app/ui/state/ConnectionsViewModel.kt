@@ -8,6 +8,18 @@ import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.*
 
+internal data class PlaylistLinkState(
+    val link: String = "",
+    val preview: ParsedPlaylistPreview? = null,
+    val error: String? = null,
+    val checking: Boolean = false,
+    val submitting: Boolean = false,
+    val submitted: Boolean = false,
+    val platform: PlaylistPlatform? = null,
+    val extracted: Int = 0,
+    val requestId: String? = null,
+)
+
 class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
     val credentialDraft=CredentialDraft()
     val connections=repository.providers.status
@@ -31,14 +43,100 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     }
     fun configureSpotify(clientId:String)=task {repository.providers.configureSpotify(clientId)}
     private suspend fun requireOnline() {if(repository.preferences.appearance.first().offline)throw SourceFailure("Выключите офлайн-режим для подключения к сервису")}
-    internal suspend fun previewPlaylistLink(url: String): ParsedPlaylistPreview =
-        withTimeoutOrNull(45_000) { repository.playlistLinks.preview(url) }
-            ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
+    private val _playlistLink = MutableStateFlow(PlaylistLinkState(
+        link = savedState.get<String>("playlist_link").orEmpty(),
+        platform = PlaylistPlatform.entries.firstOrNull { it.name == savedState.get<String>("playlist_platform") },
+        requestId = savedState.get<String>("playlist_request"),
+        submitted = savedState.get<String>("playlist_request") != null,
+    ))
+    internal val playlistLink = _playlistLink.asStateFlow()
+    private var playlistLinkCheck: Job? = null
 
-    internal suspend fun importPlaylistLink(preview: ParsedPlaylistPreview) {
+    internal fun selectPlaylistPlatform(platform: PlaylistPlatform) {
+        if (_playlistLink.value.submitting || _playlistLink.value.submitted) return
+        editPlaylistLink("")
+        savedState["playlist_platform"] = platform.name
+        _playlistLink.value = PlaylistLinkState(platform = platform)
+    }
+
+    internal fun editPlaylistLink(link: String) {
+        if (_playlistLink.value.submitting) return
+        playlistLinkCheck?.cancel()
+        val clean = link.take(1_000)
+        savedState["playlist_link"] = clean
+        _playlistLink.value = PlaylistLinkState(link = clean, platform = _playlistLink.value.platform)
+    }
+
+    internal fun dismissPlaylistLink() {
+        if (_playlistLink.value.submitting) return
+        editPlaylistLink("")
+        savedState.remove<String>("playlist_platform")
+        savedState.remove<String>("playlist_request")
+        _playlistLink.value = PlaylistLinkState()
+    }
+
+    internal fun checkVkTrackList(text: String) {
+        val current = _playlistLink.value
+        if (current.platform != PlaylistPlatform.VK || current.submitting || current.submitted || current.checking) return
+        try {
+            val preview = parseVkTrackList(text.take(65_536))
+            _playlistLink.value = current.copy(preview = preview, extracted = preview.tracks.size, error = null)
+        } catch (error: SourceFailure) {
+            _playlistLink.value = current.copy(error = error.message)
+        }
+    }
+
+    internal fun checkPlaylistLink() {
+        val current = _playlistLink.value
+        if (current.platform == null || current.link.isBlank() || current.checking || current.submitting || current.submitted) return
+        val checking = current.copy(checking = true, preview = null, error = null, extracted = 0)
+        _playlistLink.value = checking
+        playlistLinkCheck = viewModelScope.launch {
+            try {
+                val preview = withTimeoutOrNull(45_000) {
+                    val job = currentCoroutineContext()[Job]
+                    repository.playlistLinks.preview(current.link, current.platform) { count ->
+                        if (job?.isActive == true) _playlistLink.update {
+                            if (it.checking && it.link == checking.link && it.platform == checking.platform) it.copy(extracted = count) else it
+                        }
+                    }
+                } ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
+                ensureActive()
+                _playlistLink.value = current.copy(preview = preview, error = null, extracted = preview.tracks.size)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ensureActive()
+                _playlistLink.value = current.copy(preview = null, error = (failure as? SourceFailure)?.message ?: "Не удалось проверить ссылку")
+            }
+        }
+    }
+
+    internal fun submitPlaylistLink() {
+        val current = _playlistLink.value
+        val preview = current.preview ?: return
+        if (current.checking || current.submitting || current.submitted) return
+        _playlistLink.value = current.copy(submitting = true, error = null)
+        viewModelScope.launch {
+            try {
+                val id = importPlaylistLink(preview)
+                savedState["playlist_link"] = ""
+                savedState["playlist_request"] = id
+                _playlistLink.value = current.copy(submitted = true, requestId = id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _playlistLink.value = current.copy(error = (failure as? SourceFailure)?.message
+                    ?: "Не удалось поставить импорт в очередь. Повторите попытку.")
+            }
+        }
+    }
+
+    private suspend fun importPlaylistLink(preview: ParsedPlaylistPreview): String {
         val id = stagePlaylist(app, preview)
         repository.preferences.queuePlaylistImport(id)
         if (!enqueueWelcomeWork(repository)) throw SourceFailure("Другой плейлист уже импортируется")
+        return id
     }
     fun beginSpotifyLogin()=task {requireOnline();events.openExternalUrl.emit(repository.providers.beginSpotifyLogin())}
     fun handleSpotifyRedirect(uri:String) {

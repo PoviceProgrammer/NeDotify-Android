@@ -124,7 +124,7 @@ class RiffDiscoveryAndSmartFixTest {
                     assertEquals("/tracks/999/related", req.url.encodedPath)
                     """
                     {"collection":[
-                      {"id":101,"title":"Fresh Horizon","duration":215000,"streamable":true,"permalink_url":"https://soundcloud.com/a/b","artwork_url":"https://i1.sndcdn.com/art1.jpg","user":{"username":"Aria"},"media":{"transcodings":[{"format":{"protocol":"progressive"}}]}},
+                      {"id":101,"title":"Fresh Horizon","duration":215000,"streamable":true,"permalink_url":"https://soundcloud.com/a/b","artwork_url":"https://i1.sndcdn.com/art1.jpg","user":{"username":"Aria"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/101","format":{"protocol":"progressive"}}]}},
                       {"id":102,"title":"Blocked Snip","duration":30000,"streamable":false,"user":{"username":"Locked"}}
                     ]}
                     """.trimIndent()

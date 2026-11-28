@@ -132,6 +132,14 @@ class MusicCatalogRepository internal constructor(
             .groupBy { it.albumIdentity() }.entries.take(100).map { (identity, rows) -> deviceRelease(identity, rows) }
     }
 
+    internal fun deviceSearchHits(artists: Collection<SearchTrack>, albums: Collection<SearchTrack>): List<CatalogHit> =
+        artists.filter { knownArtist(it.artist) }.map { row ->
+            val artist = row.artistIdentity()
+            CatalogArtist(artist.key(), artist.artist, row.coverUrl)
+        } + albums.filter { knownAlbum(it.album) }.map { row ->
+            deviceRelease(row.albumIdentity(), listOf(row)).copy(trackCount = null)
+        }
+
     private suspend fun deviceArtist(key: CatalogKey): Pair<DeviceArtist, List<SearchTrack>> {
         val matches = deviceRows { knownArtist(it.artist) }.groupBy { it.artistIdentity() }
         val entry = matches.entries.firstOrNull { it.key.key() == key } ?: throw SourceFailure("Исполнитель отсутствует на устройстве")

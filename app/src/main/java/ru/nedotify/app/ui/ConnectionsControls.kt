@@ -1,18 +1,14 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.password
@@ -99,10 +95,10 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
     }
     if(editor.isNotEmpty())LiquidAlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
         title={Text(if(editor=="spotify")"Настройка Spotify" else "Вход в Яндекс Музыку")},
-        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(editor=="spotify") {
                 Text("Укажите Client ID своего приложения в Spotify Developer Dashboard. В его настройках зарегистрируйте этот адрес возврата:",style=MaterialTheme.typography.bodySmall)
-                SelectionContainer {Text(AuthPkce.REDIRECT,style=MaterialTheme.typography.bodySmall)}
+                SelectionContainer {Text(AuthPkce.redirectUri(LocalContext.current),style=MaterialTheme.typography.bodySmall)}
                 Text("Вход откроется в браузере. Client secret не требуется. Доступ зависит от ограничений вашего приложения Spotify.",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             } else {
@@ -110,7 +106,7 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                 OutlinedTextField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
                     visualTransformation=if(revealed)VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),
-                    trailingIcon={IconButton({revealed=!revealed}){Icon(if(revealed)Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    trailingIcon={IconButton({revealed=!revealed}){Icon(if(revealed)AppIcons.Hide else AppIcons.Show,
                         if(revealed)"Скрыть токен" else "Показать токен")}},
                     // The field carries a secret: a screen reader must not read it aloud.
                     modifier=Modifier.fillMaxWidth().semantics {password()})
@@ -118,12 +114,12 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
             // A failed save is reported here: the dialog covers the panel.
             LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-        }},confirmButton={TextButton({
+        }},confirmButton={WindowAction({
             // The value is kept until the service has accepted it.
             val entered=value.trim();val service=editor
             revision=if(service=="yandex")status.yandexRevision else status.spotifyRevision
             saving=true
             if(service=="spotify")onConfigureSpotify(entered) else onSaveYandex(entered)
         },enabled=value.isNotBlank() && !status.busy){Text("Сохранить")}},
-        dismissButton={TextButton({editor="";value="";saving=false;revealed=false}){Text("Отмена")}})
+        dismissButton={WindowAction({editor="";value="";saving=false;revealed=false}){Text("Отмена")}})
 }

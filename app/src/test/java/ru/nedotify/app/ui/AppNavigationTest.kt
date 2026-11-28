@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppNavigationTest {
+    @Test fun switchingFromBottomSettingsRestoresThePreviousSectionHistory() {
+        val profile = AppNavigationState().open(AppDestination(AppPage.PROFILE))
+        val settings = profile.open(AppDestination(AppPage.SETTINGS))
+        assertEquals(profile, settings.selectChromeTab(RootTab.HOME))
+        assertEquals(profile.selectTab(RootTab.SEARCH), settings.selectChromeTab(RootTab.SEARCH))
+        assertEquals(profile, settings.selectChromeTab(RootTab.SEARCH).selectChromeTab(RootTab.HOME))
+    }
+
     @Test fun expandedSearchRestoresItsCategoryAndBackReturnsToOverview() {
         val root = AppNavigationState().openTabRoot(RootTab.SEARCH)
         val expanded = root.open(AppDestination(AppPage.SEARCH_RESULTS, filter = "ALBUMS"))

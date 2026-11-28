@@ -11,11 +11,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,13 +43,13 @@ class ProfilePlayerComponentsTest {
         var retries=0
         content {LyricsContent(LyricsState(trackId="same",error="Источник недоступен"),"same",0,100_000,true,Modifier.fillMaxSize(),{},{retries++})}
         compose.onNodeWithText("Источник недоступен").assertExists()
-        compose.onNodeWithText("Повторить").performClick()
+        compose.onNodeWithText("Повторить поиск").performClick()
         compose.runOnIdle {assertEquals(1,retries)}
     }
 
     @Test fun instrumentalStateIsDifferentFromMissingLyrics() {
         content {LyricsContent(LyricsState(trackId="same",instrumental=true),"same",0,100_000,true,Modifier.fillMaxSize(),{},{})}
-        compose.onNodeWithText("Без слов").assertExists()
+        compose.onNodeWithText("Инструментальный трек").assertExists()
         compose.onNodeWithText("Текст не найден").assertDoesNotExist()
     }
 
@@ -69,9 +72,9 @@ class ProfilePlayerComponentsTest {
         var liked=0
         content {MiniPlayerBar(NowPlaying(id="track",title="Трек",artist="Артист",playing=true,duration=100_000),40_000,false,{opened++},{toggled++},{liked++})}
         compose.onNodeWithContentDescription("Пауза").performClick()
-        compose.onNodeWithContentDescription("В избранное").assertDoesNotExist()
+        compose.onNodeWithContentDescription("В избранное").performClick()
         compose.onNodeWithContentDescription("Следующий трек").assertDoesNotExist()
-        compose.runOnIdle {assertEquals(1,toggled);assertEquals(0,liked);assertEquals(0,opened)}
+        compose.runOnIdle {assertEquals(1,toggled);assertEquals(1,liked);assertEquals(0,opened)}
         compose.onNodeWithText("Трек").performClick()
         compose.runOnIdle {assertEquals(1,opened)}
     }
@@ -89,6 +92,42 @@ class ProfilePlayerComponentsTest {
         compose.runOnIdle {assertEquals(1,toggled)}
     }
 
+    @Test fun coverSwipesSkipTracksInBothDirectionsAndRespectTheEndOfTheQueue() {
+        var previous = 0
+        var next = 0
+        val canSkipNext = mutableStateOf(true)
+        content {
+            val now = LiquidNativeFixtures.now().copy(canSkipNext = canSkipNext.value)
+            LiquidPlayerContent(now, false, {}, {}, { previous++ }, {}, { next++ }, {}, {}, {}, {},
+                timeline = {}, artworkPainter = LiquidNativeFixtures.painter())
+        }
+        val cover = compose.onNodeWithTag("liquid-full-artwork")
+        cover.performTouchInput { swipeLeft() }
+        cover.performTouchInput { swipeRight() }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(1, previous)
+            canSkipNext.value = false
+        }
+        cover.performTouchInput { swipeLeft() }
+        cover.performTouchInput { swipe(center, center.copy(x = center.x + 16)) }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(1, previous)
+        }
+    }
+
+    @Test fun fullPlayerKeepsTheSamePlayAndPauseTarget() {
+        val playing = mutableStateOf(false)
+        content { FullPlayerTransport(NowPlaying(id = "track", playing = playing.value), {}, {}, { playing.value = !playing.value }, {}, {}) }
+        val control = compose.onNodeWithTag("liquid-full-toggle")
+        val play = control.fetchSemanticsNode().boundsInRoot
+        assertEquals(play.width, play.height, .5f)
+        compose.onNodeWithContentDescription("Воспроизвести").performClick()
+        compose.onNodeWithContentDescription("Пауза").assertExists()
+        assertEquals(play, control.fetchSemanticsNode().boundsInRoot)
+    }
+
     @Test fun pausedBufferingMiniPlayerExposesPlayWithoutOpeningTheSheet() {
         var toggled=0;var opened=0
         content {MiniPlayerBar(NowPlaying(id="track",buffering=true,playWhenReady=false),0,false,{opened++},{toggled++},{})}
@@ -97,7 +136,7 @@ class ProfilePlayerComponentsTest {
     }
 
     @Test fun repeatedAndShuffledTransportModesAreExposedToAccessibility() {
-        content {PlayerTransport(NowPlaying(id="track",shuffle=true,repeat=1),{},{},{},{},{})}
+        content {FullPlayerTransport(NowPlaying(id="track",shuffle=true,repeat=1),{},{},{},{},{})}
         compose.onNodeWithContentDescription("Перемешивание").assertIsOn()
         compose.onNodeWithContentDescription("Режим повтора")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Один трек"))
@@ -106,7 +145,7 @@ class ProfilePlayerComponentsTest {
     @Test fun mediaPositionBeyondDurationCannotExposeAnOutOfRangeProgressBar() {
         content {MiniPlayerBar(NowPlaying(id="track",duration=10_000),50_000,false,{},{},{})}
         compose.onNodeWithContentDescription("Прогресс воспроизведения")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,ProgressBarRangeInfo(1f,0f..1f)))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo,ProgressBarRangeInfo(10_000f,0f..10_000f)))
     }
 
     @Test fun zeroBaselineDoesNotInventPercentageGrowth() {
@@ -171,15 +210,16 @@ class ProfilePlayerComponentsTest {
         compose.waitForIdle()
         compose.onNodeWithText("Начало").assertIsSelected()
 
-        // While playing at 2.0x speed, 400ms wall time advances 800ms -> 1800ms -> "Середина".
-        playing=true
-        compose.mainClock.advanceTimeBy(450L)
-        compose.waitForIdle()
-        compose.onNodeWithText("Середина").assertIsSelected()
-
-        // Pausing immediately freezes synchronization again.
-        playing=false
-        posState.longValue=1_400L
+        // A playing clock continually requests frames, so drive it with virtual time.
+        compose.mainClock.autoAdvance=false
+        try {
+            compose.runOnIdle {playing=true}
+            compose.mainClock.advanceTimeBy(450L)
+            compose.onNodeWithText("Середина").assertIsSelected()
+        } finally {
+            compose.runOnIdle {playing=false;posState.longValue=1_400L}
+            compose.mainClock.autoAdvance=true
+        }
         compose.mainClock.advanceTimeBy(600L)
         compose.waitForIdle()
         compose.onNodeWithText("Начало").assertIsSelected()
@@ -187,16 +227,22 @@ class ProfilePlayerComponentsTest {
 
     @Test fun lyricsRenderCleanlyOnNarrowAndWideViewports() {
         val lines=listOf(LrcLine(0L,"Короткая"),LrcLine(2_000L,"Очень длинная строка текста песни для проверки адаптации"))
-        for((w,h) in listOf(290 to 520,720 to 900)) {
-            compose.setContent {
-                CompositionLocalProvider(LocalGlass provides false) {
-                    MaterialTheme {
+        val sizes=listOf(290 to 520,720 to 900)
+        val size=mutableStateOf(sizes.first())
+        compose.setContent {
+            val (w,h)=size.value
+            CompositionLocalProvider(LocalGlass provides false,LocalDensity provides Density(1f)) {
+                MaterialTheme {
+                    key(w) {
                         Box(Modifier.requiredSize(w.dp,h.dp)) {
                             LyricsContent(LyricsState(trackId="size-$w",lines=lines),"size-$w",2_100L,10_000L,true,Modifier.fillMaxSize(),{},{})
                         }
                     }
                 }
             }
+        }
+        for((w,h) in sizes) {
+            compose.runOnIdle {size.value=w to h}
             compose.waitForIdle()
             val bounds=compose.onNodeWithText("Очень длинная строка текста песни для проверки адаптации").fetchSemanticsNode().boundsInRoot
             assertTrue("Line should fit inside ${w}dp width: $bounds",bounds.width>0f)

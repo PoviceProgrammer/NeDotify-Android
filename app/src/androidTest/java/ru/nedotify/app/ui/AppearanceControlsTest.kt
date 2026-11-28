@@ -61,7 +61,7 @@ class AppearanceControlsTest {
 
         compose.runOnIdle {assertEquals(Color(DesignTokens.Dark.background) to coverAccent,palette)}
         for ((label,id) in listOf("Светлая" to "light","Тёмная" to "dark","Material You" to "material","Обложка" to "artwork")) {
-            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithText(label).assertIsDisplayed().performClick()
             compose.waitUntil(5_000) {mode.get()==id}
             compose.onNodeWithText(label).assertIsSelected()
             compose.runOnIdle {
@@ -94,7 +94,7 @@ class AppearanceControlsTest {
         }
         compose.onNodeWithText("Светлая").assertIsSelected()
         compose.onNodeWithText("Фиолетовый").performScrollTo().assertIsSelected()
-        compose.onNodeWithText("Тёмная").performScrollTo().performClick()
+        compose.onNodeWithText("Тёмная").assertIsDisplayed().performClick()
         compose.runOnIdle {assertEquals("dark",mode);assertEquals("",accent)}
         compose.onNodeWithText("Мятный").performScrollTo().performClick()
         compose.runOnIdle {assertEquals("mint",accent);assertEquals("dark",mode)}
@@ -133,9 +133,9 @@ class AppearanceControlsTest {
             }}
         }
         compose.onNodeWithText("Обложка").assertIsSelected()
-        compose.onNodeWithText("Material You").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Material You").assertIsDisplayed().performClick().assertIsSelected()
         compose.runOnIdle {assertEquals("material",appearance.value.mode);assertEquals(0,accentChanges)}
-        compose.onNodeWithText("Обложка").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Обложка").assertIsDisplayed().performClick().assertIsSelected()
         compose.runOnIdle {assertEquals("artwork",appearance.value.mode);assertEquals("violet",appearance.value.accent)}
     }
 

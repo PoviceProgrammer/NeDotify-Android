@@ -1,11 +1,6 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,12 +20,12 @@ fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,o
         Text("Аудиофайлы и скачанная музыка в копию не входят. Локальные файлы на другом устройстве нужно выбрать заново.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedButton(onExport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
-            Icon(Icons.Outlined.SaveAlt,null)
+            Icon(AppIcons.Export,null)
             Spacer(Modifier.width(10.dp))
             Text("Сохранить копию")
         }
         OutlinedButton(onImport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
-            Icon(Icons.Outlined.Restore,null)
+            Icon(AppIcons.Restore,null)
             Spacer(Modifier.width(10.dp))
             Text("Восстановить из копии")
         }
@@ -48,7 +43,7 @@ fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,o
 @Composable
 fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:String?,onConfirm:()->Unit,onDismiss:()->Unit,notice:String="") {
     LiquidAlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Восстановить библиотеку?")},
-        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Данные копии будут объединены с библиотекой. Ваши треки и плейлисты сохранятся.")
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 BackupCount("Треков",summary.tracks)
@@ -68,8 +63,8 @@ fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:St
                 Text(status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite},style=MaterialTheme.typography.bodySmall)
             }
         }},
-        confirmButton={TextButton(onConfirm,enabled=!busy){Text("Объединить")}},
-        dismissButton={TextButton(onDismiss,enabled=!busy){Text("Отмена")}})
+        confirmButton={WindowAction(onConfirm,enabled=!busy){Text("Объединить")}},
+        dismissButton={WindowAction(onDismiss,enabled=!busy){Text("Отмена")}})
 }
 
 @Composable

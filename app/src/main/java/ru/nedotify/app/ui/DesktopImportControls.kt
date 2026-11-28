@@ -13,7 +13,7 @@ fun DesktopImportControls(busy:Boolean,onImport:(String)->Unit) {
     var closed by rememberSaveable {mutableStateOf(false)}
     Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text("Перенести библиотеку с ПК",style=MaterialTheme.typography.titleMedium)
-        Text("Можно выбрать БД и соответствующий файл -wal вместе. Выберите полную копию nedotify_storage.db после закрытия настольного плеера. Файл проверяется и открывается только для чтения.",
+        Text("Закройте настольный плеер, дождитесь его завершения и скопируйте nedotify_storage.db. В системном окне выберите этот файл. Приложение прочитает копию базы.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(origin,{origin=it.take(80)},label={Text("Имя источника, например «Домашний ПК»")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!busy)
         Text("Повторный перенос с того же ПК узнаётся по постоянному идентификатору внутри копии. Имя источника — только подпись для вас.",

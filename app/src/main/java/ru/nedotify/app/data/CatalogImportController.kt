@@ -15,7 +15,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class CatalogImportState(val provider:String="",val title:String="",val importing:Boolean=false,
     val paused:Boolean=false,val completed:Int=0,val total:Int=0,val unavailable:Int=0,
-    val error:String?=null,val message:String?=null,val errorCode:Int?=null)
+    val error:String?=null,val message:String?=null,val errorCode:Int?=null,val playlistId:String="",val processed:Int=0)
 
 /**
  * The import cannot go on: the service is unreachable, the account is gone or the
@@ -29,7 +29,7 @@ internal data class CatalogImportCheckpoint(val playlistId:String,val provider:S
     val items:List<CatalogTrack>,val next:Int=0,val accepted:Set<String> = emptySet(),val unavailable:Int=0,
     val createdAt:Long=System.currentTimeMillis()) {
     fun state(importing:Boolean=false,error:String?=null,message:String?=null,errorCode:Int?=null)=CatalogImportState(provider,title,
-        importing,!importing,accepted.size,items.size,unavailable,error,message,errorCode)
+        importing,!importing,accepted.size,items.size,unavailable,error,message,errorCode,playlistId,next)
 }
 
 internal interface CatalogImportJournal {

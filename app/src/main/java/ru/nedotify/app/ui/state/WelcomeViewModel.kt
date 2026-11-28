@@ -6,7 +6,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -26,7 +28,10 @@ internal data class WelcomeDraft(
     val checkingLink: Boolean = false,
     val submitting: Boolean = false,
     val submitError: String? = null,
-)
+) {
+    val canFinish: Boolean get() = step == LAST_WELCOME_STEP && artists.size >= MIN_FAVORITE_ARTISTS &&
+        !submitting && !checkingLink && (link.isBlank() || preview != null)
+}
 
 internal data class WelcomeArtistSearch(
     val query: String = "",
@@ -149,7 +154,13 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
         if (artists.size < MIN_FAVORITE_ARTISTS) return
         warmup = viewModelScope.launch {
             delay(350)
-            repository.discoveryEngine.warmStarterRecommendations(artists)
+            try {
+                repository.discoveryEngine.warmStarterRecommendations(artists)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("NeDotify", "Could not prefetch starter recommendations", failure)
+            }
         }
     }
 
@@ -186,10 +197,12 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
             try {
                 val preview = withTimeoutOrNull(45_000) { repository.playlistLinks.preview(current.link) }
                     ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
+                currentCoroutineContext().ensureActive()
                 edit { it.copy(preview = preview, checkingLink = false) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 edit { it.copy(linkError = (error as? SourceFailure)?.message ?: "Не удалось проверить ссылку", checkingLink = false) }
             }
         }
@@ -200,7 +213,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
 
     private fun submit(skip: Boolean, audioGranted: Boolean) {
         val current = _draft.value?.takeUnless { it.submitting } ?: return
-        if (!skip && (current.step != LAST_WELCOME_STEP || current.artists.size < MIN_FAVORITE_ARTISTS)) return
+        if (!skip && !current.canFinish) return
         // Set synchronously on Main, before launching any suspend work.
         _draft.value = current.copy(submitting = true, submitError = null)
         linkCheck?.cancel()
@@ -210,9 +223,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                     if (_gate.value == WelcomeGateState.SHOW_WIZARD) repository.preferences.markWelcomeSkipped()
                     warmup?.cancel()
                 } else {
-                    val request = try { current.preview?.let { stagePlaylist(app, it) } }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { events.postMessage("Не удалось сохранить плейлист для импорта"); null }
+                    val request = current.preview?.let { stagePlaylist(app, it) }
                     repository.preferences.applyWelcomeSetup(current.appearance, current.name, current.artists,
                         current.scan && audioGranted, request)
                     app.ioScope.launch {

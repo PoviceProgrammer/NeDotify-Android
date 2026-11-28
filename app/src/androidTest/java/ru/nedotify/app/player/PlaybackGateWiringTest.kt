@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -14,14 +15,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.nedotify.app.data.OfflineDownload
+import ru.nedotify.app.data.AudioSettings
 import ru.nedotify.app.data.Track
 
-/**
- * The wiring of the playback gate: the parts that need a real player.
- *
- * NOT EXECUTED in the repair environment (no device/emulator, and APK packaging
- * is forbidden). It must be run on a device or an emulator.
- */
+/** Tests the playback gate against two real Media3 player instances. */
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class PlaybackGateWiringTest {
@@ -59,6 +56,52 @@ class PlaybackGateWiringTest {
         deck.setMediaItems(listOf(item),0,0L)
         assertFalse(deck.playWhenReady)
         deck.release();scope.cancel()
+    }
+
+    @Test fun aSelectionStampReachesTheInstallGateAndStaysOutOfTheLiveQueue() = onMain {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        val deck=DualDeckPlayer(context,ExoPlayer.Builder(context).build(),ExoPlayer.Builder(context).build(),scope)
+        try {
+            val original=MediaItem.Builder().setMediaId("a").setUri("https://example.invalid/a.mp3").build()
+            val items=listOf(original).withPlaybackStartGeneration(12)
+            val serialized=MediaItem.fromBundle(items.single().toBundle())
+            assertEquals(12L,listOf(serialized).playbackStartGeneration())
+            var checked:Long?=null
+            deck.canStartPlayback={itemsToSet->checked=itemsToSet.playbackStartGeneration();false}
+            deck.setMediaItems(items,0,0L)
+            assertEquals(12L,checked)
+            val installed = checkNotNull(deck.active.currentMediaItem)
+            assertNull(listOf(installed).playbackStartGeneration())
+            assertEquals(original.mediaId, installed.mediaId)
+            assertEquals(original.localConfiguration, installed.localConfiguration)
+        } finally {deck.release();scope.cancel()}
+    }
+
+    @Test fun appendKeepsBothShuffleOrdersWithoutStoppingThePreparedStandby() = onMain {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        val first=ExoPlayer.Builder(context).build()
+        val second=ExoPlayer.Builder(context).build()
+        val deck=DualDeckPlayer(context,first,second,scope)
+        try {
+            val fixture=(0..3).map {index->
+                MediaItem.Builder().setMediaId("track-$index").setUri("asset:///track-$index.mp3").build()
+            }
+            deck.configure(AudioSettings(crossfadeSeconds=6))
+            val initial=intArrayOf(1,0)
+            first.setMediaItems(fixture.take(2))
+            first.shuffleModeEnabled=true
+            first.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(initial,2))
+            second.setMediaItems(fixture.take(2))
+            second.shuffleModeEnabled=true
+            second.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(initial,1))
+            second.prepare()
+            deck.appendMediaItems(fixture.drop(2))
+
+            val expected=intArrayOf(1,0,2,3)
+            assertArrayEquals(expected,DualDeckPlayer.shuffleTraversal(first))
+            assertArrayEquals(expected,DualDeckPlayer.shuffleTraversal(second))
+            assertNotEquals(androidx.media3.common.Player.STATE_IDLE,second.playbackState)
+        } finally {deck.release();scope.cancel()}
     }
 
     @Test fun theLiveQueueItemAlwaysCarriesAUri() {

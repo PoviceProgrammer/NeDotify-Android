@@ -34,9 +34,13 @@ data class ProviderConnectionStatus(val spotifyConfigured:Boolean=false,val spot
  */
 class ProviderConnections(
     private val store:ProviderSecretStore,http:OkHttpClient,
-    internal val endpoints:ProviderEndpoints=ProviderEndpoints(),private val now:()->Long=System::currentTimeMillis
+    internal val endpoints:ProviderEndpoints=ProviderEndpoints(),
+    private val spotifyRedirectUri: String = AuthPkce.REDIRECT,
+    private val now:()->Long=System::currentTimeMillis
 ) {
-    constructor(context:Context,http:OkHttpClient):this(SecureProviderStore(context.applicationContext),http)
+    constructor(context:Context,http:OkHttpClient):this(
+        SecureProviderStore(context.applicationContext), http, spotifyRedirectUri = AuthPkce.redirectUri(context)
+    )
     private val lock=Mutex()
     /**
      * The application scope. The token exchange and the token refresh outlive
@@ -192,6 +196,10 @@ class ProviderConnections(
         }
     }
     suspend fun initialize()=action {Unit}
+    internal suspend fun hasSpotifyConnection(): Boolean = withContext(Dispatchers.IO) {
+        load()
+        lock.withLock { token != null }
+    }
     suspend fun configureSpotify(value:String)=action {
         val id=AuthPkce.validateClientId(value)
         lock.withLock {
@@ -221,7 +229,7 @@ class ProviderConnections(
             store.write("spotify_pending",updated.json());pending=updated
         }
         endpoints.spotifyAuthorize.newBuilder().addQueryParameter("client_id",id)
-            .addQueryParameter("response_type","code").addQueryParameter("redirect_uri",AuthPkce.REDIRECT)
+            .addQueryParameter("response_type","code").addQueryParameter("redirect_uri",spotifyRedirectUri)
             .addQueryParameter("scope",AuthPkce.SCOPE).addQueryParameter("state",next.state)
             .addQueryParameter("code_challenge_method","S256").addQueryParameter("code_challenge",AuthPkce.challenge(next.verifier)).build().toString()
     }
@@ -250,7 +258,7 @@ class ProviderConnections(
         }
     }.also {it.start()}
     private suspend fun exchange(raw:String) {
-        val callback=AuthPkce.parse(raw)
+        val callback=AuthPkce.parse(raw, spotifyRedirectUri)
         // One exchange per callback: a repeated delivery of the same intent must
         // not spend the code a second time.
         spotifyExchange.run(SecretKeyRef(callback.state),scope) {exchangeRedirect(callback)}
@@ -280,7 +288,7 @@ class ProviderConnections(
     private suspend fun exchangeToken(awaiting:PendingSpotify,code:String) {
         val client=lock.withLock {clientId}
         val body=FormBody.Builder().add("client_id",client).add("grant_type","authorization_code")
-            .add("code",code).add("redirect_uri",AuthPkce.REDIRECT).add("code_verifier",awaiting.verifier).build()
+            .add("code",code).add("redirect_uri",spotifyRedirectUri).add("code_verifier",awaiting.verifier).build()
         val received=try {ProviderToken.response(ProviderPayload.json(network,Request.Builder().url(endpoints.spotifyToken).post(body).build()),now())}
         catch(error:SourceFailure){throw providerFailure("spotify",error)}
         lock.withLock {

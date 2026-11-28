@@ -1,5 +1,6 @@
 package ru.nedotify.app.ui
 
+import ru.nedotify.app.data.artworkModel
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color

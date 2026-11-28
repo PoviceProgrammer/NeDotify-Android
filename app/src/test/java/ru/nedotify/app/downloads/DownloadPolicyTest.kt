@@ -2,6 +2,9 @@ package ru.nedotify.app.downloads
 
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.data.MediaAccessFailure
+import ru.nedotify.app.data.SourceConnectionFailure
+import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
 
 /**
@@ -16,16 +19,17 @@ class DownloadPolicyTest {
     }
     @Test fun `a package that reached the declared total is complete`() {
         assertEquals(DownloadCompletion.Complete,downloadCompletion(5_000_000,5_000_000))
-        assertEquals(DownloadCompletion.Complete,downloadCompletion(5_000_000,6_000_000))
+        assertTrue(downloadCompletion(5_000_000,6_000_000) is DownloadCompletion.Incomplete)
     }
-    @Test fun `a package without a declared total still needs the size floor`() {
-        assertTrue(downloadCompletion(null,1_024) is DownloadCompletion.Incomplete)
-        assertTrue(downloadCompletion(null,1_024) is DownloadCompletion.Incomplete)
-        assertEquals(DownloadCompletion.Complete,downloadCompletion(null,MIN_DOWNLOAD_BYTES))
+    @Test fun `a complete short recording proceeds to audio validation`() {
+        assertEquals(DownloadCompletion.Complete, downloadCompletion(1_024, 1_024))
+        assertEquals(DownloadCompletion.Complete, downloadCompletion(null, 1_024))
+        assertTrue(downloadCompletion(1_024, 1_023) is DownloadCompletion.Incomplete)
+        assertTrue(downloadCompletion(null, 0) is DownloadCompletion.Incomplete)
     }
     @Test fun `a declared total of zero is no declaration at all`() {
-        assertEquals(DownloadCompletion.Complete,downloadCompletion(0,MIN_DOWNLOAD_BYTES))
-        assertEquals(DownloadCompletion.Complete,downloadCompletion(-1,MIN_DOWNLOAD_BYTES))
+        assertEquals(DownloadCompletion.Complete,downloadCompletion(0,1_024))
+        assertEquals(DownloadCompletion.Complete,downloadCompletion(-1,1_024))
     }
     @Test fun `the declared total is the size of the whole file`() {
         // Media3 reports the total content length of the resource
@@ -36,18 +40,16 @@ class DownloadPolicyTest {
         assertNull(expectedTotal(0))
         assertNull(expectedTotal(-1))
     }
-    @Test fun `an hls package must hold every segment of its manifest`() {
-        // 20 segments and the manifest itself: 21 resources.
-        assertEquals(DownloadCompletion.Complete,hlsCompletion(20,21,true))
-        // Three of the twenty segments: the package is truncated.
-        val truncated=hlsCompletion(20,4,true)
-        assertTrue(truncated is DownloadCompletion.Incomplete)
-        assertEquals("Файл загружен не полностью",(truncated as DownloadCompletion.Incomplete).reason)
-        // The resources are there, but one of them was never committed.
-        assertTrue(hlsCompletion(20,21,false) is DownloadCompletion.Incomplete)
-        // A manifest without segments is not a recording.
-        assertTrue(hlsCompletion(0,1,true) is DownloadCompletion.Incomplete)
+    @Test fun `a server retry date is honored on 429 and 503`() {
+        val now = java.time.Instant.parse("2026-11-26T08:00:00Z").toEpochMilli()
+        assertEquals(now + 600_000, downloadRetryNotBefore(SourceFailure("stop", 429, "600"), 429, now))
+        assertEquals(now + 600_000,
+            downloadRetryNotBefore(SourceFailure("unavailable", 503, "Thu, 26 Nov 2026 08:10:00 GMT"), 503, now))
+        assertNull(downloadRetryNotBefore(SourceFailure("unavailable", 500, "600"), 500, now))
+        assertNull(retryAfterTime("-600", now))
+        assertNull(retryAfterTime("999999999999999999", now))
     }
+
     @Test fun `a full disk is not a transient error`() {
         assertTrue(isDiskFull(IOException("write failed: ENOSPC (No space left on device)")))
         assertTrue(isDiskFull(IOException("outer",IOException("ENOSPC"))))
@@ -72,12 +74,34 @@ class DownloadPolicyTest {
         assertFalse(downloadRetry(diskFullFailure(),0,null))
         assertFalse(downloadRetry(IOException("ENOSPC"),0,null))
         // An expired signature is retried: a new attempt resolves a new one.
-        assertTrue(downloadRetry(ru.nedotify.app.data.SourceFailure("expired",401),0,401))
+        assertTrue(downloadRetry(IOException("Media3", MediaAccessFailure(401)),0,401))
+        assertFalse(downloadRetry(MediaAccessFailure(403),1,403))
+        assertFalse(downloadRetry(SourceFailure("Forbidden",403),0,403))
+        assertTrue(downloadRetry(SourceFailure("Rate limited",429),0,429))
         // A plain I/O error is retried while the budget lasts.
         assertTrue(downloadRetry(IOException("reset"),0,null))
         assertFalse(downloadRetry(IOException("reset"),3,null))
         // A failure that is neither is not retried.
         assertFalse(downloadRetry(IllegalStateException("other"),0,null))
+    }
+
+    @Test fun `network and invalid audio can retry while permanent source failures cannot`() {
+        assertTrue(downloadRetry(SourceConnectionFailure("Read failed", IOException()), 0, null))
+        val invalid = InvalidDownloadedAudio("Audio is truncated").apply { initCause(SourceFailure("Too short")) }
+        assertTrue(downloadRetry(invalid, 0, null))
+        assertFalse(downloadRetry(invalid, 3, null))
+        assertFalse(downloadRetry(IOException("Media3", SourceFailure("Unsupported URL")), 0, null))
+        assertFalse(downloadRetry(FreeSpaceUnknownException(), 0, null))
+    }
+
+    @Test fun `only new bytes extend the watchdog deadline`() {
+        val clock = DownloadProgressClock(1_000)
+        clock.onProgress(100, 10_000)
+        clock.onProgress(100, 60_000)
+        clock.onProgress(50, 65_000)
+        assertEquals(60_000L, clock.idleFor(70_000))
+        clock.onProgress(101, 71_000)
+        assertEquals(1_000L, clock.idleFor(72_000))
     }
     @Test fun `the free space probe refuses a download that cannot fit`() {
         assertTrue(freeSpaceSufficient(MIN_FREE_BYTES,MIN_FREE_BYTES))

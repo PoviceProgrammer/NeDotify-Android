@@ -1,28 +1,71 @@
 package ru.nedotify.app.ui.state
 
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.*
+import ru.nedotify.app.downloads.Downloads
 import ru.nedotify.app.ui.*
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class DownloadsViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
     private val downloadsManager get()=app.downloads
+    val exportMessages = downloadsManager.exportMessages
     val downloads=repository.dao.downloads().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
     val downloadStates=downloads.map {rows->rows.associate {it.download.trackId to it.download.state}}.distinctUntilChanged()
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
+    private val runningExports = downloadsManager.exportWork.map { work ->
+        work.filterNot { it.state.isFinished }.mapNotNull { info ->
+            info.tags.firstOrNull { it.startsWith(Downloads.EXPORT_TRACK_PREFIX) }
+                ?.removePrefix(Downloads.EXPORT_TRACK_PREFIX)?.let { it to info }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private fun isExporting(work: WorkInfo) =
+        work.state == WorkInfo.State.RUNNING && work.progress.getBoolean("exporting", false)
+    val exporting = runningExports.map { work -> work.firstOrNull { isExporting(it.second) }?.first }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val waitingForExport = runningExports.map { work -> work.filterNot { isExporting(it.second) }.map { it.first }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     init {viewModelScope.launch {downloadsManager.errors.collect(events::postMessage)}}
     fun download(track:Track)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.enqueue(track)}
     fun pauseDownload(id:String)=task {downloadsManager.pause(id)}
     fun resumeDownload(id:String)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.resume(id)}
+    fun exportDownload(id: String) = task {
+        events.requestNotifications.tryEmit(Unit)
+        downloadsManager.requestAudioExport(id)
+    }
+
+    fun downloadAudioFile(track: Track) = task {
+        events.requestNotifications.tryEmit(Unit)
+        val alreadySaved = repository.dao.download(track.id)?.state == "complete"
+        if (!alreadySaved) {
+            downloadsManager.enqueue(track)
+        }
+        downloadsManager.requestAudioExport(track.id)
+        if (!alreadySaved)
+            events.postMessage("Аудиофайл будет сохранён после загрузки. Ожидание можно отменить в разделе «Загрузки».")
+    }
+
+    fun cancelExportWait(id: String) = task { downloadsManager.cancelAudioExport(id) }
+
     fun removeDownload(id:String)=task {
         app.playbackConnection.prepareForOfflineRemoval(id)
-        downloadsManager.remove(id)
-        repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
-        events.postMessage("Скачанный файл удалён")
+        val generation = downloadsManager.remove(id) ?: return@task
+        val result = (withTimeoutOrNull(30_000) {
+            // A missing Room row is the successful result of removing a download.
+            val row = repository.dao.observeDownload(id)
+                .first { it == null || it.generation != generation || it.state != "removing" }
+            Result.success(row)
+        } ?: throw SourceFailure("Удаление занимает больше времени. Проверьте состояние в разделе «Загрузки»")).getOrThrow()
+        if (result == null) {
+            repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
+            events.postMessage("Скачанный файл удалён")
+        } else if (result.generation == generation) {
+            throw SourceFailure(result.error.ifBlank { "Не удалось удалить файл. Повторите удаление" })
+        }
     }
 }

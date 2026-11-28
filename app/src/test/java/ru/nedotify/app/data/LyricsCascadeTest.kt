@@ -130,11 +130,11 @@ class LyricsCascadeTest {
             server.dispatcher=object:Dispatcher(){override fun dispatch(request:RecordedRequest):MockResponse=when(request.requestUrl!!.encodedPath){
                 "/lrclib"->json(JSONArray().put(lrclib(duration=0,synced="[00:01]Слова")))
                 "/netease/search"->MockResponse().setBody("invalid JSON")
-                "/qq/search"->MockResponse().setBody("{}").setHeadersDelay(250,TimeUnit.MILLISECONDS)
+                "/qq/search"->MockResponse().setBody("{}").setHeadersDelay(2,TimeUnit.SECONDS)
                 else->MockResponse().setResponseCode(503)
             }}
             server.start()
-            val result=LyricsCascade(MusicNetwork(),endpoints(server),100).lookup(track,LyricsResult())
+            val result=LyricsCascade(MusicNetwork(),endpoints(server),1_000).lookup(track,LyricsResult())
             assertEquals("Слова",result.plain);assertTrue(result.lines.isEmpty())
         }
     }

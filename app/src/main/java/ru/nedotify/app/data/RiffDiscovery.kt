@@ -167,6 +167,7 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
         "soundcloud" -> repository.soundCloud.search(query)
         "youtube" -> repository.youtube.search(query)
         "yandex" -> repository.providers.yandex.search(query).map(repository.providers.yandex::playable)
+        "deezer", "spotify", "lmusic" -> repository.search(query, source)
         else -> emptyList()
     }
 

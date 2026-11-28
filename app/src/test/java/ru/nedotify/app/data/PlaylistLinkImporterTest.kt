@@ -12,6 +12,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaylistLinkImporterTest {
+    @Test fun vkAndYandexLinksAcceptKnownFormsOnly() {
+        assertEquals(PlaylistPlatform.VK, PlaylistLink.parse("https://vk.com/music/playlist/-12_34_abcd").platform)
+        assertEquals("/music/playlist/-12_34_abcd", (PlaylistLink.parse("https://vk.com/audio?z=audio_playlist-12_34_abcd") as PlaylistLink.Vk).url.encodedPath)
+        assertEquals(PlaylistLink.Yandex("users/test.user/playlists/103"), PlaylistLink.parse("https://music.yandex.ru/users/test.user/playlists/103"))
+        assertEquals(PlaylistLink.Yandex("playlist/b0a55e85-65c6-ce15-1478-6c693d6c525c"),
+            PlaylistLink.parse("https://music.yandex.ru/playlists/b0a55e85-65c6-ce15-1478-6c693d6c525c"))
+        assertThrows(SourceFailure::class.java) { PlaylistLink.parse("https://music.yandex.ru.fake.invalid/users/a/playlists/103") }
+    }
+
+    @Test fun extractsVkTracksAndReportsDeduplicatedCounts() {
+        val counts = mutableListOf<Int>()
+        val preview = parseVkPlaylist("""
+            <meta property="og:title" content="Подборка">
+            <div data-audio='[42,-1,null,"First","Artist",100]'></div>
+            <div data-audio='[42,-1,null,"First","Artist",100]'></div>
+            <div data-audio='[59,-1,null,"Second","Artist",110]'></div>
+        """.trimIndent(), counts::add)
+        assertEquals("Подборка", preview.title)
+        assertEquals(listOf("First", "Second"), preview.tracks.map { it.title })
+        assertEquals(listOf(1, 2), counts)
+        assertThrows(SourceFailure::class.java) { parseVkPlaylist("<html>Login required</html>") }
+    }
+
+    @Test fun parsesYandexGuestMetadataWithoutAccountDependentTracks() {
+        val preview = parsePublicYandexPlaylist("""{"result":{"title":"Guest","trackCount":2,"tracks":[
+            {"track":{"id":"123","title":"Song","artists":[{"name":"Artist"}]}},{"id":"456"}]}}""")
+        assertEquals("yandex-public", preview.tracks.single().provider)
+        assertEquals("Song", preview.tracks.single().title)
+        assertTrue(preview.warning.orEmpty().contains("1 из 2"))
+    }
     @Test fun youtubeShortLinkImportsOneVideoUnlessItIncludesAPlaylist() = runBlocking {
         val id = "Flb1BEM4f60"
         val link = PlaylistLink.parse("https://youtu.be/$id?si=shared") as PlaylistLink.YouTubeVideo

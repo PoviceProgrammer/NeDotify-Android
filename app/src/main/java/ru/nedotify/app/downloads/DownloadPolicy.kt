@@ -1,6 +1,11 @@
 package ru.nedotify.app.downloads
 
+import androidx.media3.datasource.HttpDataSource
+import ru.nedotify.app.data.MediaAccessFailure
+import ru.nedotify.app.data.SourceConnectionFailure
+import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Why a stream cannot be stored for offline playback.
@@ -39,11 +44,15 @@ sealed interface DownloadCompletion {
 /** The largest package the app stores. A recording beyond that is refused. */
 const val MAX_DOWNLOAD_BYTES: Long = 512L * 1024 * 1024
 
-/** The smallest file that can be a recording. Anything shorter is a fragment. */
-const val MIN_DOWNLOAD_BYTES: Long = 32L * 1024
-
 /** The free space a download needs before it may start. */
 const val MIN_FREE_BYTES: Long = 64L * 1024 * 1024
+
+/** Leave room for the library database and other writes while downloading. */
+internal const val DOWNLOAD_SPACE_RESERVE_BYTES = 32L * 1024 * 1024
+
+internal fun canContinueDownload(availableBytes: Long, declaredBytes: Long, receivedBytes: Long): Boolean =
+    availableBytes >= DOWNLOAD_SPACE_RESERVE_BYTES &&
+        (declaredBytes - receivedBytes).coerceAtLeast(0) <= availableBytes - DOWNLOAD_SPACE_RESERVE_BYTES
 
 /**
  * Whether the received bytes are the whole recording.
@@ -51,44 +60,25 @@ const val MIN_FREE_BYTES: Long = 64L * 1024 * 1024
  * The provider declares a total; the download may deliver less. A declared
  * total that is not reached means the package is truncated, and a package
  * that is published as complete is then played as if it ended — the user
- * hears a track that stops in the middle. A total that the provider did not
- * declare leaves only the size floor.
+ * hears a track that stops in the middle. The worker then checks for an audio
+ * track and validates its duration using the saved bytes.
  */
-fun downloadCompletion(declaredTotal: Long?, received: Long, minimumBytes: Long = MIN_DOWNLOAD_BYTES): DownloadCompletion {
-    if (received < minimumBytes) return DownloadCompletion.Incomplete("Источник вернул слишком короткий файл")
+fun downloadCompletion(declaredTotal: Long?, received: Long): DownloadCompletion {
+    if (received <= 0) return DownloadCompletion.Incomplete("Источник вернул пустой файл")
     if (declaredTotal != null && declaredTotal > 0 && received < declaredTotal)
         return DownloadCompletion.Incomplete("Файл загружен не полностью")
+    if (declaredTotal != null && declaredTotal > 0 && received > declaredTotal)
+        return DownloadCompletion.Incomplete("Размер скачанного файла не совпадает с ответом источника")
     return DownloadCompletion.Complete
 }
 
-/**
- * The verdict of an HLS package.
- *
- * The manifest is the contract of an HLS package: the offline playback reads
- * the manifest out of the cache and then every segment the manifest names.
- * A package whose segments are not all in the cache therefore breaks **in the
- * middle of the track** — the offline path has no upstream to fall back to,
- * and the missing segment is a cache miss.
- *
- * Two checks, because they fail for different reasons:
- *  * the **count** check — the package must hold at least one resource per
- *    segment of the manifest (plus the manifest itself). It cannot be fooled
- *    by a resource that was opened but not committed, and it does not depend
- *    on how a segment URL is spelled.
- *  * the **precise** check — every segment of the manifest must be in the
- *    cache under the key the downloader used.
- *
- * @param expectedSegments how many segments the manifest names.
- * @param cachedResources how many resources of the package are in the cache.
- * @param everyExpectedCommitted whether every segment of the manifest is
- *   committed to the cache.
- */
-fun hlsCompletion(expectedSegments: Int, cachedResources: Int, everyExpectedCommitted: Boolean): DownloadCompletion {
-    if (expectedSegments <= 0) return DownloadCompletion.Incomplete("В записи нет аудиофрагментов")
-    // The manifest itself is one of the resources of the package.
-    if (cachedResources < expectedSegments + 1) return DownloadCompletion.Incomplete("Файл загружен не полностью")
-    if (!everyExpectedCommitted) return DownloadCompletion.Incomplete("Файл загружен не полностью")
-    return DownloadCompletion.Complete
+internal fun audioDurationDefect(expectedMs: Long, actualMs: Long): String? = when {
+    actualMs <= 0 -> "Не удалось определить длительность скачанного аудио"
+    expectedMs > 0 && actualMs < expectedMs - maxOf(5_000L, expectedMs / 20) ->
+        "Скачанная запись короче трека из каталога"
+    expectedMs > 0 && actualMs > expectedMs * 1.25 + 5_000 ->
+        "Скачанная запись длиннее трека из каталога"
+    else -> null
 }
 
 /**
@@ -166,19 +156,40 @@ fun diskFullFailure(): IOException = DiskFullException(DISK_FULL_MESSAGE)
  */
 fun exceedsDownloadCeiling(committedBytes: Long): Boolean = committedBytes > MAX_DOWNLOAD_BYTES
 
+/** A repeated progress callback does not keep a stalled transfer alive. */
+internal class DownloadProgressClock(startedAt: Long) {
+    private data class Sample(val bytes: Long, val at: Long)
+    private val latest = AtomicReference(Sample(0, startedAt))
+
+    fun onProgress(bytes: Long, now: Long) {
+        latest.updateAndGet { sample ->
+            if (bytes > sample.bytes) Sample(bytes, maxOf(now, sample.at)) else sample
+        }
+    }
+
+    fun idleFor(now: Long): Long = now - latest.get().at
+}
+
+internal class InvalidDownloadedAudio(message: String) : IOException(message)
+
 /**
  * Whether the worker may try again.
  *
  * The decision is one function, so that it can be pinned: a full disk is
- * never retried, a source failure that carries a status (an expired
- * signature) is retried, and a plain I/O error is retried while the attempt
- * budget lasts.
+ * never retried. Authorization errors get a retry only at the media URL.
  */
-fun downloadRetry(error: Throwable, attempt: Int, status: Int?): Boolean = when {
-    isDiskFull(error)->false
-    // A source failure that carries a status is the signed URL expiring: a
-    // new attempt resolves a new one.
-    error is ru.nedotify.app.data.SourceFailure->status!=null && downloadCanRetry(attempt,status)
-    error is IOException->downloadCanRetry(attempt,status)
-    else->false
+fun downloadRetry(error: Throwable, attempt: Int, status: Int?): Boolean {
+    if (isDiskFull(error) || error is FreeSpaceUnknownException || !downloadCanRetry(attempt, status))
+        return false
+    val chain = generateSequence(error) { it.cause }.take(12)
+    if (status == 401 || status == 403) return chain.any {
+        it is MediaAccessFailure || it is HttpDataSource.InvalidResponseCodeException
+    }
+    if (error is InvalidDownloadedAudio) return true
+    val source = chain.filterIsInstance<SourceFailure>().firstOrNull()
+    return when {
+        source is SourceConnectionFailure -> true
+        source != null -> status != null
+        else -> error is IOException
+    }
 }

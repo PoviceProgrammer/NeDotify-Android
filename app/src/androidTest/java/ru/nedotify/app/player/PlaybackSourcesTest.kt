@@ -34,6 +34,31 @@ import java.util.concurrent.atomic.AtomicReference
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class PlaybackSourcesTest {
+    @Test fun renewedHlsManifestsBypassNormalizedSegmentCache() {
+        var manifestReads=0
+        val network=DataSource.Factory {
+            manifestReads++
+            ByteArrayDataSource("#EXTM3U\nsegment.aac?Signature=manifest-$manifestReads\n".toByteArray())
+        }
+        val cached=DataSource.Factory {ByteArrayDataSource("cached-segment".toByteArray())}
+        val factory=playbackHlsDataSources(network,cached)
+        fun read(type:Int,url:String):String {
+            val dataSource=factory.createDataSource(type)
+            try {
+                val size=dataSource.open(DataSpec(Uri.parse(url))).toInt()
+                val bytes=ByteArray(size)
+                assertEquals(size,dataSource.read(bytes,0,size))
+                return bytes.decodeToString()
+            } finally {dataSource.close()}
+        }
+
+        val manifest="https://synthetic.sndcdn.com/playlist.m3u8"
+        assertTrue(read(C.DATA_TYPE_MANIFEST,"$manifest?Signature=old").contains("manifest-1"))
+        assertTrue(read(C.DATA_TYPE_MANIFEST,"$manifest?Signature=new").contains("manifest-2"))
+        assertEquals("cached-segment",read(C.DATA_TYPE_MEDIA,"https://synthetic.sndcdn.com/segment.aac"))
+        assertEquals(2,manifestReads)
+    }
+
     @Test fun offlineDetachAcknowledgmentWaitsForTheRealLoaderToClose() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val leases=OfflineReadLeases()

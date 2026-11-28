@@ -68,6 +68,9 @@ object MediaHttp {
  */
 data class MediaSourceTag(val source: String)
 
+internal class MediaAccessFailure(status: Int) :
+    SourceFailure(mediaStatusMessage(status) ?: "Источник ограничил доступ к аудио", status)
+
 /**
  * Rejects a URL the source may not use, sends the headers the CDNs expect and
  * classifies the two status codes that mean "the signature is not usable any
@@ -94,7 +97,7 @@ class MediaPolicyInterceptor(private val policy: MediaHostPolicy) : Interceptor 
             response.close()
             // The classification must survive the trip through Media3: the
             // streaming path reports it, the download path retries on it.
-            throw SourceFailure(mediaStatusMessage(status) ?: "Источник ограничил доступ к аудио", status)
+            throw MediaAccessFailure(status)
         }
         return response
     }

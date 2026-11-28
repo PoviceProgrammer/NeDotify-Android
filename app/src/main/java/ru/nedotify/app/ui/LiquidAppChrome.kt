@@ -1,94 +1,176 @@
 package ru.nedotify.app.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import android.app.ActivityManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.content.getSystemService
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import ru.nedotify.app.ui.tokens.DesignTokens
+
+private val LocalChromeInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
+
+/** Clearance after the last scroll item, while the scroll viewport extends behind the panels. */
+@Composable
+internal fun chromeBottomPadding() = LocalChromeInsets.current.calculateBottomPadding()
 
 /** Actual application chrome, also rendered by isolated native screenshot fixtures. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boolean=true,canGoBack:Boolean=false,
-    onBack:()->Unit={},onProfile:()->Unit={},onTab:(RootTab)->Unit,
-    showProfile:Boolean=true,onSettings:(()->Unit)?=null,onPlayer:(()->Unit)?=null,
-    miniPlayer:@Composable ()->Unit={},snackbar:@Composable ()->Unit={},
-    insets:WindowInsets=WindowInsets.safeDrawing,modifier:Modifier=Modifier,content:@Composable ()->Unit) {
-    Scaffold(modifier.fillMaxSize(),containerColor=Color.Transparent,contentWindowInsets=insets,snackbarHost=snackbar,
-        topBar={LiquidReveal(showHeader) {Row(Modifier.testTag("liquid-header").fillMaxWidth().windowInsetsPadding(insets.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
-            .heightIn(min=61.dp).padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(canGoBack)IconButton(onBack){Icon(LiquidIcons.Back,"Назад")}
-            else if(title=="NeDotify")Icon(LiquidIcons.Wave,null,Modifier.size(24.dp))
-            LiquidSwap(title,Modifier.weight(1f).padding(start=if(title=="NeDotify")8.dp else 0.dp),label="header-title") { label ->
-                Text(label,style=if(label=="NeDotify")MaterialTheme.typography.titleLarge.copy(fontSize=21.sp) else MaterialTheme.typography.headlineMedium,
-                    fontWeight=FontWeight.Bold)
+fun LiquidAppChrome(
+    selectedTab: RootTab,
+    modifier: Modifier = Modifier,
+    title: String = "NeDotify",
+    showHeader: Boolean = true,
+    canGoBack: Boolean = false,
+    onBack: () -> Unit = {},
+    onProfile: () -> Unit = {},
+    onTab: (RootTab) -> Unit,
+    showProfile: Boolean = true,
+    onSettings: () -> Unit = {},
+    settingsSelected: Boolean = false,
+    miniPlayer: @Composable () -> Unit = {},
+    snackbar: @Composable () -> Unit = {},
+    insets: WindowInsets = WindowInsets.safeDrawing,
+    profileName: String = "",
+    performanceMode: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val palette = MaterialTheme.colorScheme
+    val gutter = DesignTokens.Spacing.lg.dp
+    val keyboardVisible = WindowInsets.isImeVisible
+    val context = LocalContext.current
+    val lowRam = remember(context) { context.getSystemService<ActivityManager>()?.isLowRamDevice == true }
+    val hazeState = remember { HazeState() }
+    val backdrop = if (LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current) {
+        remember(hazeState, lowRam) { ChromeBackdrop(hazeState, lowRam) }
+    } else null
+    Scaffold(
+        modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
+        contentColor = palette.onBackground,
+        contentWindowInsets = insets.union(WindowInsets.ime),
+        snackbarHost = snackbar,
+        topBar = {
+            LiquidReveal(showHeader) {
+                Row(
+                    Modifier.testTag("liquid-header").fillMaxWidth()
+                        .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .heightIn(min = 56.dp).padding(horizontal = gutter),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (canGoBack) IconButton(onBack) { Icon(AppIcons.Back, "Назад") }
+                    else if (title == "NeDotify") Icon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
+                    LiquidSwap(title, Modifier.weight(1f).padding(start = if (title == "NeDotify") 8.dp else 0.dp),
+                        label = "header-title") { label ->
+                        Text(label, style = if (label == "NeDotify") MaterialTheme.typography.titleLarge
+                            else MaterialTheme.typography.headlineMedium, color = palette.onBackground)
+                    }
+                    if (showProfile) IconButton(onProfile, Modifier.size(48.dp)
+                        .semantics { contentDescription = "Профиль" }) {
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(palette.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center) {
+                            val initial = profileName.trim().firstOrNull()?.uppercase()
+                            if (initial != null) Text(initial, style = MaterialTheme.typography.titleSmall, color = palette.onSurface)
+                            else Icon(AppIcons.Person, null, tint = palette.onSurface)
+                        }
+                    }
+                }
             }
-            onSettings?.let {action->IconButton(action){Icon(Icons.Outlined.Settings,"Настройки")}}
-            onPlayer?.let {action->IconButton(action){Icon(LiquidIcons.Music,"Открыть плеер")}}
-            if(showProfile)IconButton(onProfile,Modifier.size(48.dp).semantics {contentDescription="Профиль"}.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha=.22f))) {
-                Text("N",style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurface)
+        },
+        bottomBar = {
+            if (!keyboardVisible) Box(
+                Modifier.fillMaxWidth()
+                    .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CompositionLocalProvider(LocalChromeBackdrop provides backdrop) {
+                        miniPlayer()
+                        LiquidBottomNavigation(selectedTab, settingsSelected, onTab, onSettings)
+                    }
+                }
             }
-        }}},
-        bottomBar={Column(Modifier.fillMaxWidth().windowInsetsPadding(insets.only(WindowInsetsSides.Bottom+WindowInsetsSides.Horizontal))
-            .imePadding().padding(horizontal=18.dp,vertical=7.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            miniPlayer()
-            LiquidBottomNavigation(selectedTab,onTab)
-        }}) {padding->
-        Box(Modifier.testTag("liquid-content").padding(padding).consumeWindowInsets(padding).fillMaxSize()){content()}
+        },
+    ) { padding ->
+        val layoutDirection = LocalLayoutDirection.current
+        val edges = PaddingValues(
+            start = padding.calculateStartPadding(layoutDirection),
+            top = padding.calculateTopPadding(),
+            end = padding.calculateEndPadding(layoutDirection),
+            bottom = if (keyboardVisible) padding.calculateBottomPadding() else 0.dp,
+        )
+        Box(Modifier.fillMaxSize()
+            .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
+            .background(palette.background)) {
+            Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges).consumeWindowInsets(padding)) {
+                CompositionLocalProvider(LocalChromeInsets provides if (keyboardVisible) PaddingValues(0.dp) else padding) {
+                    content()
+                }
+            }
+        }
     }
 }
 
-private val liquidTabs=listOf(Triple(RootTab.HOME,"Главная",LiquidIcons.Home),Triple(RootTab.SEARCH,"Поиск",LiquidIcons.Search),Triple(RootTab.LIBRARY,"Библиотека",LiquidIcons.Library))
+private val liquidTabs = listOf(
+    Triple(RootTab.HOME, "Главная", AppIcons.Home),
+    Triple(RootTab.SEARCH, "Поиск", AppIcons.Search),
+    Triple(RootTab.LIBRARY, "Библиотека", AppIcons.Library),
+    Triple(null, "Настройки", AppIcons.Settings),
+)
 
 @Composable
-internal fun LiquidBottomNavigation(selected:RootTab,onSelect:(RootTab)->Unit) {
-    val barShape = RoundedCornerShape(32.dp)
-    val tabShape = RoundedCornerShape(26.dp)
+private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean, onSelect: (RootTab) -> Unit, onSettings: () -> Unit) {
     val palette = MaterialTheme.colorScheme
-    BoxWithConstraints(Modifier.testTag("liquid-navigation").fillMaxWidth()
-        .clip(barShape).background(palette.surface.copy(alpha=.94f))
-        .border(1.dp,palette.outline.copy(alpha=.34f),barShape)
-        .padding(horizontal=8.dp,vertical=5.dp)) {
-        val tabWidth=maxWidth/liquidTabs.size
-        val left by animateDpAsState(tabWidth*selected.ordinal,spring(dampingRatio=.83f,stiffness=390f),label="tab-indicator")
-        Box(Modifier.matchParentSize()) {
-            Box(Modifier.offset(x=left).width(tabWidth).fillMaxHeight().clip(tabShape)
-                .background(palette.primaryContainer))
-        }
-        Row(verticalAlignment=Alignment.CenterVertically) {
-        liquidTabs.forEach {(tab,label,icon)->
-            val active=selected==tab
-            val ink by animateColorAsState(if(active)palette.primary else palette.onSurfaceVariant,
-                tween(210,easing=LiquidEase),label="tab-icon-color")
-            val lift by animateDpAsState(if(active)(-1).dp else 0.dp,tween(235,easing=LiquidEase),label="tab-icon-lift")
-            Column(Modifier.weight(1f).heightIn(min=48.dp).clip(tabShape)
-                .semantics {this.selected=selected==tab}.clickable(role=Role.Tab,onClick={onSelect(tab)}).padding(vertical=5.dp),
-                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Icon(icon,null,Modifier.offset(y=lift).size(21.dp),tint=ink)
-                Text(label,fontSize=11.sp,lineHeight=14.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,fontWeight=if(selected==tab)FontWeight.SemiBold else FontWeight.Medium,
-                    color=if(selected==tab)palette.onSurface else palette.onSurfaceVariant)
+    val active = if (settingsSelected) null else selected
+    val selectedSlot = animateFloatAsState(liquidTabs.indexOfFirst { it.first == active }.toFloat(),
+        if (LocalReduceMotion.current) snap() else spring(dampingRatio = .86f, stiffness = 440f),
+        label = "chrome-selection")
+    ChromeGlass(30.dp, Modifier.testTag("liquid-navigation").fillMaxWidth().height(60.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
+            val slot = maxWidth / liquidTabs.size
+            val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+            Box(Modifier.fillMaxHeight().width(slot).graphicsLayer {
+                translationX = slot.toPx() * selectedSlot.value * direction
+            }.background(palette.onSurface.copy(alpha = .13f), CircleShape))
+            Row(Modifier.fillMaxSize().selectableGroup()) {
+                liquidTabs.forEach { (tab, label, icon) ->
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                        .selectable(selected = active == tab, role = Role.Tab,
+                            onClick = { if (tab == null) onSettings() else onSelect(tab) }),
+                        contentAlignment = Alignment.Center) {
+                        Icon(icon, label, Modifier.size(24.dp),
+                            tint = palette.onSurface.copy(alpha = if (active == tab) 1f else .84f))
+                    }
+                }
             }
-        }
         }
     }
 }

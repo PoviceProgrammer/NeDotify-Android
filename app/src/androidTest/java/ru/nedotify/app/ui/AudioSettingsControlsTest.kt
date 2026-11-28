@@ -1,17 +1,36 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.AudioSettings
+import ru.nedotify.app.data.AudioSettingsStore
+import ru.nedotify.app.data.PreferenceResets
 import ru.nedotify.app.player.AudioRuntimeStatus
 import kotlin.math.roundToInt
 
@@ -44,7 +63,7 @@ class AudioSettingsControlsTest {
         setSlider("Интенсивность: Пространственный звук", .65f)
         setSlider("Длительность плавного перехода", 8f)
         compose.onNodeWithContentDescription("Продолжать музыку").performScrollTo().performClick()
-        compose.onNodeWithText("128 МБ").performScrollTo().performClick()
+        compose.onNodeWithText("128 МБ").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
 
         compose.runOnIdle {
             val saved = settings.value
@@ -56,6 +75,41 @@ class AudioSettingsControlsTest {
             assertEquals(8, saved.crossfadeSeconds)
             assertNotEquals(AudioSettings().autoplay, saved.autoplay)
             assertEquals(128, saved.cacheLimitMb)
+        }
+    }
+
+    @Test fun touchingTheCacheChoicePersistsItAfterTheStoreReopens() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, "audio-control-${UUID.randomUUID()}.preferences_pb")
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        try {
+            val store = store(file, scope)
+            compose.setContent {
+                val settings by store.settings.collectAsState(AudioSettings())
+                val writes = rememberCoroutineScope()
+                NeDotifyTheme(true) {
+                    Column(Modifier.width(300.dp).verticalScroll(rememberScrollState())) {
+                        AudioSettingsControls(settings, { transform -> writes.launch { store.update(transform) } })
+                    }
+                }
+            }
+            compose.onNodeWithText("128 МБ").performScrollTo().assertIsDisplayed().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) { store.cacheLimit.value.megabytes == 128 }
+            compose.onNodeWithText("128 МБ").assertIsSelected()
+            runBlocking {
+                assertEquals(128, withTimeout(5_000) { store.settings.first().cacheLimitMb })
+                job.cancelAndJoin()
+                val reopened = SupervisorJob()
+                try {
+                    assertEquals(128, withTimeout(5_000) {
+                        store(file, CoroutineScope(reopened + Dispatchers.IO)).cacheLimitMb()
+                    })
+                } finally { reopened.cancelAndJoin() }
+            }
+        } finally {
+            runBlocking { job.cancelAndJoin() }
+            file.delete()
         }
     }
 
@@ -77,4 +131,8 @@ class AudioSettingsControlsTest {
         compose.onNodeWithContentDescription(label).performScrollTo().assertIsEnabled()
             .performSemanticsAction(SemanticsActions.SetProgress) { setProgress -> assertTrue(setProgress(value)) }
     }
+
+    private fun store(file: File, scope: CoroutineScope): AudioSettingsStore = AudioSettingsStore(
+        PreferenceDataStoreFactory.create(scope = scope, produceFile = { file }), PreferenceResets(), scope,
+    )
 }

@@ -62,7 +62,14 @@ class LiquidNativeScreenshotTest(private val screen:String,private val theme:Str
         @Parameterized.Parameters(name="{0}_{1}_font{2}")
         fun cases():List<Array<Any>> {
             val screens=listOf("home","library","playlists","playlist","search","player")
-            if(InstrumentationRegistry.getArguments().getString("compactMatrix")=="true")return screens.map {arrayOf<Any>(it,"artwork",1f)}
+            val arguments = InstrumentationRegistry.getArguments()
+            if (arguments.getString("playerOnly") == "true") {
+                return listOf(arrayOf<Any>("player", "artwork", 1f), arrayOf<Any>("player", "light", 1f))
+            }
+            if (arguments.getString("compactMatrix") == "true") {
+                val fontScale = arguments.getString("compactFontScale")?.toFloatOrNull() ?: 1f
+                return screens.map { arrayOf<Any>(it, "artwork", fontScale) }
+            }
             return screens.flatMap {screen->listOf("artwork","material","dark","light").map {theme->arrayOf<Any>(screen,theme,1f)}}+
                 screens.map {arrayOf<Any>(it,"artwork",2f)}+
                 listOf(arrayOf<Any>("mini-paused","artwork",1f),arrayOf<Any>("mini-playing","artwork",1f))
@@ -84,11 +91,12 @@ internal fun LiquidFixtureScene(screen:String,theme:String="artwork",fontScale:F
         LocalPowerSave provides false,LocalOffline provides true,LocalBackdrop provides haze) {
         NeDotifyTheme(dark,accent,artworkColor=tint) {
             Box(Modifier.requiredSize(fixtureWidth().dp,fixtureHeight().dp).testTag("liquid-native-canvas").background(MaterialTheme.colorScheme.background)) {
-                LiquidBackdrop(atmosphere,Modifier.fillMaxSize().hazeSource(haze),tint=tint,prominentArtwork=screen=="home" || screen=="player")
+                LiquidBackdrop(atmosphere, Modifier.fillMaxSize().hazeSource(haze), enabled = screen == "player",
+                    tint = tint, prominentArtwork = screen == "player")
                 if(screen=="player") {
                     val now=LiquidNativeFixtures.now()
                     LiquidPlayerContent(now,true,{}, {},{},{},{},{},{},{},{},
-                        timeline={PlayerTimelineContent(now.id,LiquidNativeFixtures.positionMs,now.duration,{})},
+                        timeline={PlayerTimelineContent(now.id,LiquidNativeFixtures.positionMs,now.duration,{},flatTrack=true)},
                         modifier=Modifier.fillMaxSize().windowInsetsPadding(WindowInsets(top=24.dp,bottom=24.dp)),
                         artworkPainter=LiquidNativeFixtures.painter(),sourceLabel="Из вашей музыки")
                 } else {
@@ -98,7 +106,7 @@ internal fun LiquidFixtureScene(screen:String,theme:String="artwork",fontScale:F
                         miniPlayer={MiniPlayerBar(LiquidNativeFixtures.now(playing=screen!="mini-paused"),LiquidNativeFixtures.positionMs,true,{},{},{},
                             artworkPainter=LiquidNativeFixtures.painter())}) {
                         when(screen) {
-                            "library"->LibraryOverview({})
+                            "library" -> LibraryOverview({}, LiquidNativeFixtures.playlists, {}, {}, LiquidNativeFixtures::Cover)
                             "playlists"->LiquidLibraryContent(LiquidNativeFixtures.library,LiquidLibraryActions({},{},{},{},{}),cover=LiquidNativeFixtures::Cover)
                             "playlist"->LiquidPlaylistContent(LiquidNativeFixtures.playlist,LiquidPlaylistActions({},{},{},{},download={},sort={},playTrack={},trackMore={}),cover=LiquidNativeFixtures::Cover)
                             "search"->LiquidSearchContent(LiquidSearchState(history=listOf("Liora Vale","Late Night Drive","Ocean Mind"),discoveries=LiquidNativeFixtures.tracks),

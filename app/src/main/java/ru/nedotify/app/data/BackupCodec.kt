@@ -418,6 +418,9 @@ object BackupCodec {
                 "youtube" -> if (!youtubeId.matches(track.sourceId) || track.id != "youtube:${track.sourceId}") fail("неверный идентификатор YouTube")
                 "soundcloud" -> if (!soundCloudId.matches(track.sourceId) || track.id != "soundcloud:${track.sourceId}") fail("неверный идентификатор SoundCloud")
                 "yandex" -> if (!yandexId.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
+                "deezer", "spotify", "lmusic" ->
+                    if (!validExtraTrackId(track.source, track.sourceId) || track.id != "${track.source}:${track.sourceId}")
+                        fail("неверный идентификатор источника")
                 else -> fail("неизвестный источник музыки")
             }
             if (track.sourceUrl != canonicalPage(track)) fail("небезопасная ссылка на источник")
@@ -450,6 +453,7 @@ object BackupCodec {
     }
 
     private fun canonicalPage(track: Track): String = when (track.source) {
+        "deezer", "spotify", "lmusic" -> extraTrackPage(track.source, track.sourceId, track.sourceUrl)
         "youtube" -> if (youtubeId.matches(track.sourceId)) "https://music.youtube.com/watch?v=${track.sourceId}" else ""
         "yandex" -> if (yandexId.matches(track.sourceId)) "https://music.yandex.ru/track/${track.sourceId}" else ""
         "soundcloud" -> runCatching {
@@ -465,6 +469,7 @@ object BackupCodec {
 
     private fun safeCover(value: String, source: String): String {
         if (value.isBlank() || source == "local") return ""
+        if (source in extraSearchSources) return extraTrackCover(source, value)
         return runCatching {
             val uri = URI(value)
             val host = uri.host?.lowercase(Locale.ROOT).orEmpty()

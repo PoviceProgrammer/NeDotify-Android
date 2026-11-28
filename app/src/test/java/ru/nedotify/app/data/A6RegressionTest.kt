@@ -194,7 +194,8 @@ class A6RegressionTest {
         assertEquals(true,SmartRules(favorite=true).requireFilter().favorite)
         val imported=song.copy(localUri="",source="soundcloud",importedDownloaded=true)
         val row=DiscoveryCandidate(imported)
-        assertEquals(listOf(imported),SmartPlaylistEngine.select(listOf(row),SmartRules(downloaded=true),System.currentTimeMillis()))
+        assertTrue(SmartPlaylistEngine.select(listOf(row),SmartRules(downloaded=true),System.currentTimeMillis()).isEmpty())
+        assertEquals(listOf(imported),SmartPlaylistEngine.select(listOf(row.copy(downloaded=true)),SmartRules(downloaded=true),System.currentTimeMillis()))
         assertTrue(DiscoveryRanking.select(listOf(row),emptySet(),20,System.currentTimeMillis(),true).isEmpty())
         assertEquals(artistKey("Ёлка"),artistKey(" елка "))
     }

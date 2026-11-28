@@ -1,10 +1,19 @@
 package ru.nedotify.app.player
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.hls.HlsDataSourceFactory
+
+/** A manifest embeds expiring segment URLs and must be fetched afresh. */
+@UnstableApi
+internal fun playbackHlsDataSources(network:DataSource.Factory,cached:DataSource.Factory)=
+    HlsDataSourceFactory {type->
+        (if(type==C.DATA_TYPE_MANIFEST)network else cached).createDataSource()
+    }
 
 /** Defers SimpleCache acquisition until loader.open(), and never caches the user's local media. */
 @UnstableApi

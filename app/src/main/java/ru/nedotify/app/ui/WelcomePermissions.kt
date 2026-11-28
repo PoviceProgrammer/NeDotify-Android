@@ -36,8 +36,7 @@ internal fun rememberWelcomePermissions(
     fun granted(permission: String) =
         ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
     fun notificationsEnabled() = NotificationManagerCompat.from(activity).areNotificationsEnabled()
-    val notificationPermission = Manifest.permission.POST_NOTIFICATIONS
-    val modern = Build.VERSION.SDK_INT >= 33
+    val notificationPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
     var audioAsked by rememberSaveable { mutableStateOf(false) }
     var notificationsAsked by rememberSaveable { mutableStateOf(false) }
     var audioGranted by remember { mutableStateOf(granted(audioPermission)) }
@@ -63,7 +62,7 @@ internal fun rememberWelcomePermissions(
     }
     val audioSettings = !audioGranted && (askedBefore || audioAsked) &&
         !activity.shouldShowRequestPermissionRationale(audioPermission)
-    val notificationSettings = !modern || (!notificationsGranted && notificationsAsked &&
+    val notificationSettings = notificationPermission == null || (!notificationsGranted && notificationsAsked &&
         !activity.shouldShowRequestPermissionRationale(notificationPermission))
     fun openSettings() = activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
         "package:${activity.packageName}".toUri()))
@@ -73,7 +72,7 @@ internal fun rememberWelcomePermissions(
             catch (_: Exception) { onError("Не удалось запросить доступ к аудиофайлам") }
         },
         requestNotifications = {
-            try { if (notificationSettings) openSettings() else notifications.launch(notificationPermission) }
+            try { if (notificationSettings) openSettings() else notificationPermission?.let(notifications::launch) }
             catch (_: Exception) { onError("Не удалось открыть настройки уведомлений") }
         },
     )

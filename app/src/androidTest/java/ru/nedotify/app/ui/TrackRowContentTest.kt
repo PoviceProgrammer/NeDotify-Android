@@ -1,9 +1,13 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.Playlist
@@ -15,6 +19,28 @@ class TrackRowContentTest {
     @get:Rule val compose=createComposeRule()
     private val track=Track("fixture:row","Трек для проверки","Исполнитель",source="soundcloud")
 
+    @Test fun onlyAnIntentionalRightSwipeQueuesTheTrackAndTheRowReturns() {
+        var plays = 0
+        var queued = 0
+        content(TrackRowUiState(track), TrackRowActions({ plays++ }, {}, {}, playNext = { queued++ }))
+        val row = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions))
+        val title = compose.onNodeWithText(track.title)
+        val initial = title.fetchSemanticsNode().boundsInRoot
+        row.performTouchInput { swipe(center, center.copy(x = center.x + width * .1f)) }
+        row.performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals(0, queued) }
+        row.performTouchInput { down(centerLeft + center / 4f); moveTo(centerRight - center / 4f) }
+        assertTrue(title.fetchSemanticsNode().boundsInRoot.left > initial.left)
+        compose.runOnIdle { assertEquals(0, queued) }
+        row.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(initial, title.fetchSemanticsNode().boundsInRoot)
+        compose.runOnIdle { assertEquals(1, queued); assertEquals(0, plays) }
+        compose.onNodeWithContentDescription("Действия с треком").performClick()
+        compose.onNodeWithText(PLAY_NEXT_LABEL).performClick()
+        compose.runOnIdle { assertEquals(2, queued); assertEquals(0, plays) }
+    }
+
     @Test fun menuFavoriteDoesNotAlsoPlayTheTrack() {
         var plays=0;var favorites=0
         content(TrackRowUiState(track),TrackRowActions({plays++},{favorites++},{}))
@@ -23,6 +49,28 @@ class TrackRowContentTest {
         compose.runOnIdle {assertEquals(0,plays);assertEquals(1,favorites)}
         compose.onNodeWithText(track.title).performClick()
         compose.runOnIdle {assertEquals(1,plays)}
+    }
+
+    @Test fun youtubeMenuOpensTheOriginalWithoutStartingLocalPlayback() {
+        val youtube = Track("youtube:TW9d8vYrVFQ", "Sky High", source = "youtube", sourceId = "TW9d8vYrVFQ")
+        var opened: String? = null
+        var plays = 0
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { opened = uri }
+        }
+        compose.setContent {
+            NeDotifyTheme(true) {
+                CompositionLocalProvider(LocalGlass provides false, LocalUriHandler provides handler) {
+                    TrackRowContent(TrackRowUiState(youtube), TrackRowActions({ plays++ }, {}, {}))
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Действия с треком").performClick()
+        compose.onNodeWithText("Открыть в YouTube").performClick()
+        compose.runOnIdle {
+            assertEquals("https://www.youtube.com/watch?v=TW9d8vYrVFQ", opened)
+            assertEquals(0, plays)
+        }
     }
 
     @Test fun completedDownloadCannotBeStartedAgainFromTheMenu() {

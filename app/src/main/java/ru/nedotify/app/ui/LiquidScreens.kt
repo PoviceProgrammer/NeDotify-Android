@@ -13,8 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -23,10 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -36,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.DailyMix
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 /** Pure screen inputs. Artwork always belongs to the represented track/playlist. */
 data class LiquidPlaylistCard(val id:String,val title:String,val trackCount:Int,val coverUrl:String="")
@@ -43,12 +41,15 @@ data class LiquidHomeState(
     val hero:Track?,val continueTracks:List<Track>,val quickPlaylists:List<LiquidPlaylistCard>,
     val favorites:List<Track>,val offlineCount:Int=0,val localCount:Int=0,
     val recommendations:List<Track> = emptyList(),val recommendationLoading:Boolean=false,val recommendationError:String?=null,
-    val dailyMixes:List<DailyMix> = emptyList(),val recommendationDescription:String=""
+    val dailyMixes:List<DailyMix> = emptyList(),val recommendationDescription:String="",
+    val currentTrack: NowPlaying? = null, val emptyLibrary: Boolean = false, val artworkBackground: Boolean = false,
 )
 data class LiquidHomeActions(
     val play:(Track,List<Track>)->Unit,val openPlaylist:(String)->Unit,val openLibrary:(String)->Unit,
     val onImport:()->Unit,val onSearch:()->Unit,val startFlow:()->Unit,val refreshRecommendations:(()->Unit)?=null,
-    val openMix:((DailyMix)->Unit)?=null
+    val openMix:((DailyMix)->Unit)?=null,
+    val openCurrent: () -> Unit = {},
+    val resumeCurrent: () -> Unit = {},
 )
 data class LiquidLibraryState(
     val playlists:List<LiquidPlaylistCard>,val sortLabel:String="Недавно созданные",val grid:Boolean=true
@@ -75,11 +76,11 @@ internal fun LiquidSectionHeading(title:String,action:String?=null,onAction:()->
 @Composable
 private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(0.dp)) {
-        Text(title,fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight(760),letterSpacing=(-.55).sp,
-            modifier=Modifier.padding(top=10.dp,bottom=10.dp,end=8.dp))
+        Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, end = 8.dp))
         if(action!=null)TextButton(onAction,Modifier.heightIn(min=48.dp),contentPadding=PaddingValues(start=8.dp,end=0.dp)) {
             Text(action,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(LiquidIcons.Chevron,null,Modifier.size(15.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(AppIcons.Chevron,null,Modifier.size(15.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -87,11 +88,21 @@ private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
 @Composable
 fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
-    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
-        item(key="return-label") {Text("Снова к любимому",fontSize=13.sp,fontWeight=FontWeight.SemiBold,
-            color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=1.dp,bottom=14.dp))}
-        item(key="hero") {LiquidSwap(state.hero,label="home-feature",contentKey={it?.id}) { track -> LiquidHomeHero(track,actions,cover) }}
-        item(key="quick-title") {Spacer(Modifier.height(14.dp));LiquidSectionHeading("Быстрый доступ")}
+    val gutter = DesignTokens.Spacing.lg.dp
+    val featuredId = state.currentTrack?.id ?: state.hero?.id
+    val recent = remember(state.continueTracks, featuredId) { state.continueTracks.filterNot { it.id == featuredId } }
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
+        if (featuredId != null) item(key = "hero") {
+            LiquidSectionHeading("Продолжить слушать")
+            LiquidHomeHero(state, actions, cover)
+        } else if (state.emptyLibrary) item(key = "empty") {
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Ваша музыка", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                Button(actions.onSearch, Modifier.heightIn(min = 48.dp)) { Text("Найти музыку") }
+                TextButton(actions.onImport, Modifier.heightIn(min = 48.dp)) { Text("Импортировать файлы") }
+            }
+        }
+        item(key="quick-title") {Spacer(Modifier.height(16.dp));LiquidSectionHeading("Быстрый доступ")}
         item(key="quick-grid") {
             val quick=state.quickPlaylists.take(3)
             val titles=quick.map {it.title}.toMutableList()
@@ -99,7 +110,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
             val clicks=quick.map {{actions.openPlaylist(it.id)}}.toMutableList()
             if(titles.size<3){titles+="Скачанные";covers+="";clicks+={actions.openLibrary("downloads")}}
             if(titles.size<3){titles+="На устройстве";covers+="";clicks+={actions.openLibrary("local")}}
-            if(titles.size<3){titles+="Найти музыку";covers+="";clicks+=actions.onSearch}
+            if(titles.size<3 && !state.emptyLibrary){titles+="Найти музыку";covers+="";clicks+=actions.onSearch}
             titles+="Любимые";covers+=state.favorites.firstOrNull()?.coverUrl.orEmpty();clicks+={actions.openLibrary("favorites")}
             val columns=if(LocalDensity.current.fontScale>=1.3f)1 else 2
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -111,23 +122,24 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                 }
             }
         }
-        if(state.continueTracks.isNotEmpty()) {
-            item(key="continue-title") {LiquidListItem {Spacer(Modifier.height(15.dp));LiquidSectionHeading("Продолжить слушать","Все"){actions.openLibrary("all")}}}
+        if(recent.isNotEmpty()) {
+            item(key="continue-title") {LiquidListItem {Spacer(Modifier.height(16.dp));LiquidSectionHeading("Недавние треки")}}
             item(key="continue-cards") {
                 LazyRow(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
-                    items(state.continueTracks.take(12),key={it.id}) {track->LiquidListItem {LiquidTrackCoverCard(track,{actions.play(track,state.continueTracks)},cover)}}
+                    items(recent.take(12),key={it.id}) {track->LiquidListItem {LiquidTrackCoverCard(track,{actions.play(track,state.continueTracks)},cover)}}
                 }
             }
         }
-        val hasRiffForYou=state.recommendations.isNotEmpty() || state.dailyMixes.isNotEmpty()
-        if(hasRiffForYou || state.recommendationLoading || state.recommendationError!=null || state.recommendationDescription.isNotBlank()) {
+        val hasRecommendations=state.recommendations.isNotEmpty() || state.dailyMixes.isNotEmpty()
+        if(hasRecommendations || state.recommendationLoading || state.recommendationError!=null || state.recommendationDescription.isNotBlank()) {
             item(key="discovery-title") {LiquidListItem {
                 Spacer(Modifier.height(15.dp))
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Для тебя",fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight(760),letterSpacing=(-.55).sp,modifier=Modifier.weight(1f).padding(vertical=10.dp))
+                    Text("Для тебя", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                     actions.refreshRecommendations?.let {refresh->
                         IconButton(refresh,enabled=!state.recommendationLoading,modifier=Modifier.size(48.dp)) {
-                            Icon(Icons.Outlined.Refresh,"Обновить «Для тебя»")
+                            Icon(AppIcons.Refresh,"Обновить «Для тебя»")
                         }
                     }
                 }
@@ -135,7 +147,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                     Text(state.recommendationDescription,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(bottom=8.dp))
                 }
             }}
-            if(hasRiffForYou) item(key="discovery-mixes") {
+            if(hasRecommendations) item(key="discovery-mixes") {
                 LazyRow(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
                     if(state.recommendations.isNotEmpty()) {
                         item(key="for-you-wave") {
@@ -178,41 +190,62 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
         state.recommendationError?.let {error->item(key="recommendation-error") { LiquidListItem {
             Text(error,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=12.dp))
         }}}
-        if(state.hero!=null)item(key="flow") {Spacer(Modifier.height(20.dp));
-            OutlinedButton(actions.startFlow,Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp)) {Icon(LiquidIcons.Shuffle,null,Modifier.size(19.dp));Spacer(Modifier.width(8.dp));Text("Мой микс")}}
-        if(state.hero==null)item(key="empty") {Spacer(Modifier.height(20.dp));EmptyState("Ваша музыка будет здесь","Добавьте аудиофайлы или найдите любимые треки.","Добавить файлы",actions.onImport)}
+        if(!state.emptyLibrary)item(key="flow") {Spacer(Modifier.height(20.dp));
+            OutlinedButton(actions.startFlow,Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp)) {Icon(AppIcons.Shuffle,null,Modifier.size(19.dp));Spacer(Modifier.width(8.dp));Text("Мой микс")}}
     }
 }
 
 @Composable
-private fun LiquidHomeHero(track:Track?,actions:LiquidHomeActions,cover:@Composable (String,Modifier)->Unit) {
-    val large=LocalDensity.current.fontScale>1f
-    Box(Modifier.fillMaxWidth().heightIn(min=193.dp)
-        .clip(RoundedCornerShape(17.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        if(track!=null)cover(track.coverUrl,Modifier.matchParentSize())
-        val scrim=listOf(Color(0xFF090D17).copy(alpha=.88f),Color(0xFF090C13).copy(alpha=.40f),Color.Transparent)
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(if(LocalLayoutDirection.current==LayoutDirection.Rtl)scrim.reversed() else scrim)))
-        Column(Modifier.fillMaxWidth().heightIn(min=193.dp).padding(start=17.dp,end=12.dp,top=17.dp,bottom=15.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
-            Text(if(track==null)"ТВОЯ МУЗЫКА" else "ИЗ ВАШЕЙ КОЛЛЕКЦИИ",fontSize=11.sp,lineHeight=13.sp,letterSpacing=2.sp,fontWeight=FontWeight.Bold,color=Color(0xFFE4DCE2))
-            Text(track?.title?:"Музыка для\nтвоего момента",fontSize=23.sp,lineHeight=27.sp,fontWeight=FontWeight(800),letterSpacing=(-.8).sp,
-                color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=190.dp).padding(top=16.dp,bottom=7.dp))
-            Text(track?.artist?:"Найдите любимое",fontSize=13.sp,lineHeight=16.sp,color=Color(0xFFD4CAD3),maxLines=1,overflow=TextOverflow.Ellipsis)
-            Spacer(Modifier.height(if(large)12.dp else 7.dp))
-            Button(onClick={if(track!=null)actions.play(track,listOf(track)) else actions.onSearch()},
-                modifier=Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(28.dp),contentPadding=PaddingValues(horizontal=15.dp,vertical=9.dp)) {
-                Icon(LiquidIcons.Play,null,Modifier.size(18.dp));Spacer(Modifier.width(7.dp));Text(if(track==null)"Найти музыку" else "Слушать",fontSize=13.sp,fontWeight=FontWeight.Bold)
-            }
+private fun LiquidHomeHero(state: LiquidHomeState, actions: LiquidHomeActions, cover: @Composable (String, Modifier) -> Unit) {
+    val current = state.currentTrack
+    val recent = state.hero
+    val title = (current?.title ?: recent?.title).orEmpty().ifBlank { "Без названия" }
+    val artist = (current?.artist ?: recent?.artist).orEmpty()
+    val artwork = (current?.artwork ?: recent?.coverUrl).orEmpty()
+    val opensPlayer = current?.let { it.playing || it.buffering && it.playWhenReady } == true
+    val label = when {
+        opensPlayer -> "Открыть плеер"
+        current != null -> "Продолжить воспроизведение"
+        else -> "Слушать $title"
+    }
+    val play: () -> Unit = {
+        when {
+            opensPlayer -> actions.openCurrent()
+            current != null -> actions.resumeCurrent()
+            recent != null -> actions.play(recent, state.continueTracks.ifEmpty { listOf(recent) })
+            else -> Unit
+        }
+    }
+    val palette = MaterialTheme.colorScheme
+    val showAtmosphere = state.artworkBackground && !LocalPowerSave.current
+    val atmosphere = rememberCoverAtmosphere(if (showAtmosphere) artwork else "")
+    val surface = atmosphere?.accent?.copy(alpha = .12f)?.compositeOver(palette.surface) ?: palette.surface
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 92.dp)
+            .clip(RoundedCornerShape(DesignTokens.Radius.medium.dp)).background(surface)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = play).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        cover(artwork, Modifier.size(64.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = contrastInk(surface, palette.onSurface),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (artist.isNotBlank()) Text(artist, style = MaterialTheme.typography.bodySmall,
+                color = contrastInk(surface, palette.onSurfaceVariant), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(palette.primary), contentAlignment = Alignment.Center) {
+            Icon(if (opensPlayer) AppIcons.Wave else AppIcons.Play, null, Modifier.size(20.dp), tint = palette.onPrimary)
         }
     }
 }
-
 
 @Composable
 private fun LiquidQuickAccess(title:String,url:String,modifier:Modifier,onClick:()->Unit,cover:@Composable (String,Modifier)->Unit) {
     Row(modifier.heightIn(min=57.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.72f))
         .clickable(role=Role.Button,onClick=onClick),verticalAlignment=Alignment.CenterVertically) {
         if(url.isNotBlank())cover(url,Modifier.size(55.dp))
-        else Box(Modifier.size(55.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {Icon(if(title=="Любимые")LiquidIcons.Favorite else LiquidIcons.Library,null,tint=MaterialTheme.colorScheme.primary)}
+        else Box(Modifier.size(55.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {Icon(if(title=="Любимые")AppIcons.Favorite else AppIcons.Library,null,tint=MaterialTheme.colorScheme.primary)}
         Text(title,fontSize=13.sp,lineHeight=16.sp,fontWeight=FontWeight.SemiBold,maxLines=3,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f).padding(start=10.dp,end=5.dp,top=8.dp,bottom=8.dp))
     }
 }
@@ -267,7 +300,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
     header:(@Composable ()->Unit)?=null,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     val columns=if(!state.grid || LocalDensity.current.fontScale>=1.6f)1 else 2
-    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),
+    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
         horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
         if (header != null) item(key="setup",span={GridItemSpan(maxLineSpan)}) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { header() }
@@ -275,10 +308,10 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
         item(key="tools",span={GridItemSpan(maxLineSpan)}) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 TextButton(actions.sort,contentPadding=PaddingValues(0.dp),modifier=Modifier.weight(1f).heightIn(min=48.dp)) {
-                    Icon(LiquidIcons.Sort,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.width(7.dp))
+                    Icon(AppIcons.Sort,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.width(7.dp))
                     Text(state.sortLabel,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(actions.toggleLayout,Modifier.size(48.dp)){Icon(LiquidIcons.Grid,if(state.grid)"Показать списком" else "Показать сеткой")}
+                IconButton(actions.toggleLayout,Modifier.size(48.dp)){Icon(AppIcons.Grid,if(state.grid)"Показать списком" else "Показать сеткой")}
             }
         }
         if(state.playlists.isEmpty())item(key="empty",span={GridItemSpan(maxLineSpan)}) {EmptyState("Пока нет плейлистов","Соберите любимую музыку в свой первый плейлист.","Создать плейлист",actions.create)}
@@ -292,38 +325,65 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                 }
             }
         }
-        item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {FilledIconButton(actions.create,Modifier.size(48.dp)){Icon(LiquidIcons.Plus,"Создать плейлист")}}}
+        item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {FilledIconButton(actions.create,Modifier.size(48.dp)){Icon(AppIcons.Plus,"Создать плейлист")}}}
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)},
     trackRow:(@Composable (Track,Int)->Unit)?=null) {
-    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp)) {
-        item(key="top") {Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically) {
-            IconButton(actions.back,Modifier.size(48.dp)){Icon(LiquidIcons.Back,"Все плейлисты")};Spacer(Modifier.weight(1f))
-            Text(if(state.smart)"Умный плейлист" else "Плейлист",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Spacer(Modifier.weight(1f))
-            IconButton(actions.more,Modifier.size(48.dp)){Icon(LiquidIcons.More,"Действия с плейлистом")}
-        }}
-        item(key="hero") {
-            val large=LocalDensity.current.fontScale>=1.6f
-            val details:@Composable ()->Unit={Column(Modifier.padding(if(large)0.dp else 15.dp)) {
-                Text(if(state.smart)"ПО ВАШИМ ПРАВИЛАМ" else "ТВОЙ ПЛЕЙЛИСТ",fontSize=10.sp,letterSpacing=1.8.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,fontWeight=FontWeight.Bold)
-                Text(state.name,fontSize=23.sp,lineHeight=26.sp,fontWeight=FontWeight(790),letterSpacing=(-.65).sp,modifier=Modifier.padding(top=9.dp,bottom=8.dp))
-                Text(trackCountLabel(state.tracks.size),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                val duration=state.tracks.sumOf {it.durationMs.coerceAtLeast(0)}
-                if(duration>0)Text("${duration/3_600_000} ч ${duration/60_000%60} мин",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            }}
-            if(large)Column(Modifier.padding(top=14.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {Box(Modifier.size(132.dp).clip(RoundedCornerShape(13.dp))){cover(state.coverUrl,Modifier.matchParentSize())};details()}
-            else Row(Modifier.fillMaxWidth().padding(top=14.dp),verticalAlignment=Alignment.CenterVertically) {Box(Modifier.size(132.dp).clip(RoundedCornerShape(13.dp))){cover(state.coverUrl,Modifier.matchParentSize())};Box(Modifier.weight(1f)){details()}}
+    val gutter = DesignTokens.Spacing.lg.dp
+    val duration = remember(state.tracks) { state.tracks.sumOf { it.durationMs.coerceAtLeast(0) } }
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
+        item(key = "top") {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(actions.back, Modifier.size(48.dp)) { Icon(AppIcons.Back, "Все плейлисты") }
+                Text(if (state.smart) "Умный плейлист" else "Плейлист", Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(actions.more, Modifier.size(48.dp)) { Icon(AppIcons.More, "Действия с плейлистом") }
+            }
         }
-        item(key="controls") {Row(Modifier.fillMaxWidth().padding(top=21.dp,bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            IconButton({actions.download?.invoke()},Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.5f)),enabled=actions.download!=null) {Icon(LiquidIcons.Download,"Скачать доступные треки плейлиста")}
-            IconButton(actions.shuffle,Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.5f)),enabled=state.tracks.isNotEmpty()) {Icon(LiquidIcons.Shuffle,"Слушать вперемешку",tint=if(state.shuffled)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)}
-            Spacer(Modifier.weight(1f))
-            Button(actions.play,enabled=state.tracks.isNotEmpty(),shape=RoundedCornerShape(30.dp),modifier=Modifier.heightIn(min=48.dp),contentPadding=PaddingValues(horizontal=18.dp)) {Icon(LiquidIcons.Play,null,Modifier.size(17.dp));Spacer(Modifier.width(4.dp));Text("Слушать",fontSize=13.sp,fontWeight=FontWeight.Bold)}
-        }}
+        item(key = "hero") {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                cover(state.coverUrl, Modifier.size(76.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(state.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(trackCountLabel(state.tracks.size), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (duration > 0) {
+                        val minutes = duration / 60_000 % 60
+                        val hours = duration / 3_600_000
+                        val time = when {
+                            hours > 0 -> "$hours ч $minutes мин"
+                            minutes > 0 -> "$minutes мин"
+                            else -> "${duration / 1000} с"
+                        }
+                        Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        item(key = "controls") {
+            FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Button(actions.play, enabled = state.tracks.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(AppIcons.Play, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Слушать")
+                }
+                IconButton(actions.shuffle, Modifier.size(48.dp), enabled = state.tracks.isNotEmpty()) {
+                    Icon(AppIcons.Shuffle, "Слушать вперемешку",
+                        tint = if (state.shuffled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton({ actions.download?.invoke() }, Modifier.size(48.dp), enabled = actions.download != null) {
+                    Icon(AppIcons.Download, "Скачать доступные треки плейлиста")
+                }
+            }
+        }
         item(key="tracks-heading") {LiquidSectionHeading("Треки","Сортировка",actions.sort)}
         if(state.loading)item(key="loading") {LinearProgressIndicator(Modifier.fillMaxWidth());Text(if(state.smart)"Подбираем треки…" else "Загружаем плейлист…",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=16.dp))}
         else if(state.tracks.isEmpty())item(key="empty") {EmptyState(
@@ -343,13 +403,16 @@ fun LiquidTrackListRow(track:Track,active:Boolean=false,number:Int?=null,onPlay:
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).clip(RoundedCornerShape(10.dp)).background(if(active)MaterialTheme.colorScheme.onSurface.copy(alpha=.065f) else Color.Transparent),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=60.dp).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(number!=null)Text(number.toString(),fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.width(26.dp))
+            if (active || number != null) Box(Modifier.width(24.dp)) {
+                if (active) Icon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                else Text(number.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))) {cover(track.coverUrl,Modifier.matchParentSize())}
             Column(Modifier.weight(1f).padding(start=10.dp,end=2.dp)) {
                 Text(track.title,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,color=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(track.artist,fontSize=13.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=4.dp))
             }
         }
-        if(onMore!=null)IconButton(onMore,Modifier.size(48.dp)) {Icon(LiquidIcons.More,"Действия с треком",Modifier.size(20.dp))}
+        if(onMore!=null)IconButton(onMore,Modifier.size(48.dp)) {Icon(AppIcons.More,"Действия с треком",Modifier.size(20.dp))}
     }
 }

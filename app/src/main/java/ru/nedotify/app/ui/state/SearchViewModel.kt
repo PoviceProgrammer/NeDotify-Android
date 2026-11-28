@@ -6,10 +6,11 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.CatalogKey
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class SearchViewModel(application: Application, savedState: SavedStateHandle) : FeatureViewModel(application, savedState) {
     private val requests = SearchRequestController(viewModelScope, savedState,
-        repository::searchEverywhere,
-        repository.preferences.appearance.map { it.offline })
+        { query, offline, originalOnly -> repository.searchEverywhere(query, offline, originalOnly) { app.downloads.storage.bytes(it) } },
+        repository.preferences.appearance.map { it.offline }, libraryChanges = repository.observeSearchLibrary())
     val query = requests.query
     val search = requests.state
     val offline = repository.preferences.appearance.map { it.offline }
@@ -19,6 +20,7 @@ class SearchViewModel(application: Application, savedState: SavedStateHandle) : 
     fun setQuery(value: String) = requests.setQuery(value)
     fun search(query: String) = requests.submit(query)
     fun retrySearch() = requests.retry()
+    fun searchOriginal() = requests.searchOriginal()
     suspend fun artist(key: CatalogKey) = repository.musicCatalog.artist(key)
     suspend fun artistReleases(key: CatalogKey) = repository.musicCatalog.artistReleases(key)
     suspend fun album(key: CatalogKey) = repository.musicCatalog.album(key)

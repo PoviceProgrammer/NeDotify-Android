@@ -21,6 +21,11 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     private class Flight(val token:Any,val task:Deferred<ResolvedStream>,var waiters:Int)
     private val inflight=mutableMapOf<String,Flight>()
     init {require(capacity>0);require(expiryMarginMs>=0)}
+    suspend fun hasFresh(id: String): Boolean = fresh(id) != null
+
+    internal suspend fun fresh(id: String): ResolvedStream? = lock.withLock {
+        values[id]?.takeIf { it.expiresAt > 0 && it.expiresAt - now() > expiryMarginMs }
+    }
     suspend fun invalidate(id:String) {
         val old=lock.withLock {values.remove(id);inflight.remove(id)}
         old?.task?.cancel()

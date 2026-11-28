@@ -38,4 +38,8 @@ fun legacyDownloadCacheKey(trackId: String, url: String): String =
  * the same way until the attempt budget is spent.
  */
 fun downloadCanRetry(attempt: Int, status: Int?, diskFull: Boolean = false): Boolean =
-    !diskFull && attempt < 3 && (status == null || status in listOf(401, 403, 408, 429) || status >= 500)
+    !diskFull && when (status) {
+        401, 403 -> attempt == 0
+        null, 408, 429, in 500..599 -> attempt < 3
+        else -> false
+    }

@@ -38,8 +38,7 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     fun favorite(track:Track)=task {repository.dao.favorite(track)}
     fun deleteTrack(track:Track)=task {
         app.playbackConnection.prepareForRemoval(track.id)
-        app.downloads.removeNow(track.id)
-        repository.deleteTrack(track.id)
+        app.downloads.deleteTrack(track.id)
         releaseDocumentIfUnused(track.localUri)
         events.postMessage("Трек удалён из библиотеки")
     }

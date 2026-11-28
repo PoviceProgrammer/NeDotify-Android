@@ -18,6 +18,7 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
     val uiEvents by lazy {ru.nedotify.app.ui.state.UiEvents()}
     /** One controller connection survives Activity and feature ViewModel recreation. */
     val playbackConnection by lazy {ru.nedotify.app.ui.state.PlaybackConnection(this)}
+    internal val playbackStartIntent = ru.nedotify.app.player.PlaybackStartIntent()
     /**
      * One database provider for both media caches.
      *
@@ -69,13 +70,14 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
     init {
         ioScope.launch {for(snapshot in queueWrites) {
             try {repository.preferences.saveQueue(snapshot)}
-            catch(error:java.io.IOException){Log.e("NeDotify","Queue checkpoint could not be saved",error)}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(error:Exception){Log.e("NeDotify","Queue checkpoint could not be saved",error)}
         }}
     }
     fun saveQueue(snapshot:String) {queueWrites.trySend(snapshot)}
     val repository:LibraryRepository by lazy {
         val database=Room.databaseBuilder(this,LibraryDatabase::class.java,"nedotify-android.db")
-            .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4).build()
+            .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4,LibraryDatabase.MIGRATION_4_5,LibraryDatabase.MIGRATION_5_6).build()
         LibraryRepository(this,database.library(),Preferences(this),MusicNetwork())
     }
 }

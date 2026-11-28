@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
+import java.util.concurrent.atomic.AtomicInteger
 
 class SoundCloudFormatTest {
     @Test fun resolverNeverFollowsTranscodingApiRedirectWithClientId()=runBlocking {
@@ -34,13 +35,15 @@ class SoundCloudFormatTest {
         } finally {scope.cancel()}
     }
 
-    @Test fun duplicateSearchResultsAreCollapsedBeforeTheyReachUiOrSearchCache()=runBlocking {
+    @Test fun malformedSearchIsNotCachedAndValidArraysAreDeduplicated()=runBlocking {
+        val searches = AtomicInteger()
         val network=MusicNetwork(OkHttpClient.Builder().addInterceptor {chain->
             val request=chain.request()
             val text=when(request.url.host) {
                 "soundcloud.com"->"<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
                 "a-v2.sndcdn.com"->"client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
-                else->"""{"collection":[{"id":123,"title":"Track","streamable":true},{"id":123,"title":"Track duplicate","streamable":true}]}"""
+                else -> if (searches.incrementAndGet() == 1) "{}" else
+                    """[{"id":123,"title":"Track","streamable":true},{"id":123,"title":"Track duplicate","streamable":true}]"""
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
                 .body(text.toResponseBody("application/json".toMediaType())).build()
@@ -48,9 +51,45 @@ class SoundCloudFormatTest {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         try {
             val client=SoundCloudClient(network,scope)
+            assertTrue(runCatching { client.search("track") }.exceptionOrNull() is SourceFailure)
             assertEquals(listOf("soundcloud:123"),client.search("track").map {it.id})
             assertEquals(listOf("soundcloud:123"),client.search("track").map {it.id})
+            assertEquals(2, searches.get())
         } finally {scope.cancel()}
+    }
+    @Test fun unavailableRecordingsAreOmittedFromBrowseAndCandidateSearch() = runBlocking {
+        val rows = """[
+            {"id":1,"title":"Preview","streamable":true,"policy":"SNIP"},
+            {"id":2,"title":"Blocked","streamable":true,"policy":"BLOCK"},
+            {"id":3,"title":"Snipped rendition","streamable":true,"policy":"ALLOW","media":{"transcodings":[
+                {"url":"https://api-v2.soundcloud.com/media/3","snipped":true,"format":{"protocol":"progressive"}}]}},
+            {"id":4,"title":"Full recording","streamable":true,"policy":"ALLOW","media":{"transcodings":[
+                {"url":"https://api-v2.soundcloud.com/media/4","format":{"protocol":"hls"}}]}},
+            {"id":5,"title":"Unknown until resolved","streamable":true}
+        ]""".trimIndent()
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val text = when {
+                request.url.host == "soundcloud.com" -> "<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
+                request.url.host == "a-v2.sndcdn.com" -> "client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
+                request.url.encodedPath == "/tracks/5/related" -> """{"collection":$rows}"""
+                request.url.encodedPath == "/tracks/1" -> """{"policy":"SNIP"}"""
+                else -> rows
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
+                .body(text.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            assertEquals(listOf("4", "5"), client.search("fixture").map { it.sourceId })
+            assertEquals(listOf("4", "5"), client.related("5").map { it.sourceId })
+            val error = runCatching { client.renditions(Track("soundcloud:1", "Preview", source = "soundcloud", sourceId = "1"), "high") }
+                .exceptionOrNull()
+            assertTrue(error is SourceFailure && error.message.orEmpty().contains("превью"))
+        } finally {
+            scope.cancel()
+        }
     }
     @Test fun transcodingEndpointMustBeHttpsAndSoundCloudOwned() {
         for(url in listOf("garbage","http://api.soundcloud.com/a","https://api.soundcloud.com.evil.test/a","https://user@api.soundcloud.com/a","https://api.soundcloud.com:444/a","https://127.0.0.1/a"))

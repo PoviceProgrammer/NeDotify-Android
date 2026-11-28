@@ -33,6 +33,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,7 +90,7 @@ class MainActivity:ComponentActivity() {
     private fun readOAuth(intent:Intent) {
         if(intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)return
         val uri=intent.data?:return
-        if(!AuthPkce.isRedirect(uri.toString()))return
+        if(!AuthPkce.isRedirect(uri.toString(), AuthPkce.redirectUri(this)))return
         whenReady {
             if(delivery.take(uri.toString()))connections.handleSpotifyRedirect(uri.toString())
             intent.data=null
@@ -98,6 +100,19 @@ class MainActivity:ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         readOAuth(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                events.openYouTubeOriginal.collect { url ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        events.postMessage("Не удалось открыть YouTube")
+                    } catch (_: SecurityException) {
+                        events.postMessage("Не удалось открыть YouTube")
+                    }
+                }
+            }
+        }
         setContent {
             val gate by welcome.gate.collectAsStateWithLifecycle()
             val draft by welcome.draft.collectAsStateWithLifecycle()
@@ -141,9 +156,9 @@ class MainActivity:ComponentActivity() {
                 uri?.let {whenReady {transfers.inspectBackup(it)}}
             }
             var desktopOrigin by rememberSaveable {mutableStateOf("")}
-            val desktopImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {uris->
+            val desktopImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
                 backupPickerOpen=false
-                if(uris.isNotEmpty())whenReady {transfers.inspectDesktopBackup(uris,desktopOrigin)}
+                if(uri!=null)whenReady {transfers.inspectDesktopBackup(listOf(uri),desktopOrigin)}
             }
             var avatarPickerOpen by rememberSaveable {mutableStateOf(false)}
             val avatar=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {uri->
@@ -207,7 +222,7 @@ class MainActivity:ComponentActivity() {
                 NeDotifyTheme(appearance,dark,dialogAtmosphere?.accent) {
                 LiquidAlertDialog(onDismissRequest={scanAccessDialog=false},title={Text("Доступ к музыке")},
                     text={Text(if(canRequest)"Разрешите доступ к аудио, чтобы найти музыку в хранилище. Отдельные файлы можно выбрать без этого разрешения." else "Android больше не показывает запрос. Разрешите доступ к музыке в настройках приложения или выберите отдельные файлы.")},
-                    confirmButton={TextButton({
+                    confirmButton={WindowAction({
                         scanAccessDialog=false
                         if(canRequest) {
                             try {permission.launch(musicPermission)}
@@ -215,7 +230,7 @@ class MainActivity:ComponentActivity() {
                         } else try {startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:$packageName".toUri()))}
                         catch(_:Exception) {events.message.value="Не удалось открыть настройки Android"}
                     }){Text(if(canRequest)"Разрешить" else "Настройки Android")}},
-                    dismissButton={TextButton({scanAccessDialog=false}){Text("Отмена")}})
+                    dismissButton={WindowAction({scanAccessDialog=false}){Text("Отмена")}})
                 }
             }
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
@@ -263,7 +278,7 @@ class MainActivity:ComponentActivity() {
                 else if (ready) Dialog(
                     onDismissRequest = welcome::skip,
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-                ) { WelcomeWizardScreen(welcome, current, welcomePermissions) }
+                ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true) }
             }
         }
     }
