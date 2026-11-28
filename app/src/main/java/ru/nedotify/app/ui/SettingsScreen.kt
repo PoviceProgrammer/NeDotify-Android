@@ -1,6 +1,7 @@
 package ru.nedotify.app.ui
 
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -42,7 +43,7 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { PageTitle("Настройки", "Настройте приложение под себя") }
         if (onReopenWelcome != null) item {
-            OutlinedButton(onReopenWelcome, Modifier.fillMaxWidth()) { Text("Пройти преднастройку заново") }
+            BrandedOutlinedButton(onReopenWelcome, Modifier.fillMaxWidth()) { Text("Пройти преднастройку заново") }
         }
         if (resets.isNotEmpty()) {
             item(key="preference-resets") {
@@ -59,7 +60,7 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
         item { SettingsHeading("Оформление") }
         item {
             val systemDark = isSystemInDarkTheme()
-            AppearanceControls(appearance, model::mode, {model.accent(it,systemDark)}, model::glass, model::background)
+            AppearanceControls(appearance, model::uiStyle, model::mode, {model.accent(it,systemDark)}, model::glass, model::background)
         }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
@@ -79,18 +80,18 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
         item { ConnectionsControls(connections, connectionsModel::configureSpotify, connectionsModel::beginSpotifyLogin, connectionsModel::saveYandexToken, connectionsModel::logoutProvider, connectionsModel::openCatalog,connectionsModel.credentialDraft) }
         item { CatalogImportSummary(connectionsModel) }
         if (onImportLink != null) item {
-            OutlinedButton(onImportLink, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
+            BrandedOutlinedButton(onImportLink, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
         }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingSwitch("Офлайн-режим", "Поиск в локальной библиотеке; воспроизведение файлов и завершённых загрузок", appearance.offline, model::offline)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
                 DownloadsSummary(downloadsModel)
-                TextButton(onImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(AppIcons.FolderOpen, null); Spacer(Modifier.width(10.dp)); Text("Выбрать аудиофайлы")
+                BrandedTextButton(onImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    AnimatedIcon(AppIcons.FolderOpen, null); Spacer(Modifier.width(10.dp)); Text("Выбрать аудиофайлы")
                 }
-                TextButton(onScan, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(AppIcons.MusicLibrary, null); Spacer(Modifier.width(10.dp)); Text("Найти музыку на устройстве")
+                BrandedTextButton(onScan, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    AnimatedIcon(AppIcons.MusicLibrary, null); Spacer(Modifier.width(10.dp)); Text("Найти музыку на устройстве")
                 }
             }
         }
@@ -101,7 +102,7 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
             Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("История поиска", style = MaterialTheme.typography.titleMedium)
                 Text("Сохранена только на этом устройстве: ${searches.size} запросов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton({ clearSearches = true }, enabled = searches.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Очистить историю поиска") }
+                BrandedOutlinedButton({ clearSearches = true }, enabled = searches.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Очистить историю поиска") }
             }
         }
         item {
@@ -128,10 +129,10 @@ internal fun CatalogImportSummary(model:ConnectionsViewModel) {
         Text("Добавлено ${state.completed}; недоступно ${state.unavailable}; всего ${state.total}",style=MaterialTheme.typography.bodySmall)
         LiquidReveal(state.error!=null) {Text(state.error.orEmpty(),color=MaterialTheme.colorScheme.error)}
         LiquidSwap(state.importing,label="import-action") { importing ->
-            if(importing)OutlinedButton(model::pauseCatalogImport) {Text("Приостановить импорт")}
-            else Button(model::resumeCatalogImport) {Text("Продолжить импорт")}
+            if(importing)BrandedOutlinedButton(model::pauseCatalogImport) {Text("Приостановить импорт")}
+            else BrandedButton(model::resumeCatalogImport) {Text("Продолжить импорт")}
         }
-        TextButton(model::discardCatalogImport) {Text("Завершить импорт, сохранив добавленное")}
+        BrandedTextButton(model::discardCatalogImport) {Text("Завершить импорт, сохранив добавленное")}
     }}
 }
 
@@ -151,16 +152,26 @@ private fun DownloadsSummary(model: DownloadsViewModel) {
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccent: (String) -> Unit, onGlass: (Boolean) -> Unit, onBackground: (Boolean) -> Unit) {
+fun AppearanceControls(appearance: Appearance, onUiStyle: (String) -> Unit, onMode: (String) -> Unit, onAccent: (String) -> Unit, onGlass: (Boolean) -> Unit, onBackground: (Boolean) -> Unit) {
     Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Тема приложения", style = MaterialTheme.typography.titleMedium)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая").forEach { (id, title) ->
-                FilterChip(appearance.mode == id || id=="material" && appearance.mode=="system", { onMode(id) },
-                    label = { Text(title) }, modifier = Modifier.heightIn(min=48.dp),
+        Text("Стиль интерфейса", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("classic" to "Классический", "branded" to "Фирменный").forEach { (id, title) ->
+                FilterChip(appearance.uiStyle == id, { onUiStyle(id) },
+                    label = { Text(title) }, modifier = Modifier.heightIn(min = 48.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer))
+            }
+        }
+        Text(if (appearance.uiStyle == "branded") "Авторские компоненты и анимации вместо Material." else "Стандартный вид приложения.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
+        Text("Тема приложения", style = MaterialTheme.typography.titleMedium)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая").forEach { (id, title) ->
+                BrandedChip(appearance.mode == id || id=="material" && appearance.mode=="system", { onMode(id) },
+                    label = { Text(title) }, modifier = Modifier.heightIn(min=48.dp))
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
@@ -173,7 +184,7 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
                 FilterChip(fixedTheme && appearance.accent == id, { onAccent(id) }, label = { Text(title) },modifier=Modifier.heightIn(min=48.dp),
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                    leadingIcon = { Icon(AppIcons.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.luminance() < .5f).first, modifier = Modifier.size(14.dp)) })
+                    leadingIcon = { AnimatedIcon(AppIcons.Circle, null, tint = themeAccentColors(id, MaterialTheme.colorScheme.background.luminance() < .5f).first, modifier = Modifier.size(14.dp)) })
             }
         }
         LiquidReveal(fixedTheme && appearance.accent == "system") { Text(
@@ -194,6 +205,6 @@ fun SettingSwitch(title: String, description: String, checked: Boolean, onChange
             Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked, onCheckedChange = null)
+        BrandedSwitch(checked, onCheckedChange = null)
     }
 }

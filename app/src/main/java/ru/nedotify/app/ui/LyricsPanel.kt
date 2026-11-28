@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -132,17 +131,17 @@ private fun LyricsHeader(
         Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onBack) { Icon(AppIcons.Back, "К плееру", Modifier.size(24.dp)) }
+        IconButton(onBack) { AnimatedIcon(AppIcons.Back, "К плееру", Modifier.size(24.dp)) }
         Text(
             "Текст песни",
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
             fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.titleMedium,
         )
-        IconButton(onQueue) { Icon(AppIcons.Queue, "Открыть очередь", Modifier.size(24.dp)) }
+        IconButton(onQueue) { AnimatedIcon(AppIcons.Queue, "Открыть очередь", Modifier.size(24.dp)) }
         Box {
             IconButton({ menu = true }) {
-                Icon(AppIcons.More, "Действия с текстом песни", Modifier.size(24.dp))
+                AnimatedIcon(AppIcons.More, "Действия с текстом песни", Modifier.size(24.dp))
             }
             LiquidMenu(menu, { menu = false }) {
                 LiquidMenuAction("Повторить поиск текста", { menu = false; onRetry() },
@@ -204,7 +203,7 @@ private fun LyricsPlaybackBar(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!compact) IconButton(onPrevious, enabled = hasTrack) {
-                    Icon(AppIcons.Previous, "Предыдущий трек", Modifier.size(20.dp))
+                    AnimatedIcon(AppIcons.Previous, "Предыдущий трек", Modifier.size(20.dp))
                 }
                 IconButton(onToggle, enabled = hasTrack) {
                     val pause = now.playing || now.buffering && now.playWhenReady
@@ -220,7 +219,7 @@ private fun LyricsPlaybackBar(
                     }
                 }
                 if (!compact) IconButton(onNext, enabled = now.canSkipNext) {
-                    Icon(AppIcons.Next, "Следующий трек", Modifier.size(20.dp))
+                    AnimatedIcon(AppIcons.Next, "Следующий трек", Modifier.size(20.dp))
                 }
             }
         }

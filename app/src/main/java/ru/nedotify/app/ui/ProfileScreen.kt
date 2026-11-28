@@ -1,6 +1,7 @@
 package ru.nedotify.app.ui
 
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 import androidx.compose.foundation.*
@@ -46,27 +47,27 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
             Column(Modifier.fillMaxWidth().padding(top=4.dp,bottom=6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Box(Modifier.size(132.dp),contentAlignment=Alignment.Center) {
                     Box(Modifier.size(120.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Blue.copy(alpha=.35f),Color(0xFF8951B5).copy(alpha=.38f)))).border(1.5.dp,Blue,CircleShape),contentAlignment=Alignment.Center) {
-                        Icon(AppIcons.Person,null,Modifier.size(62.dp),tint=MaterialTheme.colorScheme.onSurface)
+                        AnimatedIcon(AppIcons.Person,null,Modifier.size(62.dp),tint=MaterialTheme.colorScheme.onSurface)
                         if(profile.avatarUri.isNotBlank())AsyncImage(artworkModel(profile.avatarUri,false),"Фото профиля",Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
                             error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))
                     }
-                    FilledTonalIconButton(model::selectAvatar,Modifier.align(Alignment.BottomEnd).size(48.dp)) {Icon(AppIcons.Camera,"Выбрать фото профиля")}
+                    BrandedIconButton(model::selectAvatar,Modifier.align(Alignment.BottomEnd).size(48.dp),contentDescription="Выбрать фото профиля") {AnimatedIcon(AppIcons.Camera,null)}
                 }
-                if(profile.avatarUri.isNotBlank())TextButton(model::removeAvatar) {Text("Убрать фото профиля")}
+                if(profile.avatarUri.isNotBlank())BrandedTextButton(model::removeAvatar) {Text("Убрать фото профиля")}
                 Text(profile.name,style=MaterialTheme.typography.headlineMedium,modifier=Modifier.padding(top=10.dp),maxLines=3,overflow=TextOverflow.Ellipsis)
                 Text(profile.bio,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(top=4.dp))
-                TextButton({editing=true}) {Icon(AppIcons.Edit,null,Modifier.size(16.dp));Spacer(Modifier.width(6.dp));Text("Редактировать профиль")}
+                BrandedTextButton({editing=true}) {AnimatedIcon(AppIcons.Edit,null,Modifier.size(16.dp));Spacer(Modifier.width(6.dp));Text("Редактировать профиль")}
             }
         }
         item {
             LiquidSectionHeading("Статистика")
             Row(Modifier.padding(top=10.dp).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                ReportPeriod.entries.forEach {value->FilterChip(period==value,{model.selectReportPeriod(value)},label={Text(reportPeriodLabel(value))})}
+                ReportPeriod.entries.forEach {value->BrandedChip(period==value,{model.selectReportPeriod(value)},label={Text(reportPeriodLabel(value))})}
             }
         }
         if(state.busy) item(key="profile-loading") {
             Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().glass().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                LinearProgressIndicator(Modifier.fillMaxWidth());Text("Считаем время прослушивания…",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                BrandedLinearProgress(null, Modifier.fillMaxWidth());Text("Считаем время прослушивания…",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else if(state.error!=null) item(key="profile-error") {LiquidListItem {EmptyState("Статистика недоступна",state.error.orEmpty(),"Повторить",model::retryReport)}}
         else if(report!=null) {
@@ -107,7 +108,7 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                                     Text(ranked.track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelMedium)
                                     Text("${listeningTime(ranked.listenedMs)} · ${ranked.sessions} прослушиваний",color=Blue,style=MaterialTheme.typography.labelSmall)
                                 }
-                                Icon(AppIcons.PlayCircle,"Слушать ${ranked.track.title}",tint=Blue)
+                                AnimatedIcon(AppIcons.PlayCircle,"Слушать ${ranked.track.title}",tint=Blue)
                             }
                         }
                     }
@@ -148,7 +149,7 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
                     }
                 }
             }
-            if(report.history.size>historyLimit)item {OutlinedButton({historyLimit+=20},Modifier.fillMaxWidth()){Text("Показать ещё")}}
+            if(report.history.size>historyLimit)item {BrandedOutlinedButton({historyLimit+=20},Modifier.fillMaxWidth()){Text("Показать ещё")}}
         }
     }
     if(editing) {
@@ -160,10 +161,10 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
         LaunchedEffect(saving.revision) {if(saving.revision>startedAt)editing=false}
         LiquidAlertDialog(onDismissRequest={if(!saving.busy)editing=false},title={Text("Мой профиль")},text={
             Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name,{name=ProfileDraft.of(it,bio).name},label={Text("Имя")},enabled=!saving.busy,singleLine=true,modifier=Modifier.fillMaxWidth(),supportingText={Text("${name.length}/40")})
-                OutlinedTextField(bio,{bio=ProfileDraft.of(name,it).bio},label={Text("О себе")},enabled=!saving.busy,minLines=2,maxLines=4,modifier=Modifier.fillMaxWidth(),supportingText={Text("${bio.length}/160")})
+                BrandedField(name,{name=ProfileDraft.of(it,bio).name},label={Text("Имя")},enabled=!saving.busy,singleLine=true,modifier=Modifier.fillMaxWidth(),supportingText={Text("${name.length}/40")})
+                BrandedField(bio,{bio=ProfileDraft.of(name,it).bio},label={Text("О себе")},enabled=!saving.busy,singleLine=false,minLines=2,maxLines=4,modifier=Modifier.fillMaxWidth(),supportingText={Text("${bio.length}/160")})
                 (draft.error?:saving.error)?.let {Text(it,color=MaterialTheme.colorScheme.error,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                if(saving.busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(saving.busy)BrandedLinearProgress(null, Modifier.fillMaxWidth())
             }
         },confirmButton={WindowAction({model.updateProfile(draft.name,draft.bio)},enabled=draft.valid && !saving.busy){Text("Сохранить")}},dismissButton={WindowAction({editing=false},enabled=!saving.busy){Text("Отмена")}})
     }

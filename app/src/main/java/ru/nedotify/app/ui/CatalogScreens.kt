@@ -28,6 +28,9 @@ import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
 import ru.nedotify.app.ui.state.SearchViewModel
+import ru.nedotify.app.ui.style.controls.BrandedButton
+import ru.nedotify.app.ui.style.controls.BrandedLinearProgress
+import ru.nedotify.app.ui.style.controls.BrandedOutlinedButton
 
 @Composable
 internal fun albumColumns(width: Dp): Int {
@@ -110,7 +113,7 @@ internal fun ArtistScreen(
                                 Text(page.description, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
                                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Icon(AppIcons.Chevron, "Подробнее", Modifier.padding(start = 8.dp).size(24.dp))
+                            AnimatedIcon(AppIcons.Chevron, "Подробнее", Modifier.padding(start = 8.dp).size(24.dp))
                         }
                     }
                 }
@@ -170,7 +173,7 @@ private fun CatalogSearchLink(onSearch: () -> Unit) {
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(AppIcons.Search, null, Modifier.size(20.dp))
+            AnimatedIcon(AppIcons.Search, null, Modifier.size(20.dp))
             Text("Поиск в NeDotify", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -229,13 +232,14 @@ private fun AlbumHeader(page: AlbumPage, playback: PlaybackConnection, onArtist:
 @Composable
 private fun CatalogPlaybackButtons(label: String, tracks: List<Track>, playback: PlaybackConnection) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Button({ playback.playCollection(tracks) }, enabled = tracks.isNotEmpty()) {
-            Icon(AppIcons.Play, null, Modifier.size(18.dp))
+        BrandedButton({ playback.playCollection(tracks) }, enabled = tracks.isNotEmpty()) {
+            AnimatedIcon(AppIcons.Play, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(label)
         }
-        FilledTonalButton({ playback.playCollection(tracks, shuffled = true) }, enabled = tracks.size > 1) {
-            Icon(AppIcons.Shuffle, null, Modifier.size(18.dp))
+        // Secondary action: outlined keeps the filled/outlined hierarchy without a tonal variant.
+        BrandedOutlinedButton({ playback.playCollection(tracks, shuffled = true) }, enabled = tracks.size > 1) {
+            AnimatedIcon(AppIcons.Shuffle, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Перемешать")
         }
@@ -253,7 +257,7 @@ private fun LazyListScope.catalogTrackRows(tracks: List<Track>, library: Library
 }
 
 @Composable
-internal fun VerifiedArtist(size: Dp) = Icon(AppIcons.CheckCircle, "Подтверждённый исполнитель",
+internal fun VerifiedArtist(size: Dp) = AnimatedIcon(AppIcons.CheckCircle, "Подтверждённый исполнитель",
     Modifier.size(size), tint = MaterialTheme.colorScheme.primary)
 
 @Composable
@@ -305,6 +309,6 @@ private fun <T> rememberCatalogLoad(key: CatalogKey, load: suspend () -> T): Cat
 private fun CatalogStatus(load: CatalogLoad<*>, title: String) {
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         if (load.error != null) EmptyState(title, load.error, "Повторить", load.retry)
-        else LinearProgressIndicator(Modifier.fillMaxWidth())
+        else BrandedLinearProgress(null, Modifier.fillMaxWidth())
     }
 }

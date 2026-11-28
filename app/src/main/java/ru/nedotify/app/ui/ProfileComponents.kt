@@ -44,7 +44,7 @@ internal fun listeningTime(ms:Long):String {
 internal fun ProfileStatTile(title:String,value:String,icon:ImageVector,modifier:Modifier=Modifier,onClick:(()->Unit)?=null) {
     Column(modifier.glass(14.dp).then(if(onClick!=null)Modifier.clickable(onClick=onClick) else Modifier).padding(12.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        Icon(icon,null,tint=Blue,modifier=Modifier.size(27.dp))
+        AnimatedIcon(icon,null,tint=Blue,modifier=Modifier.size(27.dp))
         LiquidSwap(value,label="profile-stat") { count ->
             Text(count,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
         }
@@ -55,12 +55,12 @@ internal fun ProfileStatTile(title:String,value:String,icon:ImageVector,modifier
 @Composable
 internal fun ProfileShortcut(title:String,subtitle:String,icon:ImageVector,onClick:()->Unit) {
     Row(Modifier.fillMaxWidth().glass(14.dp).clickable(onClick=onClick).padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-        Icon(icon,null,tint=Blue,modifier=Modifier.size(27.dp))
+        AnimatedIcon(icon,null,tint=Blue,modifier=Modifier.size(27.dp))
         Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
             Text(title,style=MaterialTheme.typography.bodyMedium)
             Text(subtitle,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(AppIcons.Chevron,null,tint=MaterialTheme.colorScheme.onSurfaceVariant)
+        AnimatedIcon(AppIcons.Chevron,null,tint=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -38,13 +38,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import android.provider.Settings
 import ru.nedotify.app.data.AuthPkce
 import ru.nedotify.app.data.WelcomeGateState
 import ru.nedotify.app.ui.*
+import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.state.*
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -265,10 +264,10 @@ class MainActivity:ComponentActivity() {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                     Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         val error = startupError
-                        if (error == null) androidx.compose.material3.CircularProgressIndicator()
+                        if (error == null) BrandedSpinner()
                         else {
                             Text(error)
-                            TextButton(welcome::load) { Text("Повторить") }
+                            BrandedTextButton(welcome::load) { Text("Повторить") }
                         }
                     }
                 }

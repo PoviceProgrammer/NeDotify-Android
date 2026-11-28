@@ -35,6 +35,18 @@ html[data-theme="light"] {
   --motion-fast: 120ms;
   --motion-normal: 220ms;
   --motion-player: 300ms;
+  --motionBranded-press: 100ms;
+  --motionBranded-switch: 170ms;
+  --motionBranded-menu: 160ms;
+  --motionBranded-dialog: 200ms;
+  --motionBranded-state: 180ms;
+  --motionBranded-screen: 240ms;
+  --motionBranded-palette: 380ms;
+  --interaction-pressed-scale: 97;
+  --interaction-pressed-tint: 8;
+  --interaction-pressed-ms: 100;
+  --elevation-raised: 2px;
+  --elevation-overlay: 6px;
   --layout-rail-breakpoint: 600px;
   --layout-pane-breakpoint: 840px;
   --layout-touch-target: 48px;

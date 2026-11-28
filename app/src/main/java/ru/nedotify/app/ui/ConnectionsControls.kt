@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.AuthPkce
 import ru.nedotify.app.data.ProviderConnectionStatus
+import ru.nedotify.app.ui.style.controls.*
 
 /**
  * Whether the credential editor may close.
@@ -69,14 +70,14 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
             Text("Spotify · $message",modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})
         }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({value=status.spotifyClientId;editor="spotify";saving=false;revealed=false},enabled=!status.busy){Text("Client ID")}
+            BrandedOutlinedButton({value=status.spotifyClientId;editor="spotify";saving=false;revealed=false},enabled=!status.busy){Text("Client ID")}
             if(status.spotifyConnected) {
-                Button({onOpenCatalog("spotify")},enabled=!status.busy){Text("Коллекция")}
-                TextButton({onLogout("spotify")},enabled=!status.busy){Text("Выйти")}
-            } else Button(onBeginSpotify,enabled=status.spotifyConfigured && !status.busy){Text(if(status.spotifyPending)"Начать заново" else "Войти")}
+                BrandedButton({onOpenCatalog("spotify")},enabled=!status.busy){Text("Коллекция")}
+                BrandedTextButton({onLogout("spotify")},enabled=!status.busy){Text("Выйти")}
+            } else BrandedButton(onBeginSpotify,enabled=status.spotifyConfigured && !status.busy){Text(if(status.spotifyPending)"Начать заново" else "Войти")}
             // A started login can be abandoned: the pending login is dropped and
             // the account keeps its own state.
-            if(status.spotifyPending)TextButton({onLogout("spotify-login")},enabled=!status.busy){Text("Отменить вход")}
+            if(status.spotifyPending)BrandedTextButton({onLogout("spotify-login")},enabled=!status.busy){Text("Отменить вход")}
         }
         HorizontalDivider()
         val yandexState=if(status.yandexConnected)status.yandexName.ifBlank {"подключена"} else "не подключена"
@@ -85,11 +86,11 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(status.yandexConnected) {
-                Button({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
-                TextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
-            } else OutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
+                BrandedButton({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
+                BrandedTextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
+            } else BrandedOutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
         }
-        LiquidReveal(status.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        LiquidReveal(status.busy) { BrandedLinearProgress(null, Modifier.fillMaxWidth()) }
         LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
     }
@@ -100,14 +101,13 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                 Text("Укажите Client ID своего приложения в Spotify Developer Dashboard. В его настройках зарегистрируйте этот адрес возврата:",style=MaterialTheme.typography.bodySmall)
                 SelectionContainer {Text(AuthPkce.redirectUri(LocalContext.current),style=MaterialTheme.typography.bodySmall)}
                 Text("Вход откроется в браузере. Client secret не требуется. Доступ зависит от ограничений вашего приложения Spotify.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                BrandedField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             } else {
                 Text("Введите собственный OAuth-токен Яндекс Музыки. Пароль от аккаунта вводить не нужно. Доступ к полным записям зависит от аккаунта и подписки.",style=MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
+                BrandedField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
                     visualTransformation=if(revealed)VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),
-                    trailingIcon={IconButton({revealed=!revealed}){Icon(if(revealed)AppIcons.Hide else AppIcons.Show,
-                        if(revealed)"Скрыть токен" else "Показать токен")}},
+                    trailingIcon={BrandedIconButton({revealed=!revealed},contentDescription=if(revealed)"Скрыть токен" else "Показать токен"){AnimatedIcon(if(revealed)AppIcons.Hide else AppIcons.Show,null)}},
                     // The field carries a secret: a screen reader must not read it aloud.
                     modifier=Modifier.fillMaxWidth().semantics {password()})
             }

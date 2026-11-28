@@ -75,6 +75,24 @@
     "normal": 220,
     "player": 300
   },
+  "motionBranded": {
+    "press": 100,
+    "switch": 170,
+    "menu": 160,
+    "dialog": 200,
+    "state": 180,
+    "screen": 240,
+    "palette": 380
+  },
+  "interaction": {
+    "pressedScale": 97,
+    "pressedTint": 8,
+    "pressedMs": 100
+  },
+  "elevation": {
+    "raised": 2,
+    "overlay": 6
+  },
   "layout": {
     "railBreakpoint": 600,
     "paneBreakpoint": 840,

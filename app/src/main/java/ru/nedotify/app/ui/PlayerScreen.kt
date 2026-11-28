@@ -60,12 +60,12 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     onShuffle=playback::shuffle,onRepeat=playback::repeat)
             } else Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
                 Row(Modifier.fillMaxWidth().heightIn(min=62.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
-                    PlayerIconButton({onTab(0)}){Icon(AppIcons.Back,"К плееру")}
+                    PlayerIconButton({onTab(0)}){AnimatedIcon(AppIcons.Back,"К плееру")}
                     Text("Очередь",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                     PlayerIconButton({onTab(2)},enabled=now.id.isNotBlank()) {
-                        Icon(AppIcons.Lyrics,"Открыть текст")
+                        AnimatedIcon(AppIcons.Lyrics,"Открыть текст")
                     }
-                    PlayerIconButton(onClose){Icon(AppIcons.Close,"Свернуть плеер")}
+                    PlayerIconButton(onClose){AnimatedIcon(AppIcons.Close,"Свернуть плеер")}
                 }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     if(now.queue.isEmpty())item {EmptyState("Очередь пуста","Выберите трек в библиотеке или поиске")}
@@ -79,7 +79,7 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                                 androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).clickable(onClickLabel="Слушать "+item.title){playback.queueIndex(index)}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Box(Modifier.width(26.dp),contentAlignment=Alignment.Center) {
-                                    if(active)Icon(AppIcons.Wave,"Текущий трек",tint=Blue,modifier=Modifier.size(18.dp))
+                                    if(active)AnimatedIcon(AppIcons.Wave,"Текущий трек",tint=Blue,modifier=Modifier.size(18.dp))
                                     else Text((index+1).toString(),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Cover(item.artwork,Modifier.size(44.dp))
@@ -93,7 +93,7 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                                 }
                             }
                             Box {
-                                IconButton({menu=true},Modifier.size(48.dp)){Icon(AppIcons.More,"Действия в очереди: "+item.title)}
+                                IconButton({menu=true},Modifier.size(48.dp)){AnimatedIcon(AppIcons.More,"Действия в очереди: "+item.title)}
                                 LiquidMenu(menu,{menu=false}) {
                                     LiquidMenuHeader(item.title, item.artist, artwork = item.artwork)
                                     LiquidMenuAction("Выше", {menu=false;playback.moveQueueItem(index,index-1)}, AppIcons.ArrowUp, enabled = index>0)
@@ -125,9 +125,9 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
         val tile=Modifier.size(width=slotSize,height=48.dp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             IconToggleButton(now.shuffle,{onShuffle()},tile,enabled=hasTrack) {
-                Icon(AppIcons.Shuffle,"Перемешивание",Modifier.size(23.dp),tint=if(now.shuffle)palette.primary else palette.onSurfaceVariant)
+                AnimatedIcon(AppIcons.Shuffle,"Перемешивание",Modifier.size(23.dp),tint=if(now.shuffle)palette.primary else palette.onSurfaceVariant)
             }
-            IconButton(onPrevious,tile,enabled=hasTrack){Icon(AppIcons.Previous,"Предыдущий трек",Modifier.size(24.dp),tint=palette.onSurface)}
+            IconButton(onPrevious,tile,enabled=hasTrack){AnimatedIcon(AppIcons.Previous,"Предыдущий трек",Modifier.size(24.dp),tint=palette.onSurface)}
             Box(Modifier.size(centerWidth, 48.dp).testTag("liquid-full-toggle").clip(RoundedCornerShape(14.dp))
                 .background(if(hasTrack)palette.primary else palette.onSurface.copy(alpha=.12f))
                 .semantics {
@@ -136,12 +136,12 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
                 }.clickable(enabled=hasTrack,role=Role.Button,onClick=onToggle),contentAlignment=Alignment.Center) {
                 TransportGlyph(pause,now.buffering,if(hasTrack)palette.onPrimary else palette.onSurfaceVariant,24.dp,32.dp)
             }
-            IconButton(onNext,tile,enabled=now.canSkipNext){Icon(AppIcons.Next,"Следующий трек",Modifier.size(24.dp))}
+            IconButton(onNext,tile,enabled=now.canSkipNext){AnimatedIcon(AppIcons.Next,"Следующий трек",Modifier.size(24.dp))}
             IconButton(onRepeat,tile.semantics {
                 stateDescription=when(now.repeat){1->"Один трек";2->"Вся очередь";else->"Повтор выключен"}
             },enabled=hasTrack) {
                 Box(contentAlignment=Alignment.Center) {
-                    Icon(AppIcons.Repeat,"Режим повтора",Modifier.size(23.dp),tint=if(now.repeat!=0)palette.primary else palette.onSurfaceVariant)
+                    AnimatedIcon(AppIcons.Repeat,"Режим повтора",Modifier.size(23.dp),tint=if(now.repeat!=0)palette.primary else palette.onSurfaceVariant)
                     if(now.repeat==1)Text("1",fontSize=9.sp,fontWeight=FontWeight.Bold,color=palette.primary)
                 }
             }

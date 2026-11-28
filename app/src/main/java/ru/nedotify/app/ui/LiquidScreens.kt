@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.DailyMix
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /** Pure screen inputs. Artwork always belongs to the represented track/playlist. */
@@ -78,9 +79,9 @@ private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalArrangement=Arrangement.spacedBy(0.dp)) {
         Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, end = 8.dp))
-        if(action!=null)TextButton(onAction,Modifier.heightIn(min=48.dp),contentPadding=PaddingValues(start=8.dp,end=0.dp)) {
+        if(action!=null)BrandedTextButton(onAction,Modifier.heightIn(min=48.dp)) {
             Text(action,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(AppIcons.Chevron,null,Modifier.size(15.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
+            AnimatedIcon(AppIcons.Chevron,null,Modifier.size(15.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -98,8 +99,8 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
         } else if (state.emptyLibrary) item(key = "empty") {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Ваша музыка", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                Button(actions.onSearch, Modifier.heightIn(min = 48.dp)) { Text("Найти музыку") }
-                TextButton(actions.onImport, Modifier.heightIn(min = 48.dp)) { Text("Импортировать файлы") }
+                BrandedButton(actions.onSearch, Modifier.heightIn(min = 48.dp)) { Text("Найти музыку") }
+                BrandedTextButton(actions.onImport, Modifier.heightIn(min = 48.dp)) { Text("Импортировать файлы") }
             }
         }
         item(key="quick-title") {Spacer(Modifier.height(16.dp));LiquidSectionHeading("Быстрый доступ")}
@@ -138,8 +139,8 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                     Text("Для тебя", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                     actions.refreshRecommendations?.let {refresh->
-                        IconButton(refresh,enabled=!state.recommendationLoading,modifier=Modifier.size(48.dp)) {
-                            Icon(AppIcons.Refresh,"Обновить «Для тебя»")
+                        BrandedIconButton(refresh,enabled=!state.recommendationLoading,modifier=Modifier.size(48.dp),contentDescription="Обновить «Для тебя»") {
+                            AnimatedIcon(AppIcons.Refresh,null)
                         }
                     }
                 }
@@ -186,12 +187,12 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                 }
             }
         }
-        if(state.recommendationLoading)item(key="recommendation-loading") {LiquidListItem {Spacer(Modifier.height(16.dp));LinearProgressIndicator(Modifier.fillMaxWidth())}}
+        if(state.recommendationLoading)item(key="recommendation-loading") {LiquidListItem {Spacer(Modifier.height(16.dp));BrandedLinearProgress(null,Modifier.fillMaxWidth())}}
         state.recommendationError?.let {error->item(key="recommendation-error") { LiquidListItem {
             Text(error,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=12.dp))
         }}}
         if(!state.emptyLibrary)item(key="flow") {Spacer(Modifier.height(20.dp));
-            OutlinedButton(actions.startFlow,Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp)) {Icon(AppIcons.Shuffle,null,Modifier.size(19.dp));Spacer(Modifier.width(8.dp));Text("Мой микс")}}
+            BrandedOutlinedButton(actions.startFlow,Modifier.fillMaxWidth().heightIn(min=48.dp)) {AnimatedIcon(AppIcons.Shuffle,null,Modifier.size(19.dp));Spacer(Modifier.width(8.dp));Text("Мой микс")}}
     }
 }
 
@@ -235,7 +236,7 @@ private fun LiquidHomeHero(state: LiquidHomeState, actions: LiquidHomeActions, c
                 color = contrastInk(surface, palette.onSurfaceVariant), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(palette.primary), contentAlignment = Alignment.Center) {
-            Icon(if (opensPlayer) AppIcons.Wave else AppIcons.Play, null, Modifier.size(20.dp), tint = palette.onPrimary)
+            AnimatedIcon(if (opensPlayer) AppIcons.Wave else AppIcons.Play, null, Modifier.size(20.dp), tint = palette.onPrimary)
         }
     }
 }
@@ -245,7 +246,7 @@ private fun LiquidQuickAccess(title:String,url:String,modifier:Modifier,onClick:
     Row(modifier.heightIn(min=57.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.72f))
         .clickable(role=Role.Button,onClick=onClick),verticalAlignment=Alignment.CenterVertically) {
         if(url.isNotBlank())cover(url,Modifier.size(55.dp))
-        else Box(Modifier.size(55.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {Icon(if(title=="Любимые")AppIcons.Favorite else AppIcons.Library,null,tint=MaterialTheme.colorScheme.primary)}
+        else Box(Modifier.size(55.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {AnimatedIcon(if(title=="Любимые")AppIcons.Favorite else AppIcons.Library,null,tint=MaterialTheme.colorScheme.primary)}
         Text(title,fontSize=13.sp,lineHeight=16.sp,fontWeight=FontWeight.SemiBold,maxLines=3,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f).padding(start=10.dp,end=5.dp,top=8.dp,bottom=8.dp))
     }
 }
@@ -307,11 +308,11 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
         }
         item(key="tools",span={GridItemSpan(maxLineSpan)}) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                TextButton(actions.sort,contentPadding=PaddingValues(0.dp),modifier=Modifier.weight(1f).heightIn(min=48.dp)) {
-                    Icon(AppIcons.Sort,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.width(7.dp))
+                BrandedTextButton(actions.sort,modifier=Modifier.weight(1f).heightIn(min=48.dp)) {
+                    AnimatedIcon(AppIcons.Sort,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.width(7.dp))
                     Text(state.sortLabel,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(actions.toggleLayout,Modifier.size(48.dp)){Icon(AppIcons.Grid,if(state.grid)"Показать списком" else "Показать сеткой")}
+                BrandedIconButton(actions.toggleLayout,Modifier.size(48.dp),contentDescription=if(state.grid)"Показать списком" else "Показать сеткой"){AnimatedIcon(AppIcons.Grid,null)}
             }
         }
         if(state.playlists.isEmpty())item(key="empty",span={GridItemSpan(maxLineSpan)}) {EmptyState("Пока нет плейлистов","Соберите любимую музыку в свой первый плейлист.","Создать плейлист",actions.create)}
@@ -325,7 +326,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                 }
             }
         }
-        item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {FilledIconButton(actions.create,Modifier.size(48.dp)){Icon(AppIcons.Plus,"Создать плейлист")}}}
+        item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {BrandedIconButton(actions.create,Modifier.size(48.dp),contentDescription="Создать плейлист"){AnimatedIcon(AppIcons.Plus,null)}}}
     }
 }
 
@@ -339,10 +340,10 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
         item(key = "top") {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(actions.back, Modifier.size(48.dp)) { Icon(AppIcons.Back, "Все плейлисты") }
+                BrandedIconButton(actions.back, Modifier.size(48.dp), contentDescription = "Все плейлисты") { AnimatedIcon(AppIcons.Back, null) }
                 Text(if (state.smart) "Умный плейлист" else "Плейлист", Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                IconButton(actions.more, Modifier.size(48.dp)) { Icon(AppIcons.More, "Действия с плейлистом") }
+                BrandedIconButton(actions.more, Modifier.size(48.dp), contentDescription = "Действия с плейлистом") { AnimatedIcon(AppIcons.More, null) }
             }
         }
         item(key = "hero") {
@@ -370,22 +371,22 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
         item(key = "controls") {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                Button(actions.play, enabled = state.tracks.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(AppIcons.Play, null, Modifier.size(18.dp))
+                BrandedButton(actions.play, enabled = state.tracks.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
+                    AnimatedIcon(AppIcons.Play, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Слушать")
                 }
-                IconButton(actions.shuffle, Modifier.size(48.dp), enabled = state.tracks.isNotEmpty()) {
-                    Icon(AppIcons.Shuffle, "Слушать вперемешку",
+                BrandedIconButton(actions.shuffle, Modifier.size(48.dp), enabled = state.tracks.isNotEmpty(), contentDescription = "Слушать вперемешку") {
+                    AnimatedIcon(AppIcons.Shuffle, null,
                         tint = if (state.shuffled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton({ actions.download?.invoke() }, Modifier.size(48.dp), enabled = actions.download != null) {
-                    Icon(AppIcons.Download, "Скачать доступные треки плейлиста")
+                BrandedIconButton({ actions.download?.invoke() }, Modifier.size(48.dp), enabled = actions.download != null, contentDescription = "Скачать доступные треки плейлиста") {
+                    AnimatedIcon(AppIcons.Download, null)
                 }
             }
         }
         item(key="tracks-heading") {LiquidSectionHeading("Треки","Сортировка",actions.sort)}
-        if(state.loading)item(key="loading") {LinearProgressIndicator(Modifier.fillMaxWidth());Text(if(state.smart)"Подбираем треки…" else "Загружаем плейлист…",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=16.dp))}
+        if(state.loading)item(key="loading") {BrandedLinearProgress(null,Modifier.fillMaxWidth());Text(if(state.smart)"Подбираем треки…" else "Загружаем плейлист…",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=16.dp))}
         else if(state.tracks.isEmpty())item(key="empty") {EmptyState(
             if(state.smart)"Нет подходящих треков" else "Добавьте первые треки",
             if(state.smart)"Измените правила или обновите подборку." else "В меню записи выберите «Добавить в плейлист».")}
@@ -404,7 +405,7 @@ fun LiquidTrackListRow(track:Track,active:Boolean=false,number:Int?=null,onPlay:
     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).clip(RoundedCornerShape(10.dp)).background(if(active)MaterialTheme.colorScheme.onSurface.copy(alpha=.065f) else Color.Transparent),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=60.dp).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             if (active || number != null) Box(Modifier.width(24.dp)) {
-                if (active) Icon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                if (active) AnimatedIcon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 else Text(number.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))) {cover(track.coverUrl,Modifier.matchParentSize())}
@@ -413,6 +414,6 @@ fun LiquidTrackListRow(track:Track,active:Boolean=false,number:Int?=null,onPlay:
                 Text(track.artist,fontSize=13.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=4.dp))
             }
         }
-        if(onMore!=null)IconButton(onMore,Modifier.size(48.dp)) {Icon(AppIcons.More,"Действия с треком",Modifier.size(20.dp))}
+        if(onMore!=null)BrandedIconButton(onMore,Modifier.size(48.dp),contentDescription="Действия с треком") {AnimatedIcon(AppIcons.More,null,Modifier.size(20.dp))}
     }
 }

@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +32,14 @@ import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.CatalogKind
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.BrandedPageInteraction
+import ru.nedotify.app.ui.style.controls.BrandedField
+import ru.nedotify.app.ui.style.controls.BrandedOutlinedButton
+import ru.nedotify.app.ui.style.controls.LocalTopNotifications
+import ru.nedotify.app.ui.style.controls.LocalTransferNotice
+import ru.nedotify.app.ui.style.controls.TopNotificationHost
+import ru.nedotify.app.ui.style.controls.TopNotificationLayer
+import ru.nedotify.app.ui.style.controls.TopNotificationTimeout
 
 /** The shell owns navigation and platform presentation, never domain state. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,15 +85,20 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         (visited-activeKeys).forEach {screenStates.removeState(it)}
         visited.retainAll(activeKeys)
     }
-    val message by events.message.collectAsStateWithLifecycle()
     val snack=remember {SnackbarHostState()}
+    val notices = remember(snack) { TopNotificationLayer(snack) }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, downloads) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             downloads.exportMessages.collect { snack.showSnackbar(it) }
         }
     }
-    LaunchedEffect(message) {message?.let {snack.showSnackbar(it);events.acknowledgeMessage(it)}}
+    LaunchedEffect(events, snack) {
+        events.message.filterNotNull().collect { message ->
+            launch { snack.showSnackbar(message) }
+            events.acknowledgeMessage(message)
+        }
+    }
     val reset by settings.preferenceReset.collectAsStateWithLifecycle()
     LaunchedEffect(reset) {reset?.let {snack.showSnackbar(it.message());settings.acknowledgePreferenceReset(it)}}
     val userProfile by profile.profile.collectAsStateWithLifecycle()
@@ -127,8 +142,12 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         rememberCoverAtmosphere(playlistArtwork.ifBlank { currentArtwork.ifBlank { firstLibraryArtwork } }, appearance.offline)
     } else null
     NeDotifyTheme(appearance, dark, artworkColor = themeAtmosphere?.accent) {
+        TopNotificationTimeout(snack)
+        val transferNotice = playlistTransferNotice(connections)
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
-            LocalOffline provides appearance.offline,LocalPowerSave provides powerSave) {
+            LocalOffline provides appearance.offline,LocalPowerSave provides powerSave,
+            LocalTopNotifications provides notices,
+            LocalTransferNotice provides transferNotice.takeUnless { linkImportOpen }) {
             SharedTransitionLayout(Modifier.fillMaxSize()) {
                 val playerMotion = this
                 Box(Modifier.fillMaxSize()) {
@@ -163,9 +182,14 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         canGoBack=librarySection || destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS,AppPage.ARTIST,AppPage.ALBUM,AppPage.SEARCH_RESULTS),onBack=::goBack,
                         onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={navigate(navigation.selectChromeTab(it))},
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
-                        miniPlayer={MiniPlayerHost(playback,library,onOpenPlayer,
-                            onQueue={playerTab=1;onOpenPlayer()},visible=!playerOverlay,sharedMotion=playerMotion)},
-                        snackbar={if(!playerOverlay)SnackbarHost(snack)}) {
+                        miniPlayer={
+                            // The mini player keeps the Classic palette, typography and press feedback in both UI styles.
+                            NeDotifyTheme(appearance.copy(uiStyle = "classic"), dark, artworkColor = themeAtmosphere?.accent) {
+                            MiniPlayerHost(playback,library,onOpenPlayer,
+                                onQueue={playerTab=1;onOpenPlayer()},visible=!playerOverlay,sharedMotion=playerMotion)
+                        }}) {
+                        // The authored press feedback follows the UI style; the chrome slots stay Material.
+                        BrandedPageInteraction {
                         LiquidSwap(destination,Modifier.fillMaxSize(),label="app-page",
                             direction={from,to-> if(to.page.ordinal>=from.page.ordinal)1 else -1}) { destination ->
                             val key="${destination.page}:${destination.itemId}:${destination.filter}"
@@ -208,18 +232,19 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                                 }
                                             }
                                             LibraryOverview(openLibrary, cards, openPlaylist, { newPlaylist = true }) {
-                                                OutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
+                                                BrandedOutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
                                                 LibrarySetupProgress(transfers, connections)
                                             }
                                         } else LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack={navigate(navigation.back())},destination=destination,
                                             playlistHeader = {
                                                 LibrarySetupProgress(transfers, connections)
-                                                OutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
+                                                BrandedOutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
                                             })
                                     AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
                                     AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop,onReopenWelcome,openLinkImport)
                                 }
                             }
+                        }
                         }
                     }
                     val playerOrigin=TransformOrigin(.5f,.95f)
@@ -230,14 +255,15 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                             fadeOut(tween(150))) {
                         val playerAtmosphere = rememberCoverAtmosphere(playerArtwork, appearance.offline)
                         val expandedMotion=PlayerSharedMotion(playerMotion,this)
-                        NeDotifyTheme(appearance,dark,playerAtmosphere?.accent) {
+                        // Player overlay pins Classic visuals in both UI styles.
+                        NeDotifyTheme(appearance.copy(uiStyle = "classic"),dark,playerAtmosphere?.accent) {
                             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                                 awaitPointerEventScope { while (true) awaitPointerEvent() }
                             }) {
                                 PlayerAtmosphere(playerAtmosphere,appearance.background) {
                                     Scaffold(containerColor = Color.Transparent,
                                         contentColor = MaterialTheme.colorScheme.onBackground,
-                                        contentWindowInsets = WindowInsets.safeDrawing, snackbarHost = { SnackbarHost(snack) }) { padding ->
+                                        contentWindowInsets = WindowInsets.safeDrawing) { padding ->
                                         Box(Modifier.fillMaxSize().padding(padding)) {
                                             CompositionLocalProvider(LocalPlayerSharedMotion provides expandedMotion) {
                                                 PlayerScreen(playback,library,lyrics,settings,playerTab,{playerTab=it},onClose={navigate(navigation.showPlayer(false))},handleBack=playerOverlay)
@@ -249,14 +275,13 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         }
                     }
                     if(newPlaylist)LiquidAlertDialog(onDismissRequest={name="";newPlaylist=false},title={Text("Новый плейлист")},
-                        text={OutlinedTextField(name,{name=it.take(120)},label={Text("Название")},singleLine=true)},
+                        text={BrandedField(name,{name=it.take(120)},label={Text("Название")},singleLine=true)},
                         confirmButton={WindowAction({library.createPlaylist(name);name="";newPlaylist=false},enabled=name.isNotBlank()){Text("Создать")}},
                         dismissButton={WindowAction({name="";newPlaylist=false}){Text("Отмена")}})
                     BackupPreviewHost(transfers)
                     CatalogBrowserHost(connections)
                     if (linkImportOpen) PlaylistLinkDialog(connections) { linkImportOpen = false }
-                    else if (!playerOverlay) PlaylistTransferIsland(connections,
-                        Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp))
+                    if (notices.dialogs.isEmpty()) TopNotificationHost(Modifier.align(Alignment.TopCenter))
                 }
             }
         }

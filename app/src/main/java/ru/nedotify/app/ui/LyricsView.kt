@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -688,7 +687,7 @@ internal fun LyricsContent(
                                 containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                         ) {
-                            Icon(AppIcons.Lyrics, null, Modifier.size(18.dp))
+                            AnimatedIcon(AppIcons.Lyrics, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("К текущей строке")
                         }
@@ -707,7 +706,7 @@ private fun LyricsNotice(title: String, message: String = "", onRetry: (() -> Un
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(AppIcons.Lyrics, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+            AnimatedIcon(AppIcons.Lyrics, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
             Text(title, style = MaterialTheme.typography.titleLarge, color = LyricsInk, textAlign = TextAlign.Center)
             if (message.isNotBlank()) Text(
                 message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,

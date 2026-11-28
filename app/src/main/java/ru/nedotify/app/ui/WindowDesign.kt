@@ -1,5 +1,12 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +27,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.controls.LocalTopNotifications
+import ru.nedotify.app.ui.style.controls.TopNotificationHost
+import ru.nedotify.app.ui.LocalReduceMotion
+import ru.nedotify.app.ui.LiquidEase
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 private val NightWindow = darkColorScheme(
     background = Color(0xFF16181B), surface = Color(0xFF1C1E22),
@@ -60,14 +76,41 @@ internal fun WindowTheme(
 
 @Composable
 internal fun NeDotifyDialog(onDismiss: () -> Unit, content: @Composable BoxScope.() -> Unit) {
-    Dialog(onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    // The Branded voice enters with a calm 0.97->1 panel scale; Classic keeps the instant dialog.
+    // Dismissal is deferred behind the exit animation, so Back and scrim taps are always seen through.
+    val animated = LocalUiStyle.current == UiStyle.Branded && !LocalReduceMotion.current
+    var leaving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val duration = DesignTokens.MotionBranded.dialog
+    val notifications = LocalTopNotifications.current
+    val notificationWindow = remember { Any() }
+    DisposableEffect(notifications, notificationWindow) {
+        notifications?.dialogs?.add(notificationWindow)
+        onDispose { notifications?.dialogs?.remove(notificationWindow) }
+    }
+    fun close() {
+        if (!animated) { onDismiss(); return }
+        if (leaving) return
+        leaving = true
+        scope.launch { delay(duration.toLong() + 40); onDismiss() }
+    }
+    Dialog({ close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         WindowTheme {
+            val state = remember { MutableTransitionState(!animated).apply { targetState = true } }
+            if (leaving) state.targetState = false
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.matchParentSize().clickable(
-                    interactionSource = null, indication = null, onClick = onDismiss,
+                    interactionSource = null, indication = null, enabled = !leaving, onClick = ::close,
                 ).clearAndSetSemantics {})
-                Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
-                    contentAlignment = Alignment.Center, content = content)
+                AnimatedVisibility(visibleState = state,
+                    enter = fadeIn(tween(duration, easing = LiquidEase)) + scaleIn(tween(duration, easing = LiquidEase), initialScale = .97f),
+                    exit = fadeOut(tween(duration, easing = LiquidEase)) + scaleOut(tween(duration, easing = LiquidEase), targetScale = .97f)) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
+                        contentAlignment = Alignment.Center, content = content)
+                }
+                if (notifications?.dialogs?.lastOrNull() === notificationWindow) {
+                    TopNotificationHost(Modifier.align(Alignment.TopCenter))
+                }
             }
         }
     }

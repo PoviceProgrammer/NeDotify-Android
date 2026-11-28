@@ -33,6 +33,8 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
     suspend fun awaitUiBootstrap() {bootstrap.await()}
     override fun onCreate() {
         super.onCreate()
+        // Temporary debug-only crash reporter: shows the stack on screen (adb is unreliable here).
+        CrashReport.install(this)
         // Coil's own network fetcher would use a stock client without any
         // timeout and without a bound on the size of the response.
         coil3.SingletonImageLoader.setSafe(this)

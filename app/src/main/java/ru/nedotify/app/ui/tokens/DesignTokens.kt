@@ -43,6 +43,24 @@ object DesignTokens {
         const val normal: Int = 220
         const val player: Int = 300
     }
+    object MotionBranded {
+        const val press: Int = 100
+        const val switch: Int = 170
+        const val menu: Int = 160
+        const val dialog: Int = 200
+        const val state: Int = 180
+        const val screen: Int = 240
+        const val palette: Int = 380
+    }
+    object Interaction {
+        const val pressedScale: Int = 97
+        const val pressedTint: Int = 8
+        const val pressedMs: Int = 100
+    }
+    object Elevation {
+        const val raised: Int = 2
+        const val overlay: Int = 6
+    }
     object Layout {
         const val railBreakpoint: Int = 600
         const val paneBreakpoint: Int = 840

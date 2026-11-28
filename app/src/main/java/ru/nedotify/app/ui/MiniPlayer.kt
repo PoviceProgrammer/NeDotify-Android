@@ -143,7 +143,7 @@ private fun MiniTrackMenu(
     val openYouTube = rememberYouTubeTrackOpener(now.id)
     Box {
         IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
-            Icon(AppIcons.MoreVertical, "Действия с текущим треком", Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onSurface)
+            AnimatedIcon(AppIcons.MoreVertical, "Действия с текущим треком", Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onSurface)
         }
         LiquidMenu(expanded, { expanded = false }) {
             LiquidMenuHeader(now.title, now.artist, artwork = now.artwork)

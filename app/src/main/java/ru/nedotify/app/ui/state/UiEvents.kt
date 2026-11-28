@@ -21,5 +21,5 @@ class UiEvents {
     val openExternalUrl = BufferedUiRequest<String>()
     internal val openYouTubeOriginal = MutableSharedFlow<String>(extraBufferCapacity = 1)
     fun postMessage(text: String) { message.value = text }
-    fun acknowledgeMessage(text: String) { if (message.value == text) message.value = null }
+    fun acknowledgeMessage(text: String) { message.compareAndSet(text, null) }
 }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +42,9 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 internal val LiquidEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
 internal val LiquidPlacement = spring<IntOffset>(dampingRatio = .88f, stiffness = 370f)
@@ -157,10 +159,35 @@ private object WindowMenuPosition : PopupPositionProvider {
 
 @Composable
 internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    if (expanded) Popup(WindowMenuPosition, onDismissRequest, PopupProperties(focusable = true)) {
+    // The Branded voice scales the sheet out of its anchor corner; Classic keeps the instant popup.
+    // The popup stays composed through the exit animation, then reports back to the caller.
+    val animated = LocalUiStyle.current == UiStyle.Branded && !LocalReduceMotion.current
+    var leaving by remember { mutableStateOf(false) }
+    fun close() {
+        if (!animated) { onDismissRequest(); return }
+        if (leaving) return
+        leaving = true
+    }
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            kotlinx.coroutines.delay(DesignTokens.MotionBranded.menu.toLong() + 30)
+            onDismissRequest()
+        }
+    }
+    if (expanded) Popup(WindowMenuPosition, { close() }, PopupProperties(focusable = true)) {
         WindowTheme {
-            WindowPanel(Modifier.width(280.dp)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), content = content)
+            val state = remember { MutableTransitionState(!animated).apply { targetState = true } }
+            if (leaving) state.targetState = false
+            AnimatedVisibility(visibleState = state,
+                enter = fadeIn(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)) +
+                    scaleIn(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase), initialScale = .96f,
+                        transformOrigin = TransformOrigin(.85f, .05f)),
+                exit = fadeOut(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)) +
+                    scaleOut(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase), targetScale = .96f,
+                        transformOrigin = TransformOrigin(.85f, .05f))) {
+                WindowPanel(Modifier.width(280.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), content = content)
+                }
             }
         }
     }
@@ -177,7 +204,7 @@ internal fun LiquidMenuHeader(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (artwork != null) Cover(artwork, Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)), placeholder = artworkPlaceholder)
-            else if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            else if (icon != null) AnimatedIcon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -206,9 +233,9 @@ internal fun LiquidMenuAction(
         .semantics { if (selected) this.selected = true }
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        icon?.let { Icon(it, null, Modifier.size(20.dp), tint = tint) }
+        icon?.let { AnimatedIcon(it, null, Modifier.size(20.dp), tint = tint) }
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = tint)
-        if (selected) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = tint)
+        if (selected) AnimatedIcon(AppIcons.Check, null, Modifier.size(18.dp), tint = tint)
     }
 }
 
@@ -255,7 +282,7 @@ internal fun TransportGlyph(
             else (fadeIn(tween(170, 35)) + scaleIn(tween(235, easing = LiquidEase), initialScale = .6f)) togetherWith
                     (fadeOut(tween(110)) + scaleOut(tween(150), targetScale = .7f))
         }) { paused ->
-            Icon(if (paused) pauseIcon else playIcon, null, Modifier.size(size), tint = tint)
+            AnimatedIcon(if (paused) pauseIcon else playIcon, null, Modifier.size(size), tint = tint)
         }
     }
 }
@@ -284,7 +311,7 @@ internal fun FavoriteButton(
         }
     }
     IconToggleButton(selected, { onToggle() }, modifier.size(48.dp), enabled = enabled) {
-        Icon(if (selected) selectedIcon else unselectedIcon,
+        AnimatedIcon(if (selected) selectedIcon else unselectedIcon,
             if (selected) "Убрать из избранного" else "В избранное",
             Modifier.size(23.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
             tint = if (enabled) tint else tint.copy(alpha = .38f))

@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.AudioSettings
 import ru.nedotify.app.data.AudioWriteFailure
 import ru.nedotify.app.player.AudioRuntimeStatus
+import ru.nedotify.app.ui.style.controls.*
 import kotlin.math.roundToInt
 
 /**
@@ -53,7 +54,7 @@ fun AudioSettingsControls(
             Text("Качество потока", style = MaterialTheme.typography.titleMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("high" to "Высокое", "standard" to "Обычное", "dataSaver" to "Экономия трафика").forEach { (id, label) ->
-                    FilterChip(value.quality == id, { onChange { it.copy(quality = id) } }, label = { Text(label) })
+                    BrandedChip(value.quality == id, { onChange { it.copy(quality = id) } }, label = { Text(label) })
                 }
             }
             Text("Доступное качество зависит от источника. Изменение применяется при следующей загрузке потока и не прерывает текущий трек.",
@@ -61,16 +62,16 @@ fun AudioSettingsControls(
         }
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(AppIcons.Equalizer, null, tint = Blue)
+                AnimatedIcon(AppIcons.Equalizer, null, tint = Blue)
                 Text("Эквалайзер", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 10.dp))
-                Switch(value.eqEnabled, { enabled -> onChange { it.copy(eqEnabled = enabled) } }, enabled = canConfigureEq, modifier = Modifier.semantics { contentDescription = "Эквалайзер" })
+                BrandedSwitch(value.eqEnabled, { enabled -> onChange { it.copy(eqEnabled = enabled) } }, enabled = canConfigureEq, modifier = Modifier.semantics { contentDescription = "Эквалайзер" })
             }
             Text(if (status.sessionActive) status.notice else "Настройки сохраняются. Доступность эффектов определяется при воспроизведении.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Ровно" to List(5) { 0f }, "Бас" to listOf(5f, 3f, 0f, -1f, 1f), "Вокал" to listOf(-2f, 0f, 4f, 3f, 0f)).forEach { (name, gains) ->
                     val effective=gains.map {it.coerceIn(status.bandMinDb,status.bandMaxDb)}
-                    FilterChip(bands == effective, {
+                    BrandedChip(bands == effective, {
                         activeBand = null
                         bands = effective
                         onChange { it.copy(eqEnabled = true, bandGainsDb = effective) }
@@ -86,7 +87,7 @@ fun AudioSettingsControls(
                         Text(listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц")[index], style = MaterialTheme.typography.labelMedium)
                         Text("${if (gain > 0) "+" else ""}${gain.roundToInt()} дБ", style = MaterialTheme.typography.labelMedium)
                     }
-                    Slider(gain.coerceIn(minimum, maximum), { new -> activeBand=index;bands = bands.toMutableList().also { it[index] = new } },
+                    BrandedSlider(gain.coerceIn(minimum, maximum), { new -> activeBand=index;bands = bands.toMutableList().also { it[index] = new } },
                         onValueChangeFinished = {
                             val requested = bands[index]
                             activeBand=null
@@ -105,7 +106,7 @@ fun AudioSettingsControls(
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Плавный переход", style = MaterialTheme.typography.titleMedium)
             Text(if (seconds < .5f) "Выключен" else "${seconds.roundToInt()} с", color = Blue)
-            Slider(seconds, { seconds = it }, onValueChangeFinished = { val requested = seconds.roundToInt(); onChange { it.copy(crossfadeSeconds = requested) } },
+            BrandedSlider(seconds, { seconds = it }, onValueChangeFinished = { val requested = seconds.roundToInt(); onChange { it.copy(crossfadeSeconds = requested) } },
                 valueRange = 0f..12f, steps = 11, modifier = Modifier.semantics { contentDescription = "Длительность плавного перехода" })
             LiquidSwap(status.crossfadeActive,label="audio-crossfade") { active ->
                 Text(if (active) "Сейчас звучит переход между треками" else "Следующий трек мягко вступает перед окончанием текущего. Если он не готов, музыка продолжает играть без затухания.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -116,13 +117,13 @@ fun AudioSettingsControls(
                 Text("Продолжать музыку", style = MaterialTheme.typography.titleSmall)
                 Text("Добавлять похожие треки, когда очередь заканчивается", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(value.autoplay, { enabled -> onChange { it.copy(autoplay = enabled) } }, modifier = Modifier.semantics { contentDescription = "Продолжать музыку" })
+            BrandedSwitch(value.autoplay, { enabled -> onChange { it.copy(autoplay = enabled) } }, modifier = Modifier.semantics { contentDescription = "Продолжать музыку" })
         }
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Кэш потоков", style = MaterialTheme.typography.titleMedium)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(64, 128, 256, 512, 1024).forEach { mb ->
-                    FilterChip(
+                    BrandedChip(
                         selected = value.cacheLimitMb == mb,
                         onClick = { onChange { it.copy(cacheLimitMb = mb) } },
                         label = { Text(if (mb == 1024) "1 ГБ" else "$mb МБ") },
@@ -150,10 +151,10 @@ private fun EffectStrength(
     Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Switch(enabled, onEnabled, enabled = supported, modifier = Modifier.semantics { contentDescription = title })
+            BrandedSwitch(enabled, onEnabled, enabled = supported, modifier = Modifier.semantics { contentDescription = title })
         }
         if (!supported) Text("Недоступно на текущем аудиовыходе", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Slider(draft, { draft = it }, onValueChangeFinished = { onStrength(draft) }, valueRange = 0f..1f, enabled = supported && enabled,
+        BrandedSlider(draft, { draft = it }, onValueChangeFinished = { onStrength(draft) }, valueRange = 0f..1f, enabled = supported && enabled,
             modifier = Modifier.semantics { contentDescription = "Интенсивность: $title" })
     }
 }

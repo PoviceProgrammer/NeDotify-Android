@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -18,20 +19,27 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.getSystemService
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import ru.nedotify.app.ui.tokens.DesignTokens
+import kotlin.math.abs
 
 private val LocalChromeInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
 
@@ -84,8 +92,8 @@ fun LiquidAppChrome(
                         .heightIn(min = 56.dp).padding(horizontal = gutter),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (canGoBack) IconButton(onBack) { Icon(AppIcons.Back, "Назад") }
-                    else if (title == "NeDotify") Icon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
+                    if (canGoBack) IconButton(onBack) { AnimatedIcon(AppIcons.Back, "Назад") }
+                    else if (title == "NeDotify") AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
                     LiquidSwap(title, Modifier.weight(1f).padding(start = if (title == "NeDotify") 8.dp else 0.dp),
                         label = "header-title") { label ->
                         Text(label, style = if (label == "NeDotify") MaterialTheme.typography.titleLarge
@@ -97,7 +105,7 @@ fun LiquidAppChrome(
                             contentAlignment = Alignment.Center) {
                             val initial = profileName.trim().firstOrNull()?.uppercase()
                             if (initial != null) Text(initial, style = MaterialTheme.typography.titleSmall, color = palette.onSurface)
-                            else Icon(AppIcons.Person, null, tint = palette.onSurface)
+                            else AnimatedIcon(AppIcons.Person, null, tint = palette.onSurface)
                         }
                     }
                 }
@@ -150,24 +158,48 @@ private val liquidTabs = listOf(
 private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean, onSelect: (RootTab) -> Unit, onSettings: () -> Unit) {
     val palette = MaterialTheme.colorScheme
     val active = if (settingsSelected) null else selected
-    val selectedSlot = animateFloatAsState(liquidTabs.indexOfFirst { it.first == active }.toFloat(),
-        if (LocalReduceMotion.current) snap() else spring(dampingRatio = .86f, stiffness = 440f),
-        label = "chrome-selection")
+    val target = liquidTabs.indexOfFirst { it.first == active }.toFloat()
+    val reducedMotion = LocalReduceMotion.current
+    val front = animateFloatAsState(target,
+        if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f),
+        label = "chrome-selection-front")
+    val rear = animateFloatAsState(target,
+        if (reducedMotion) snap() else spring(dampingRatio = .95f, stiffness = 315f),
+        label = "chrome-selection-rear")
+    val rim = remember(palette.primary) {
+        Brush.verticalGradient(listOf(palette.primary.copy(alpha = .65f), palette.primary.copy(alpha = .12f)))
+    }
     ChromeGlass(30.dp, Modifier.testTag("liquid-navigation").fillMaxWidth().height(60.dp)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
             val slot = maxWidth / liquidTabs.size
             val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-            Box(Modifier.fillMaxHeight().width(slot).graphicsLayer {
-                translationX = slot.toPx() * selectedSlot.value * direction
-            }.background(palette.onSurface.copy(alpha = .13f), CircleShape))
+            Box(Modifier.fillMaxHeight().width(slot).padding(horizontal = 3.dp, vertical = 2.dp)
+                .graphicsLayer {
+                    val first = front.value.coerceIn(0f, liquidTabs.lastIndex.toFloat())
+                    val last = rear.value.coerceIn(0f, liquidTabs.lastIndex.toFloat())
+                    val stretch = (abs(first - last) * .8f).coerceAtMost(.4f)
+                    translationX = slot.toPx() * ((first + last) / 2f) * direction
+                    scaleX = 1f + stretch
+                    scaleY = 1f - stretch * .32f
+                }
+                .background(palette.primary.copy(alpha = .17f), CircleShape)
+                .border(Dp.Hairline, rim, CircleShape))
             Row(Modifier.fillMaxSize().selectableGroup()) {
-                liquidTabs.forEach { (tab, label, icon) ->
+                liquidTabs.forEachIndexed { index, (tab, label, icon) ->
+                    val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                    val tint = lerp(palette.onSurface, palette.primary, selection)
                     Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                         .selectable(selected = active == tab, role = Role.Tab,
-                            onClick = { if (tab == null) onSettings() else onSelect(tab) }),
+                            onClick = { if (tab == null) onSettings() else onSelect(tab) })
+                        .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center) {
-                        Icon(icon, label, Modifier.size(24.dp),
-                            tint = palette.onSurface.copy(alpha = if (active == tab) 1f else .84f))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            AnimatedIcon(icon, null, Modifier.size(21.dp), tint = tint, selected = active == tab)
+                            Spacer(Modifier.height(2.dp))
+                            Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
+                                color = tint, fontSize = 10.sp, lineHeight = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

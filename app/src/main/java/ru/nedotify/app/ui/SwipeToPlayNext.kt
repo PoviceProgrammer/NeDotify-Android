@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -87,7 +86,7 @@ internal fun SwipeToPlayNext(
             },
     ) {
         if (offset >= iconHalfWidth * 2) {
-            Icon(
+            AnimatedIcon(
                 imageVector = if (armed) AppIcons.Check else AppIcons.AddToQueue,
                 contentDescription = null,
                 tint = if (armed) colors.onPrimary else colors.onPrimaryContainer,

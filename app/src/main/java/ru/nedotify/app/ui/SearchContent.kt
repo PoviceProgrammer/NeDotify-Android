@@ -31,6 +31,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.*
+import ru.nedotify.app.ui.style.BrandedReveal
+import ru.nedotify.app.ui.style.brandedShimmer
+import ru.nedotify.app.ui.style.controls.BrandedIconButton
+import ru.nedotify.app.ui.style.controls.BrandedTextButton
 
 data class LiquidSearchState(
     val query: String = "",
@@ -123,23 +127,28 @@ fun LiquidSearchContent(
                 searchLanding(state, actions, cover)
             } else {
                 val hits = if (state.section == null) state.result.hits else groups[state.section].orEmpty()
-                if (state.section == null) state.result.suggestedQuery?.let { suggestion ->
-                    item(key = "search-suggestion") {
-                        Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp)) {
-                            Text("Возможно, вы имели в виду: $suggestion", style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                            TextButton(actions.searchOriginal, Modifier.heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Искать исходный запрос") }
+                // Status blocks stay composed and react to the flag itself, so scrolling a settled
+                // list never replays their motion (BrandedReveal is a no-op in Classic).
+                item(key = "search-suggestion") {
+                    BrandedReveal(state.section == null && state.result.suggestedQuery != null) {
+                        state.result.suggestedQuery?.let { suggestion ->
+                            Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp)) {
+                                Text("Возможно, вы имели в виду: $suggestion", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                BrandedTextButton(actions.searchOriginal, Modifier.heightIn(min = 48.dp)) { Text("Искать исходный запрос") }
+                            }
                         }
                     }
                 }
-                state.result.warning?.let { warning ->
-                    item(key = "warning") {
-                        Column(Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 8.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite }) {
-                            Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                            TextButton(actions.retry, Modifier.heightIn(min = 48.dp)) { Text("Повторить поиск") }
+                item(key = "warning") {
+                    BrandedReveal(state.result.warning != null) {
+                        state.result.warning?.let { warning ->
+                            Column(Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 8.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite }) {
+                                Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                BrandedTextButton(actions.retry, Modifier.heightIn(min = 48.dp)) { Text("Повторить поиск") }
+                            }
                         }
                     }
                 }
@@ -163,13 +172,19 @@ fun LiquidSearchContent(
                 } else {
                     searchRows(hits, row)
                 }
-                if (state.result.busy) item(key = "loading") { SearchSkeleton() }
-                state.result.error?.let { error ->
-                    item(key = "error") { EmptyState("Поиск не завершён", error, "Повторить", actions.retry) }
-                }
-                if (!state.result.busy && state.result.error == null && hits.isEmpty()) item(key = "empty") {
-                    EmptyState("Ничего не найдено", if (state.section == null) "Попробуйте другое название, имя или строку песни."
-                        else "По этому запросу в разделе пока нет результатов.")
+                item(key = "status") {
+                    Column {
+                        BrandedReveal(state.result.busy) { SearchSkeleton() }
+                        BrandedReveal(state.result.error != null) {
+                            state.result.error?.let { error -> EmptyState("Поиск не завершён", error, "Повторить", actions.retry) }
+                        }
+                        BrandedReveal(!state.result.busy && state.result.error == null && hits.isEmpty()) {
+                            if (!state.result.busy && state.result.error == null && hits.isEmpty()) {
+                                EmptyState("Ничего не найдено", if (state.section == null) "Попробуйте другое название, имя или строку песни."
+                                    else "По этому запросу в разделе пока нет результатов.")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -198,7 +213,7 @@ private fun SearchField(query: String, actions: LiquidSearchActions) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(AppIcons.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        AnimatedIcon(AppIcons.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         BasicTextField(query, actions.query, modifier = Modifier.weight(1f).padding(vertical = 12.dp)
             .semantics { contentDescription = "Поиск музыки" }, maxLines = 3,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -213,8 +228,8 @@ private fun SearchField(query: String, actions: LiquidSearchActions) {
                 }
             },
         )
-        if (query.isNotEmpty()) IconButton({ actions.query("") }) {
-            Icon(AppIcons.Close, "Очистить запрос", Modifier.size(20.dp))
+        if (query.isNotEmpty()) BrandedIconButton({ actions.query("") }, contentDescription = "Очистить запрос") {
+            AnimatedIcon(AppIcons.Close, null, Modifier.size(20.dp))
         }
     }
 }
@@ -232,12 +247,12 @@ private fun LazyListScope.searchLanding(
             verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
+                AnimatedIcon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            IconButton({ actions.removeHistory(query) }) {
-                Icon(AppIcons.Close, "Удалить запрос «$query»", Modifier.size(19.dp))
+            BrandedIconButton({ actions.removeHistory(query) }, contentDescription = "Удалить запрос «$query»") {
+                AnimatedIcon(AppIcons.Close, null, Modifier.size(19.dp))
             }
         }
     }
@@ -284,7 +299,7 @@ private fun SearchCatalogRow(hit: CatalogHit, promoted: Boolean, cover: @Composa
             if (album != null && album.artistLabel.isNotBlank()) SearchCaption(album.artistLabel)
             SearchCaption(if (album == null) "Исполнитель · ${catalogSourceLabel(hit.key.source)}" else if (detail.isNotBlank()) detail else "Релиз")
         }
-        Icon(AppIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        AnimatedIcon(AppIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -304,7 +319,7 @@ private fun SearchCaption(text: String) = Text(text, style = MaterialTheme.typog
 @Composable
 private fun SearchSkeleton() {
     val shade = MaterialTheme.colorScheme.onSurface.copy(alpha = .09f)
-    Column(Modifier.fillMaxWidth().semantics { contentDescription = "Ищем музыку" }.padding(vertical = 12.dp),
+    Column(Modifier.brandedShimmer().fillMaxWidth().semantics { contentDescription = "Ищем музыку" }.padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         repeat(3) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

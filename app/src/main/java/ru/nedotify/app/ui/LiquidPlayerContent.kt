@@ -104,7 +104,7 @@ private fun PlayerHeader(now: NowPlaying, favorite: Boolean?, onLike: (() -> Uni
     onLyrics: () -> Unit, onClose: () -> Unit, sourceLabel: String?) {
     var menu by remember(now.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        PlayerIconButton(onClose) { Icon(Icons.Outlined.KeyboardArrowDown, "Свернуть плеер", Modifier.size(28.dp)) }
+        PlayerIconButton(onClose) { AnimatedIcon(Icons.Outlined.KeyboardArrowDown, "Свернуть плеер", Modifier.size(28.dp)) }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Сейчас играет", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold)
@@ -115,7 +115,7 @@ private fun PlayerHeader(now: NowPlaying, favorite: Boolean?, onLike: (() -> Uni
             }
         }
         Box {
-            PlayerIconButton({ menu = true }) { Icon(LiquidIcons.More, "Действия с текущим треком", Modifier.size(23.dp)) }
+            PlayerIconButton({ menu = true }) { AnimatedIcon(LiquidIcons.More, "Действия с текущим треком", Modifier.size(23.dp)) }
             LiquidMenu(menu, { menu = false }) {
                 if (now.id.isNotBlank()) LiquidMenuHeader(now.title, now.artist, artwork = now.artwork,
                     artworkPlaceholder = LiquidIcons.Music)
@@ -218,10 +218,10 @@ private fun PlayerSecondaryActions(hasTrack: Boolean, onQueue: () -> Unit, onLyr
     FlowRow(Modifier.fillMaxWidth().padding(top=8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally),
         verticalArrangement=Arrangement.spacedBy(4.dp)) {
         OutlinedButton(onQueue, shape = shape, colors = buttonColors, border = border) {
-            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(19.dp)); Spacer(Modifier.width(6.dp)); Text("Очередь")
+            AnimatedIcon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(19.dp)); Spacer(Modifier.width(6.dp)); Text("Очередь")
         }
         OutlinedButton(onLyrics, enabled = hasTrack, shape = shape, colors = buttonColors, border = border) {
-            Icon(Icons.Rounded.Mic, null, Modifier.size(19.dp)); Spacer(Modifier.width(6.dp)); Text("Текст")
+            AnimatedIcon(Icons.Rounded.Mic, null, Modifier.size(19.dp)); Spacer(Modifier.width(6.dp)); Text("Текст")
         }
     }
 }

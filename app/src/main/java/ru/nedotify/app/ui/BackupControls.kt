@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.BackupSummary
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
 fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,onExport:()->Unit,onImport:()->Unit) {
@@ -19,18 +20,18 @@ fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,o
             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Аудиофайлы и скачанная музыка в копию не входят. Локальные файлы на другом устройстве нужно выбрать заново.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onExport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
-            Icon(AppIcons.Export,null)
+        BrandedOutlinedButton(onExport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
+            AnimatedIcon(AppIcons.Export,null)
             Spacer(Modifier.width(10.dp))
             Text("Сохранить копию")
         }
-        OutlinedButton(onImport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
-            Icon(AppIcons.Restore,null)
+        BrandedOutlinedButton(onImport,enabled=!busy && !pickerOpen,modifier=Modifier.fillMaxWidth()) {
+            AnimatedIcon(AppIcons.Restore,null)
             Spacer(Modifier.width(10.dp))
             Text("Восстановить из копии")
         }
         LiquidReveal(busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            BrandedLinearProgress(null, Modifier.fillMaxWidth())
             Text(status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite},style=MaterialTheme.typography.bodySmall)
         }
         LiquidReveal(!busy && pickerOpen) {Text("Выберите файл или место для сохранения",style=MaterialTheme.typography.bodySmall,
@@ -59,7 +60,7 @@ fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:St
             error?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                 modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
             LiquidReveal(busy) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                BrandedLinearProgress(null, Modifier.fillMaxWidth())
                 Text(status,modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite},style=MaterialTheme.typography.bodySmall)
             }
         }},

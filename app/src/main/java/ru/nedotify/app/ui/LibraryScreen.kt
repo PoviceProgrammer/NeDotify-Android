@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.PlaylistWithCount
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
 fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playback:PlaybackConnection,
@@ -123,15 +124,15 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                                 Text(when(filter){"favorites"->"Любимые треки";"local"->"На устройстве";"smart"->smartPlaylists.firstOrNull {it.id==smartId}?.name?:"Умный плейлист";else->"Треки"},style=MaterialTheme.typography.titleMedium)
                                 Text(trackCountLabel(visible.size),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton({sortMenu=true},Modifier.size(48.dp)){Icon(AppIcons.Sort,"Сортировка треков")}
-                            if(visible.isNotEmpty())IconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp)){Icon(AppIcons.Play,"Воспроизвести список")}
+                            BrandedIconButton({sortMenu=true},Modifier.size(48.dp),contentDescription="Сортировка треков"){AnimatedIcon(AppIcons.Sort,null)}
+                            if(visible.isNotEmpty())BrandedIconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp),contentDescription="Воспроизвести список"){AnimatedIcon(AppIcons.Play,null)}
                         }
                     }
                     if(visible.isEmpty())item(key="tracks-empty") {EmptyState(when(filter){"favorites"->"Здесь будут любимые треки";"smart"->"Нет подходящих треков";else->"Пока нет музыки"},
                         when(filter){"favorites"->"Нажмите сердечко в плеере или выберите «В избранное» в меню трека.";"smart"->"Измените правила или добавьте подходящую музыку.";else->"Добавьте файлы с устройства или найдите музыку в поиске."},
                         if(filter in setOf("favorites","smart"))null else "Добавить файлы",onImport)}
                     items(visible,key={"track:${it.id}"}) {track->LiquidListItem {LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true)}}
-                    if(filter in setOf("local","all"))item(key="import") {OutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(AppIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
+                    if(filter in setOf("local","all"))item(key="import") {BrandedOutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){AnimatedIcon(AppIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
                 }
             }
         }
@@ -164,7 +165,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     editingSmart?.let {id->smartPlaylists.firstOrNull {it.id==id}?.let {playlist->SmartPlaylistDialog(playlist,onDismiss={editingSmart=null},onSave={name,rules->model.discovery.editSmart(id,name,rules);editingSmart=null})}}
     deletingSmart?.let {id->LiquidAlertDialog(onDismissRequest={deletingSmart=null},title={Text("Удалить умный плейлист?")},text={Text("Правила будут удалены. Музыка останется в библиотеке.")},
         confirmButton={WindowAction({model.discovery.deleteSmart(id);deletingSmart=null}, destructive = true){Text("Удалить")}},dismissButton={WindowAction({deletingSmart=null}){Text("Отмена")}})}
-    editing?.let {id->LiquidAlertDialog(onDismissRequest={editing=null},title={Text("Название плейлиста")},text={OutlinedTextField(nameDraft,{nameDraft=it.take(120)},singleLine=true,label={Text("Название")})},
+    editing?.let {id->LiquidAlertDialog(onDismissRequest={editing=null},title={Text("Название плейлиста")},text={BrandedField(nameDraft,{nameDraft=it.take(120)},singleLine=true,label={Text("Название")})},
         confirmButton={WindowAction({model.renamePlaylist(id,nameDraft);editing=null},enabled=nameDraft.isNotBlank()){Text("Сохранить")}},dismissButton={WindowAction({editing=null}){Text("Отмена")}})}
     deleting?.let {id->LiquidAlertDialog(onDismissRequest={deleting=null},title={Text("Удалить плейлист?")},text={Text("Треки останутся в вашей библиотеке.")},
         confirmButton={WindowAction({model.deletePlaylist(id);deleting=null;if(filter=="playlist")onBack()}, destructive = true){Text("Удалить")}},dismissButton={WindowAction({deleting=null}){Text("Отмена")}})}
@@ -174,7 +175,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
 @Composable
 fun LibraryTile(title:String,count:String,icon:ImageVector,modifier:Modifier=Modifier,onClick:()->Unit) {
     Column(modifier.heightIn(min=92.dp).glass(12.dp).clickable(role=Role.Button,onClick=onClick).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Icon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(25.dp));Text(title,style=MaterialTheme.typography.labelLarge);Text(count,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        AnimatedIcon(icon,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(25.dp));Text(title,style=MaterialTheme.typography.labelLarge);Text(count,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -182,9 +183,9 @@ fun LibraryTile(title:String,count:String,icon:ImageVector,modifier:Modifier=Mod
 fun LibraryPlaylistRow(item:PlaylistWithCount,onOpen:()->Unit,onRename:()->Unit,onDelete:()->Unit) {
     var more by remember {mutableStateOf(false)}
     Row(Modifier.fillMaxWidth().heightIn(min=68.dp).clickable(role=Role.Button,onClick=onOpen),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){Icon(AppIcons.Library,null)}
+        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh,androidx.compose.foundation.shape.RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){AnimatedIcon(AppIcons.Library,null)}
         Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(item.playlist.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium);Text(trackCountLabel(item.count),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
-        Box {IconButton({more=true},Modifier.size(48.dp)){Icon(AppIcons.More,"Действия с плейлистом ${item.playlist.name}")};LiquidMenu(more,{more=false}) {
+        Box {BrandedIconButton({more=true},Modifier.size(48.dp),contentDescription="Действия с плейлистом ${item.playlist.name}"){AnimatedIcon(AppIcons.More,null)};LiquidMenu(more,{more=false}) {
             LiquidMenuHeader(item.playlist.name, trackCountLabel(item.count), icon = AppIcons.Library)
             LiquidMenuAction("Переименовать", {more=false;onRename()}, AppIcons.Edit)
             LiquidMenuDivider()

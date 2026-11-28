@@ -1,12 +1,7 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.snap
@@ -16,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -43,6 +37,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.ParsedPlaylistPreview
 import ru.nedotify.app.ui.state.ConnectionsViewModel
 import ru.nedotify.app.ui.state.TransfersViewModel
+import ru.nedotify.app.ui.style.BrandedReveal
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
 internal fun PlaylistLinkFields(
@@ -50,21 +46,28 @@ internal fun PlaylistLinkFields(
     preview: ParsedPlaylistPreview?, error: String?, enabled: Boolean = true,
 ) {
     val focus = LocalFocusManager.current
-    OutlinedTextField(link, onLink, Modifier.fillMaxWidth(), label = { Text("Ссылка на плейлист") },
+    BrandedField(link, onLink, Modifier.fillMaxWidth(), label = { Text("Ссылка на плейлист") },
         singleLine = true, isError = error != null, enabled = enabled)
-    OutlinedButton({ focus.clearFocus(); onCheck() }, enabled = enabled && !checking && link.isNotBlank()) {
+    BrandedOutlinedButton({ focus.clearFocus(); onCheck() }, enabled = enabled && !checking && link.isNotBlank()) {
         if (checking) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            BrandedSpinner(16.dp)
             Spacer(Modifier.width(8.dp))
         }
         Text(if (checking) "Проверяем" else "Проверить")
     }
-    preview?.let {
-        Text(it.title, style = MaterialTheme.typography.titleMedium)
-        Text(trackCountLabel(it.tracks.size))
-        it.warning?.let { warning -> Text(warning, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    // Preview and error arrive from a state change, not from scroll - revealed through the Branded voice.
+    BrandedReveal(preview != null) {
+        preview?.let {
+            Column {
+                Text(it.title, style = MaterialTheme.typography.titleMedium)
+                Text(trackCountLabel(it.tracks.size))
+                it.warning?.let { warning -> Text(warning, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    BrandedReveal(error != null) {
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
     if ((error != null || preview?.warning != null) && "spotify" in link.lowercase() &&
         !(error ?: preview?.warning).orEmpty().contains("подключите", ignoreCase = true)) {
         Text("Аккаунт Spotify можно подключить в Настройках.", style = MaterialTheme.typography.bodySmall)
@@ -126,8 +129,12 @@ internal fun PlaylistLinkDialog(model: ConnectionsViewModel, onDismiss: () -> Un
                             val (art, tint) = playlistPlatformArtwork.getValue(platform)
                             val selected = state.platform == platform
                             val colors = MaterialTheme.colorScheme
+                            // The selection tone settles smoothly instead of flipping between states.
+                            val rowTone by animateColorAsState(
+                                if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+                                label = "platform-row")
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
+                                .background(rowTone)
                                     .selectable(selected, role = if (showChoices) Role.RadioButton else Role.Button) {
                                         if (showChoices && !selected) model.selectPlaylistPlatform(platform)
                                         choosingPlatform = !showChoices
@@ -135,10 +142,11 @@ internal fun PlaylistLinkDialog(model: ConnectionsViewModel, onDismiss: () -> Un
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Icon(painterResource(art), null, Modifier.size(20.dp), tint = tint)
+                                AnimatedIcon(painterResource(art), null, Modifier.size(20.dp), tint,
+                                    motion = platform.name, selected = selected)
                                 Text(platform.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 if (!showChoices) Text("Изменить", style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                                else if (selected) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = colors.primary)
+                                else if (selected) AnimatedIcon(AppIcons.Check, null, Modifier.size(18.dp), tint = colors.primary)
                             }
                         }
                     }
@@ -147,13 +155,13 @@ internal fun PlaylistLinkDialog(model: ConnectionsViewModel, onDismiss: () -> Un
                             state.checking, state.preview, state.error, !state.submitting)
                         if (state.platform == PlaylistPlatform.VK && state.preview == null && (showVkText || state.error != null)) {
                             if (showVkText) {
-                                OutlinedTextField(vkText, { vkText = it.take(65_536) }, Modifier.fillMaxWidth(),
-                                    label = { Text("Исполнитель — название") }, minLines = 2, maxLines = 4,
+                                BrandedField(vkText, { vkText = it.take(65_536) }, Modifier.fillMaxWidth(),
+                                    label = { Text("Исполнитель — название") }, singleLine = false, minLines = 2, maxLines = 4,
                                     supportingText = { Text("По одному треку на строку") })
-                                TextButton({ model.checkVkTrackList(vkText) }, enabled = vkText.isNotBlank() && !state.checking) {
+                                BrandedTextButton({ model.checkVkTrackList(vkText) }, enabled = vkText.isNotBlank() && !state.checking) {
                                     Text("Прочитать список треков")
                                 }
-                            } else TextButton({ showVkText = true }) { Text("Вставить список треков VK") }
+                            } else BrandedTextButton({ showVkText = true }) { Text("Вставить список треков VK") }
                         }
                     }
                 } else {
@@ -161,7 +169,7 @@ internal fun PlaylistLinkDialog(model: ConnectionsViewModel, onDismiss: () -> Un
                     if (requestId == transfer.playlistId) {
                         transfer.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (transfer.paused && !transfer.importing) {
-                            TextButton(model.catalogImports::resume) { Text("Продолжить перенос") }
+                            BrandedTextButton(model.catalogImports::resume) { Text("Продолжить перенос") }
                         }
                     }
                 }
@@ -182,7 +190,7 @@ internal fun PlaylistLinkDialog(model: ConnectionsViewModel, onDismiss: () -> Un
 }
 
 @Composable
-internal fun PlaylistTransferIsland(model: ConnectionsViewModel, modifier: Modifier = Modifier) {
+internal fun playlistTransferNotice(model: ConnectionsViewModel): String? {
     val state by model.catalogImports.state.collectAsStateWithLifecycle()
     var showResult by remember { mutableStateOf(false) }
     LaunchedEffect(state.playlistId, state.importing, state.paused, state.total) {
@@ -192,12 +200,7 @@ internal fun PlaylistTransferIsland(model: ConnectionsViewModel, modifier: Modif
             showResult = false
         }
     }
-    val reduced = LocalReduceMotion.current
-    AnimatedVisibility(state.importing || showResult, modifier,
-        enter = if (reduced) EnterTransition.None else fadeIn() + slideInVertically { -it / 3 },
-        exit = if (reduced) ExitTransition.None else fadeOut()) {
-        transferCaption(state)?.let { PlaylistImportPill(it) }
-    }
+    return if (state.importing || showResult) transferCaption(state) else null
 }
 
 private fun transferCaption(state: CatalogImportState): String? = when {
@@ -210,25 +213,13 @@ private fun transferCaption(state: CatalogImportState): String? = when {
 }
 
 @Composable
-private fun PlaylistImportPill(text: String, modifier: Modifier = Modifier) {
-    Surface(modifier.widthIn(max = 340.dp), shape = CircleShape,
-        color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(AppIcons.Library, null, Modifier.size(17.dp))
-            Text(text, style = MaterialTheme.typography.labelLarge)
-        }
-    }
-}
-
-@Composable
 internal fun LibrarySetupProgress(transfers: TransfersViewModel, connections: ConnectionsViewModel) {
     val scanned by transfers.localScanState.collectAsStateWithLifecycle()
     scanned?.let { count ->
         Column(Modifier.fillMaxWidth().glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Поиск музыки на устройстве", style = MaterialTheme.typography.titleMedium)
             Text("Обработано треков: $count", style = MaterialTheme.typography.bodySmall)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            BrandedLinearProgress(null, Modifier.fillMaxWidth())
         }
     }
     CatalogImportSummary(connections)

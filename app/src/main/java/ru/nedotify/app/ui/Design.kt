@@ -33,6 +33,8 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.Appearance
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 val Blue:Color
@@ -49,21 +51,24 @@ val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop"
 internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,content:@Composable ()->Unit) {
     val systemReduceMotion = LocalSystemReduceMotion.current ?: rememberReducedMotion()
     val reduceMotion = appearance.reduceMotion || systemReduceMotion
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass) {
+    val style = if (appearance.uiStyle=="branded") UiStyle.Branded else UiStyle.Classic
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass, LocalUiStyle provides style) {
         NeDotifyTheme(dark,appearance.accent,
             artworkColor=if(appearance.mode=="artwork")artworkColor?:Color(0xFFDFBCCD) else null,
-            dynamicColors=appearance.mode=="material" || appearance.mode=="system",content=content)
+            dynamicColors=style==UiStyle.Classic && (appearance.mode=="material" || appearance.mode=="system"),
+            uiStyle=style,content=content)
     }
 }
 
 @Composable
-fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,dynamicColors:Boolean=accent=="system",content:@Composable ()->Unit) {
-    val target=if(dynamicColors && artworkColor==null) {
+fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,dynamicColors:Boolean=accent=="system",uiStyle:UiStyle=UiStyle.Classic,content:@Composable ()->Unit) {
+    // The branded voice never reads Material You: the "system" accent falls back to the token primary.
+    val target=if(dynamicColors && artworkColor==null && uiStyle==UiStyle.Classic) {
         val context=LocalContext.current
         val configuration=androidx.compose.ui.platform.LocalConfiguration.current
         remember(context,configuration,dark) {if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)}
     } else {
-        val (primary,onPrimary)=themeAccentColors(accent,dark)
+        val (primary,onPrimary)=themeAccentColors(if(uiStyle==UiStyle.Branded && accent=="system")"" else accent,dark)
         remember(dark,artworkColor,primary,onPrimary) {
             val accentColor = artworkColor ?: primary
             neDotifyColorScheme(dark, accentColor, contrastInk(accentColor, onPrimary))
@@ -84,7 +89,7 @@ fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,
         bodyLarge=body,bodyMedium=body,bodySmall=small,
         labelLarge=small.copy(fontWeight=FontWeight.Medium),labelMedium=label,labelSmall=label
     )) {
-        CompositionLocalProvider(LocalContentColor provides colors.onBackground, content = content)
+        CompositionLocalProvider(LocalContentColor provides colors.onBackground, LocalUiStyle provides uiStyle, content = content)
     }
 }
 
@@ -184,7 +189,7 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 @Composable
 fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music) {
     Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        Icon(placeholder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        AnimatedIcon(placeholder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(24.dp))
         val context=LocalContext.current
         val model=rememberArtworkModel(url,LocalOffline.current)
@@ -205,7 +210,7 @@ fun EmptyState(title:String,text:String,action:String?=null,onAction:()->Unit={}
     Column(Modifier.fillMaxWidth().glass().padding(DesignTokens.Spacing.xxl.dp),verticalArrangement=Arrangement.spacedBy(DesignTokens.Spacing.md.dp)) {
         Text(title,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
         Text(text,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(action!=null)Button(onAction){Text(action)}
+        if(action!=null)ru.nedotify.app.ui.style.controls.BrandedButton(onAction){Text(action)}
     }
 }
 fun clock(ms:Long):String = "%d:%02d".format(java.util.Locale.ROOT,ms.coerceAtLeast(0)/60_000,ms.coerceAtLeast(0)/1000%60)

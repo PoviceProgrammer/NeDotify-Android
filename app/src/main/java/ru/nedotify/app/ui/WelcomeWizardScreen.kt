@@ -35,6 +35,7 @@ import dev.chrisbanes.haze.hazeSource
 import org.json.JSONArray
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
 internal fun WelcomeWizardScreen(
@@ -83,7 +84,7 @@ internal fun WelcomeWizardScreen(
                                         PageTitle("Импорт плейлиста", "Перенесите музыку из YouTube, YouTube Music, SoundCloud или Spotify.")
                                         PlaylistLinkFields(draft.link, model::link, model::checkLink, draft.checkingLink,
                                             draft.preview, draft.linkError, enabled = !draft.submitting)
-                                        if (draft.link.isNotBlank()) TextButton({
+                                        if (draft.link.isNotBlank()) BrandedTextButton({
                                             focus.clearFocus()
                                             model.link("")
                                             model.finish(permissions.audioGranted)
@@ -120,8 +121,7 @@ internal fun WelcomeWizardScreen(
                                         ARTIST_WELCOME_STEP -> !draft.submitting && draft.artists.size >= MIN_FAVORITE_ARTISTS
                                         else -> !draft.submitting
                                     }) {
-                                    if (draft.submitting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
-                                        color = colors.onSurfaceVariant)
+                                    if (draft.submitting) BrandedSpinner(20.dp)
                                     else Text(if (draft.step == LAST_WELCOME_STEP) "Готово" else "Далее")
                                 }
                             }
@@ -139,13 +139,13 @@ internal fun WelcomeWizardScreen(
 @Composable
 private fun WelcomeIntro(name: String, onName: (String) -> Unit) {
     Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-        Icon(LiquidIcons.Wave, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+        AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
     }
     Text("Настройка NeDotify", style = MaterialTheme.typography.headlineMedium,
         modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     Text("Настройте внешний вид, выберите любимых артистов и перенесите свои плейлисты.",
         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    OutlinedTextField(name, onName, Modifier.fillMaxWidth(), label = { Text("Имя профиля") },
+    BrandedField(name, onName, Modifier.fillMaxWidth(), label = { Text("Имя профиля") },
         supportingText = { Text("Можно оставить пустым") }, singleLine = true)
 }
 
@@ -184,7 +184,7 @@ private fun WelcomeAppearance(appearance: Appearance, model: WelcomeViewModel) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("cyan" to "Голубой", "blue" to "Синий", "violet" to "Фиолетовый", "mint" to "Мятный", "system" to "Из системы")
             .forEach { (id, title) ->
-                FilterChip(appearance.accent == id, {
+                BrandedChip(appearance.accent == id, {
                     model.appearance {
                         it.copy(accent = id, mode = if (it.mode in setOf("dark", "light")) it.mode
                             else if (appearanceIsDark(it, systemDark)) "dark" else "light")
@@ -221,13 +221,13 @@ private fun WelcomeAccess(permissions: WelcomePermissions, scan: Boolean, onScan
         Text("Разрешите доступ, чтобы найти музыку на устройстве.")
         if (permissions.audioGranted) {
             SettingSwitch("Найти музыку после настройки", "Добавить найденные файлы в библиотеку", scan, onScan)
-        } else OutlinedButton(permissions.requestAudio) { Text(if (permissions.audioSettings) "Открыть настройки Android" else "Разрешить доступ") }
+        } else BrandedOutlinedButton(permissions.requestAudio) { Text(if (permissions.audioSettings) "Открыть настройки Android" else "Разрешить доступ") }
     }
     Column(Modifier.fillMaxWidth().glass().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Уведомления", style = MaterialTheme.typography.titleMedium)
         Text("Для прогресса загрузок и импорта. Уведомление плеера доступно без этого разрешения.")
         if (permissions.notificationsGranted) Text("Доступ разрешён", color = MaterialTheme.colorScheme.primary)
-        else OutlinedButton(permissions.requestNotifications) { Text(if (permissions.notificationSettings) "Открыть настройки Android" else "Разрешить уведомления") }
+        else BrandedOutlinedButton(permissions.requestNotifications) { Text(if (permissions.notificationSettings) "Открыть настройки Android" else "Разрешить уведомления") }
     }
 }
 
@@ -244,13 +244,13 @@ private fun WelcomeArtists(selected: List<String>, search: WelcomeArtistSearch, 
         }
     }
     PageTitle("Любимые артисты", "Выберите хотя бы $MIN_FAVORITE_ARTISTS артистов для первой подборки.")
-    OutlinedTextField(search.query, onQuery, Modifier.fillMaxWidth(), label = { Text("Найти артиста") }, singleLine = true,
-        trailingIcon = { if (search.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) })
+    BrandedField(search.query, onQuery, Modifier.fillMaxWidth(), label = { Text("Найти артиста") }, singleLine = true,
+        trailingIcon = { if (search.loading) BrandedSpinner(20.dp) })
     Text("Выбрано ${selected.size} из $MAX_FAVORITE_ARTISTS", style = MaterialTheme.typography.labelLarge)
     if (selected.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            selected.forEach { name -> InputChip(true, { onToggle(name) }, label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = { Icon(AppIcons.Close, "Убрать") }) }
+            selected.forEach { name -> BrandedChip(true, { onToggle(name) }, label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = AppIcons.Close) }
         }
     }
     val term = search.query.trim()
@@ -283,11 +283,11 @@ private fun ArtistTile(option: ArtistOption, selected: Boolean, enabled: Boolean
         Box(Modifier.size(72.dp).clip(CircleShape).background(palette.surfaceContainerHigh)
             .border(if (selected) 3.dp else 1.dp, if (selected) palette.primary else palette.outlineVariant, CircleShape),
             contentAlignment = Alignment.Center) {
-            Icon(AppIcons.Person, null, tint = palette.onSurfaceVariant)
+            AnimatedIcon(AppIcons.Person, null, tint = palette.onSurfaceVariant)
             if (option.image.isNotBlank()) AsyncImage(option.image, null, Modifier.matchParentSize().padding(3.dp).clip(CircleShape), contentScale = ContentScale.Crop)
             if (selected) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(22.dp).background(palette.primary, CircleShape),
                 contentAlignment = Alignment.Center) {
-                Icon(AppIcons.Check, null, Modifier.size(15.dp), tint = palette.onPrimary)
+                AnimatedIcon(AppIcons.Check, null, Modifier.size(15.dp), tint = palette.onPrimary)
             }
         }
         Text(option.name, Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelLarge,

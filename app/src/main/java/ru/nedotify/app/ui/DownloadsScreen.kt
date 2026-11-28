@@ -17,6 +17,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.*
+import ru.nedotify.app.ui.style.controls.*
 import java.util.Locale
 
 @Composable
@@ -50,21 +51,21 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 }
                 LiquidSwap(item.state,Modifier.size(48.dp),label="download-action") { phase ->
                 when(phase) {
-                    "queued","preparing","downloading"->IconButton({model.pauseDownload(track.id)}){Icon(AppIcons.Pause,"Приостановить загрузку")}
-                    "paused","failed"->IconButton({model.resumeDownload(track.id)}){Icon(AppIcons.Play,if(phase=="failed")"Повторить загрузку" else "Продолжить загрузку",tint=Blue)}
-                    "remove_failed"->IconButton({model.removeDownload(track.id)}){Icon(AppIcons.Refresh,"Повторить удаление",tint=Blue)}
-                    "complete"->Icon(AppIcons.CheckCircle,"Доступен без сети",tint=Blue,modifier=Modifier.padding(12.dp))
+                    "queued","preparing","downloading"->BrandedIconButton({model.pauseDownload(track.id)},contentDescription="Приостановить загрузку"){AnimatedIcon(AppIcons.Pause,null)}
+                    "paused","failed"->BrandedIconButton({model.resumeDownload(track.id)},contentDescription=if(phase=="failed")"Повторить загрузку" else "Продолжить загрузку"){AnimatedIcon(AppIcons.Play,null,tint=Blue)}
+                    "remove_failed"->BrandedIconButton({model.removeDownload(track.id)},contentDescription="Повторить удаление"){AnimatedIcon(AppIcons.Refresh,null,tint=Blue)}
+                    "complete"->AnimatedIcon(AppIcons.CheckCircle,"Доступен без сети",tint=Blue,modifier=Modifier.padding(12.dp))
                 }
                 }
-                if(item.state!="removing")IconButton({confirmRemove=true}){Icon(AppIcons.Delete,if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку")}
+                if(item.state!="removing")BrandedIconButton({confirmRemove=true},contentDescription=if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку"){AnimatedIcon(AppIcons.Delete,null)}
             }
             if (track.id in waitingForExport) {
-                TextButton(onClick = { model.cancelExportWait(track.id) }) {
+                BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
                     Text("Отменить сохранение аудиофайла")
                 }
             } else if (item.state == "complete") {
-                TextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null) {
-                    Icon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
+                BrandedTextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null) {
+                    AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (exporting == track.id) "Сохраняем M4A…" else "Сохранить аудиофайл (M4A)")
                 }
@@ -73,8 +74,8 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 val modifier=Modifier.fillMaxWidth().padding(top=9.dp).height(3.dp).semantics {contentDescription="Ход загрузки ${track.title}"}
                 val progress=animatedProgress(item.percent/100f)
                 LiquidSwap(item.percent>=0,label="download-progress") { known ->
-                    if(known)LinearProgressIndicator(progress={progress.value},modifier=modifier,color=Blue)
-                    else LinearProgressIndicator(modifier=modifier,color=Blue)
+                    if(known)BrandedLinearProgress(progress.value,modifier)
+                    else BrandedLinearProgress(null,modifier)
                 }
             }
         }

@@ -36,6 +36,7 @@ import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
+import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlists:List<PlaylistWithCount> = emptyList(),
@@ -92,7 +93,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                 .padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                 state.number?.let { number ->
                     Box(Modifier.width(24.dp)) {
-                        if (state.active) Icon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = palette.primary)
+                        if (state.active) AnimatedIcon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = palette.primary)
                         else Text(number.toString(), style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant)
                     }
                 }
@@ -100,7 +101,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                 Column(Modifier.weight(1f).padding(start=10.dp,end=2.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         if (state.active && state.number == null) {
-                            Icon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = palette.primary)
+                            AnimatedIcon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = palette.primary)
                             Spacer(Modifier.width(4.dp))
                         }
                         Text(track.title, maxLines=2, overflow=TextOverflow.Ellipsis, modifier=Modifier.weight(1f,fill=false),
@@ -108,7 +109,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                         AnimatedVisibility(track.favorite,
                             enter=expandHorizontally(tween(duration,easing=LiquidEase))+fadeIn(tween(duration)),
                             exit=shrinkHorizontally(tween(duration,easing=LiquidEase))+fadeOut(tween(duration))) {
-                            Icon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
+                            AnimatedIcon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
                         }
                     }
                     Text(track.artist, maxLines=2, overflow=TextOverflow.Ellipsis, color=palette.onSurfaceVariant,
@@ -123,7 +124,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
             }
             Box {
-                IconButton({menu=true},Modifier.size(48.dp)){Icon(AppIcons.More,"Действия с треком",Modifier.size(20.dp))}
+                BrandedIconButton({menu=true},Modifier.size(48.dp),contentDescription="Действия с треком"){AnimatedIcon(AppIcons.More,null,Modifier.size(20.dp))}
                 LiquidMenu(menu,{menu=false}) {
                     LiquidMenuHeader(track.title, track.artist, artwork = track.coverUrl)
                     actions.playNext?.let { playNext ->

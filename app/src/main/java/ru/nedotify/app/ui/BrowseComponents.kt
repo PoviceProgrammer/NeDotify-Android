@@ -18,12 +18,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
 fun BrowseChip(text:String,icon:ImageVector,onClick:()->Unit) {
-    SuggestionChip(onClick,label={Text(text,fontSize=13.sp)},icon={Icon(icon,null,Modifier.size(19.dp))},
-        modifier=Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(22.dp),
-        colors=SuggestionChipDefaults.suggestionChipColors(containerColor=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.55f)))
+    BrandedChip(selected = false, onClick = onClick, label = { Text(text, fontSize = 13.sp) },
+        modifier = Modifier.heightIn(min = 48.dp), leadingIcon = icon)
 }
 
 @Composable
@@ -33,10 +33,10 @@ fun BrowseHeading(title:String,action:String?=null,onAction:()->Unit={})=LiquidS
 fun SearchHistoryRow(query:String,onSearch:()->Unit,onRemove:()->Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min=55.dp),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=55.dp).clickable(role=Role.Button,onClick=onSearch),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(46.dp).clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.55f)),contentAlignment=Alignment.Center) {Icon(AppIcons.Clock,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.55f)),contentAlignment=Alignment.Center) {AnimatedIcon(AppIcons.Clock,null,Modifier.size(20.dp),tint=MaterialTheme.colorScheme.onSurfaceVariant)}
             Text(query,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f).padding(horizontal=12.dp))
         }
-        IconButton(onRemove,Modifier.size(48.dp)){Icon(AppIcons.Close,"Удалить запрос «$query»",Modifier.size(19.dp))}
+        BrandedIconButton(onRemove,Modifier.size(48.dp),contentDescription="Удалить запрос «$query»"){AnimatedIcon(AppIcons.Close,null,Modifier.size(19.dp))}
     }
 }
 
@@ -55,8 +55,8 @@ fun CollectionHero(track:Track?,onPlay:()->Unit,onSearch:()->Unit,onImport:()->U
             Text(track?.title?:"Музыка для\nтвоего момента",fontSize=23.sp,lineHeight=27.sp,fontWeight=FontWeight.ExtraBold,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text(track?.artist?:"Найди любимые треки или добавь свои файлы",fontSize=13.sp,color=Color(0xFFD4CAD3))
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(if(track==null)onSearch else onPlay,Modifier.heightIn(min=48.dp),shape=RoundedCornerShape(28.dp)) {Icon(AppIcons.Play,null,Modifier.size(18.dp));Spacer(Modifier.width(7.dp));Text(if(track==null)"Найти музыку" else "Слушать снова",fontWeight=FontWeight.Bold)}
-                if(track==null)TextButton(onImport,Modifier.heightIn(min=48.dp),colors=ButtonDefaults.textButtonColors(contentColor=Color.White)){Text("Добавить файлы")}
+                BrandedButton(if(track==null)onSearch else onPlay,Modifier.heightIn(min=48.dp)) {AnimatedIcon(AppIcons.Play,null,Modifier.size(18.dp));Spacer(Modifier.width(7.dp));Text(if(track==null)"Найти музыку" else "Слушать снова",fontWeight=FontWeight.Bold)}
+                if(track==null)BrandedTextButton(onImport,Modifier.heightIn(min=48.dp)){Text("Добавить файлы")}
             }
         }
     }

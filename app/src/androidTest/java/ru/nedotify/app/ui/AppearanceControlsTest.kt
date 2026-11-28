@@ -55,7 +55,7 @@ class AppearanceControlsTest {
                     palette=colors.background to colors.primary
                     wallpaperBackground=wallpaper.background
                 }
-                AppearanceControls(appearance,{scope.launch {preferences.mode(it)}},{},{},{})
+                AppearanceControls(appearance,{},{scope.launch {preferences.mode(it)}},{},{},{})
             }
         }
 
@@ -89,7 +89,7 @@ class AppearanceControlsTest {
         var mode="";var accent=""
         compose.setContent {
             NeDotifyTheme(false) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(mode="light",accent="violet"),{mode=it},{accent=it},{},{})
+                AppearanceControls(Appearance(mode="light",accent="violet"),{},{mode=it},{accent=it},{},{})
             }}
         }
         compose.onNodeWithText("Светлая").assertIsSelected()
@@ -103,7 +103,7 @@ class AppearanceControlsTest {
         var glass:Boolean?=null;var background:Boolean?=null
         compose.setContent {
             NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(glass=true,background=false),{},{},{glass=it},{background=it})
+                AppearanceControls(Appearance(glass=true,background=false),{},{},{},{glass=it},{background=it})
             }}
         }
         compose.onNodeWithText("Стеклянные панели").performClick()
@@ -116,7 +116,7 @@ class AppearanceControlsTest {
         var accent="";var mode=""
         compose.setContent {
             NeDotifyTheme(true,accent="system") {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(mode="dark",accent="system"),{mode=it},{accent=it},{},{})
+                AppearanceControls(Appearance(mode="dark",accent="system"),{},{mode=it},{accent=it},{},{})
             }}
         }
         compose.onNodeWithText("Из системы").performScrollTo().assertIsSelected().performClick()
@@ -128,7 +128,7 @@ class AppearanceControlsTest {
         var accentChanges=0
         compose.setContent {
             NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(appearance.value,{appearance.value=appearance.value.copy(mode=it)},
+                AppearanceControls(appearance.value,{},{appearance.value=appearance.value.copy(mode=it)},
                     {accentChanges++},{},{})
             }}
         }

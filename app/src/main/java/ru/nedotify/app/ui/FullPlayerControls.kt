@@ -51,7 +51,7 @@ internal fun FullPlayerTransport(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PlayerIconButton(onPrevious, enabled = hasTrack) {
-                Icon(Icons.Rounded.FastRewind, "Предыдущий трек", Modifier.size(36.dp))
+                AnimatedIcon(Icons.Rounded.FastRewind, "Предыдущий трек", Modifier.size(36.dp))
             }
             Box(
                 Modifier.size(56.dp).testTag("liquid-full-toggle").clip(CircleShape)
@@ -73,13 +73,14 @@ internal fun FullPlayerTransport(
                 )
             }
             PlayerIconButton(onNext, enabled = now.canSkipNext) {
-                Icon(Icons.Rounded.FastForward, "Следующий трек", Modifier.size(36.dp))
+                AnimatedIcon(Icons.Rounded.FastForward, "Следующий трек", Modifier.size(36.dp))
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconToggleButton(now.shuffle, { onShuffle() }, Modifier.size(48.dp), enabled = hasTrack) {
-                Icon(Icons.Rounded.Shuffle, "Перемешивание", Modifier.size(23.dp),
-                    tint = if (hasTrack && now.shuffle) palette.primary else LocalContentColor.current)
+                AnimatedIcon(Icons.Rounded.Shuffle, "Перемешивание", Modifier.size(23.dp),
+                    tint = if (hasTrack && now.shuffle) palette.primary else LocalContentColor.current,
+                    stateKey = now.shuffle, enabled = hasTrack)
             }
             MediaVolumeSlider(Modifier.weight(1f))
             IconButton(
@@ -93,9 +94,10 @@ internal fun FullPlayerTransport(
                 },
                 enabled = hasTrack,
             ) {
-                Icon(if (now.repeat == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                AnimatedIcon(if (now.repeat == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     "Режим повтора", Modifier.size(23.dp),
-                    tint = if (hasTrack && now.repeat != 0) palette.primary else LocalContentColor.current)
+                    tint = if (hasTrack && now.repeat != 0) palette.primary else LocalContentColor.current,
+                    stateKey = now.repeat, enabled = hasTrack)
             }
         }
     }
@@ -128,7 +130,7 @@ private fun MediaVolumeSlider(modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (level <= minVolume) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+        AnimatedIcon(if (level <= minVolume) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
             contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         FullPlayerSlider(
             value = level.toFloat(),
