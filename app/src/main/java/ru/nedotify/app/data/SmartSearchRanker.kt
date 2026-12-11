@@ -1,10 +1,13 @@
 package ru.nedotify.app.data
 
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.abs
 
 /** Metadata evidence is independent of playback resolution and provider result order. */
 internal class SmartSearchRanker(rawQuery: String) {
     private val query = profile(rawQuery)
+    private val rawQueryCompat = compatibleText(rawQuery)
     private val variants by lazy {
         SmartSearchText.variants(rawQuery).map { Variant(profile(it.text), it.confidence, it.kind) }
     }
@@ -39,12 +42,16 @@ internal class SmartSearchRanker(rawQuery: String) {
         return best.suggestion
     }
 
-    fun rank(hits: List<MusicSearchHit>): List<MusicSearchHit> =
+    fun rank(hits: List<MusicSearchHit>, lyricsOnly: Boolean = false): List<MusicSearchHit> =
         uniqueHits(hits).map { hit ->
             val metadata = hit.metadata()
+            val hitScore = if (lyricsOnly) (hit as? MusicSearchHit.Recording)?.lyricsConfidence ?: 0 else score(hit)
+            val verifiedExactArtist = !lyricsOnly && hit is MusicSearchHit.Catalog &&
+                (hit.entry as? CatalogArtist)?.verified == true && hitScore == 1000
             Ranked(
                 hit = hit,
-                score = score(hit),
+                score = hitScore,
+                verifiedExactArtist = verifiedExactArtist,
                 reliability = reliability(hit),
                 popularity = (hit as? MusicSearchHit.Recording)?.let { maxOf(it.popularity, it.track.importedPlayCount) } ?: 0,
                 sourceOrder = when (hit.source()) {
@@ -56,6 +63,7 @@ internal class SmartSearchRanker(rawQuery: String) {
             )
         }.sortedWith(compareBy<Ranked> { (it.hit as? MusicSearchHit.Recording)?.externalOnly == true }
             .thenByDescending { it.score }
+            .thenByDescending { it.verifiedExactArtist }
             .thenByDescending { it.reliability }
             .thenByDescending { it.popularity }
             .thenBy { it.sourceOrder }
@@ -68,7 +76,19 @@ internal class SmartSearchRanker(rawQuery: String) {
 
     private fun evaluate(metadata: Metadata): Match {
         val term = query.normalized
-        if (term.isEmpty()) return Match.NONE
+        if (term.isEmpty()) {
+            if (rawQueryCompat.isEmpty()) return Match.NONE
+            val rawTitle = compatibleText(metadata.title)
+            val rawArtist = compatibleText(metadata.artist)
+            val rawAlbum = compatibleText(metadata.album)
+            if (rawTitle.isEmpty() && rawArtist.isEmpty() && rawAlbum.isEmpty()) return Match.NONE
+            return when {
+                rawTitle == rawQueryCompat -> Match(1000, exact = true)
+                rawQueryCompat in rawTitle -> Match(840)
+                rawQueryCompat in rawArtist || rawQueryCompat in rawAlbum -> Match(760)
+                else -> Match.NONE
+            }
+        }
         val title = profile(metadata.title)
         val artist = profile(metadata.artist)
         val album = profile(metadata.album)
@@ -78,13 +98,35 @@ internal class SmartSearchRanker(rawQuery: String) {
             (listOf(metadata.artist) + creditSeparator.split(metadata.artist)).filter(String::isNotBlank).distinct().take(5)
         } else listOfNotNull(metadata.artist.takeIf(String::isNotBlank))
 
-        // Try member credits as well as the full list, so collaborators can find a shared recording.
-        val labels = credits.filter { metadata.title.isNotBlank() && term.length >= title.normalized.length + 3 }
-            .flatMap { listOf("$it ${metadata.title}", "${metadata.title} $it") }
-        for (label in labels) if (profile(label).normalized == term) return Match(990, exact = true)
+        // Build artist+title labels for all multi-word queries using both raw and cleaned base titles (AUD-018).
+        val baseTitle = cleanedBaseTitle(metadata.title)
+        val titleVariants = buildList {
+            if (metadata.title.isNotBlank()) add(metadata.title to 0)
+            if (baseTitle.isNotBlank() && baseTitle != metadata.title) add(baseTitle to 4)
+        }
+        val labels = if (query.words.size >= 2 || term.length >= title.normalized.length + 3) {
+            credits.flatMap { credit ->
+                titleVariants.flatMap { (candidateTitle, penalty) ->
+                    listOf(
+                        "$credit $candidateTitle" to penalty,
+                        "$candidateTitle $credit" to penalty,
+                    )
+                }
+            }
+        } else emptyList()
+        for ((label, penalty) in labels) {
+            if (profile(label).normalized == term) {
+                return if (penalty == 0) Match(990, exact = true) else Match(990 - penalty, exact = false)
+            }
+        }
 
         var best = evaluateLabel(title, metadata.title)
-        for (label in labels) best = best.prefer(evaluateLabel(profile(label), label).penalize(4))
+        if (baseTitle.isNotBlank() && baseTitle != metadata.title) {
+            best = best.prefer(evaluateLabel(profile(baseTitle), baseTitle).penalize(4))
+        }
+        for ((label, penalty) in labels) {
+            best = best.prefer(evaluateLabel(profile(label), label).penalize(4 + penalty))
+        }
         for (credit in credits) {
             val author = profile(credit)
             if (author.normalized == term) best = best.prefer(Match(968, exact = true))
@@ -99,12 +141,54 @@ internal class SmartSearchRanker(rawQuery: String) {
         val words = query.words
         if (words.size >= 2 && best.score < 820) {
             val available = title.words + artist.words + album.words
-            if (words.size <= available.size && words.all(available::contains)) {
-                val overlap = words.count(title.words::contains)
-                if (overlap > 0) best = best.prefer(Match(760 + 48 * overlap / words.size))
+            if (words.size <= available.size) {
+                var exactMatched = true
+                var matchedAll = true
+                var titleOverlap = 0
+                for (qWord in words) {
+                    var wordBest = 0
+                    for (cWord in available) {
+                        val quality = matchWord(qWord, cWord)
+                        if (quality > wordBest) wordBest = quality
+                        if (wordBest == 2) break
+                    }
+                    if (wordBest == 0) {
+                        matchedAll = false
+                        break
+                    }
+                    if (wordBest == 1) exactMatched = false
+                    if (title.words.any { matchWord(qWord, it) > 0 }) titleOverlap++
+                }
+                if (matchedAll && titleOverlap > 0) {
+                    val penalty = if (exactMatched) 0 else 14
+                    best = best.prefer(Match(760 + 48 * titleOverlap / words.size - penalty))
+                }
             }
         }
         return best
+    }
+
+    private fun matchWord(queryWord: String, candidateWord: String): Int {
+        if (queryWord == candidateWord) return 2
+        val maxLen = maxOf(queryWord.length, candidateWord.length)
+        if (minOf(queryWord.length, candidateWord.length) >= 4 && maxLen <= 40) {
+            val limit = if (maxLen <= 5) 1 else 2
+            val edits = boundedDamerauDistance(queryWord, candidateWord, limit)
+            if (edits <= limit && edits * 3 <= maxLen) return 1
+        }
+        val qPhon = profile(queryWord).phonetic
+        val cPhon = profile(candidateWord).phonetic
+        if (qPhon.isNotEmpty() && cPhon.isNotEmpty()) {
+            if (qPhon.any(cPhon::contains)) return 1
+            for (qp in qPhon) for (cp in cPhon) {
+                val maxP = maxOf(qp.length, cp.length)
+                if (minOf(qp.length, cp.length) >= 4 && maxP <= 40) {
+                    val edits = boundedDamerauDistance(qp, cp, 1)
+                    if (edits <= 1 && edits * 3 <= maxP) return 1
+                }
+            }
+        }
+        return 0
     }
 
     private fun evaluateLabel(label: SmartSearchText.Profile, display: String): Match {
@@ -179,18 +263,20 @@ internal class SmartSearchRanker(rawQuery: String) {
         val kind: SmartSearchText.VariantKind,
     )
     private data class Ranked(
-        val hit: MusicSearchHit, val score: Int, val reliability: Int,
+        val hit: MusicSearchHit, val score: Int, val verifiedExactArtist: Boolean, val reliability: Int,
         val popularity: Int, val sourceOrder: Int, val titleLength: Int,
     )
 
     private fun MusicSearchHit.metadata(): Metadata = when (this) {
         is MusicSearchHit.Recording -> Metadata(track.title, track.artist, track.album)
         is MusicSearchHit.Catalog -> Metadata(entry.title, (entry as? CatalogAlbum)?.artistLabel.orEmpty(), "")
+        is MusicSearchHit.Playlist -> Metadata(title, owner, "")
     }
 
     private fun MusicSearchHit.source(): String = when (this) {
         is MusicSearchHit.Recording -> track.source
         is MusicSearchHit.Catalog -> entry.key.source
+        is MusicSearchHit.Playlist -> source
     }
 
     private fun MusicSearchHit.canConfirmMetadata(): Boolean =
@@ -200,36 +286,44 @@ internal class SmartSearchRanker(rawQuery: String) {
         val bySource = hits.groupBy { hit ->
             val id = when (hit) {
                 is MusicSearchHit.Catalog -> hit.entry.key.toString()
+                is MusicSearchHit.Playlist -> "${hit.source}:${hit.smart}:${hit.id}"
                 is MusicSearchHit.Recording -> hit.track.let { track ->
                     if (track.sourceId.isBlank() || track.source == "local") track.id else "${track.source}:${track.sourceId}"
                 }
             }
             hit.section to id
         }.values.map(::preferAvailable)
-        val groups = mutableListOf<MutableList<MusicSearchHit>>()
-        val recordings = mutableMapOf<Pair<String, String>, MutableList<MutableList<MusicSearchHit>>>()
-        for (hit in bySource) {
-            val track = (hit as? MusicSearchHit.Recording)?.track
-            if (track == null || track.durationMs <= 0) {
-                groups.add(mutableListOf(hit))
+        val groups = mutableListOf<List<MusicSearchHit>>()
+        val recordings = mutableMapOf<Pair<String, String>, MutableList<MutableList<MusicSearchHit.Recording>>>()
+        // Establish audio editions before assigning provisional catalogue listings to them.
+        for (hit in bySource.sortedBy { it is MusicSearchHit.Recording && it.isProvisionalListing() }) {
+            if (hit !is MusicSearchHit.Recording) {
+                groups.add(listOf(hit))
                 continue
             }
-            val title = profile(track.title).normalized
-            val artist = profile(track.artist).normalized
+            val track = hit.track
+            val cleanArtist = cleanArtistForDedup(track.artist)
+            val cleanTitle = cleanTitleForDedup(track.title, cleanArtist)
+            val title = profile(cleanTitle).normalized
+            val artist = profile(cleanArtist).normalized
             if (title.isBlank() || artist in unknownArtists) {
                 groups.add(mutableListOf(hit))
                 continue
             }
             val sameMetadata = recordings.getOrPut(title to artist) { mutableListOf() }
-            val duplicate = sameMetadata.firstOrNull { group ->
-                group.all { other ->
-                    val candidate = (other as MusicSearchHit.Recording).track
-                    candidate.source != track.source && abs(candidate.durationMs - track.durationMs) <= 2_000 &&
-                        (track.album.isBlank() || candidate.album.isBlank() || profile(track.album).normalized == profile(candidate.album).normalized)
+            val duplicate = if (hit.isProvisionalListing() && track.durationMs > 0) {
+                val audioMatch = sameMetadata.singleOrNull { group ->
+                    val anchors = group.filterNot { it.isProvisionalListing() }
+                    anchors.isNotEmpty() && anchors.all { !it.temporaryUnverified && it.canConfirmMetadata() && it.track.durationMs > 0 &&
+                        catalogueAudioSources(it.track.source).isEmpty() && sameRecording(track, it.track) }
                 }
-            }
+                audioMatch ?: sameMetadata.firstOrNull { group ->
+                    group.all { (it.temporaryUnverified || catalogueAudioSources(it.track.source).isNotEmpty()) &&
+                        sameRecording(track, it.track) }
+                }
+            } else sameMetadata.firstOrNull { group -> group.all { sameRecording(track, it.track) } }
             if (duplicate == null) {
-                val group = mutableListOf<MusicSearchHit>(hit)
+                val group = mutableListOf(hit)
                 sameMetadata.add(group)
                 groups.add(group)
             } else duplicate.add(hit)
@@ -237,17 +331,42 @@ internal class SmartSearchRanker(rawQuery: String) {
         return groups.map(::preferAvailable)
     }
 
+    private fun MusicSearchHit.Recording.isProvisionalListing() =
+        temporaryUnverified && catalogueAudioSources(track.source).isNotEmpty()
+
+    private fun sameRecording(track: Track, candidate: Track): Boolean {
+        if (track.durationMs > 0 && candidate.durationMs > 0 && abs(candidate.durationMs - track.durationMs) > 2_000) {
+            return false
+        }
+        val trackIsLocal = track.source == "local" || track.localUri.isNotBlank()
+        val candidateIsLocal = candidate.source == "local" || candidate.localUri.isNotBlank()
+        if (trackIsLocal && candidateIsLocal) return false
+        val sameAlbum = track.album.isBlank() || candidate.album.isBlank() ||
+            profile(track.album).normalized == profile(candidate.album).normalized
+        if (!sameAlbum) return false
+        if ((track.durationMs <= 0 || candidate.durationMs <= 0) && trackIsLocal != candidateIsLocal &&
+            track.source == candidate.source) {
+            return false
+        }
+        return true
+    }
+
     private fun preferAvailable(hits: List<MusicSearchHit>): MusicSearchHit {
-        val preferred = hits.maxByOrNull(::reliability) ?: error("Search hit group is empty")
+        val preferred = hits.maxWithOrNull(compareBy<MusicSearchHit>(::reliability).thenBy { hit ->
+            hit is MusicSearchHit.Recording && catalogueAudioSources(hit.track.source).isEmpty()
+        }) ?: error("Search hit group is empty")
         if (preferred !is MusicSearchHit.Recording) return preferred
         val recordings = hits.filterIsInstance<MusicSearchHit.Recording>()
         val lyrics = recordings.filter { it.lyricsMatch }.maxOfOrNull { it.lyricsConfidence }
         val popularity = recordings.maxOf { it.popularity }
-        return preferred.copy(lyricsMatch = lyrics != null, lyricsConfidence = lyrics ?: 0, popularity = popularity)
+        val evidence = recordings.filter { it.lyricEvidence != null }.maxByOrNull { it.lyricsConfidence }?.lyricEvidence
+        return preferred.copy(lyricsMatch = lyrics != null, lyricsConfidence = lyrics ?: 0, popularity = popularity,
+            lyricEvidence = evidence)
     }
 
     private fun reliability(hit: MusicSearchHit): Int = when (hit) {
         is MusicSearchHit.Catalog -> if ((hit.entry as? CatalogArtist)?.verified == true) 3 else 2
+        is MusicSearchHit.Playlist -> if (hit.url == null) 3 else 2
         is MusicSearchHit.Recording -> when {
             hit.track.localUri.isNotBlank() -> 5
             hit.externalOnly || hit.cataloguePlayable == false -> 0
@@ -262,9 +381,43 @@ internal class SmartSearchRanker(rawQuery: String) {
         private const val STRONG = 900
         private const val CORRECTION = 825
         private val creditSeparator = Regex("(?i)\\s*(?:,|&|;|\\b(?:feat|ft)\\.?\\s+|\\s+x\\s+)\\s*")
+        private val youtubeTopicSuffix = Regex("(?i)\\s+-\\s+topic$")
+        private val artistTitlePrefix = Regex("""\s+[-–—|]\s+|\s*:\s+""")
+        private val decorativeTitleSuffix = Regex(
+            "(?i)\\s*(?:[\\[(](?:(?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?|official(?:\\s+(?:audio|video|music video))?|lyrics?|visuali[sz]er|ncs release|hd|hq|4k)[\\])]|[-–—]\\s*(?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?)\\s*$"
+        )
         private val unknownArtists = setOf("", "unknown artist", "неизвестный исполнитель", "soundcloud")
         private val profiles = SearchRankingCache<String, SmartSearchText.Profile>(768)
         private fun profile(value: String) = profiles.getOrPut(value) { SmartSearchText.profile(value) }
+        private fun compatibleText(value: String): String =
+            Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё', 'е').trim()
+
+        private fun cleanedBaseTitle(raw: String): String {
+            var current = raw.trim()
+            while (true) {
+                val next = decorativeTitleSuffix.replace(current, "").trim()
+                if (next == current) return current
+                current = next
+            }
+        }
+
+        private fun cleanArtistForDedup(artist: String): String =
+            youtubeTopicSuffix.replace(artist.trim(), "").trim()
+
+        private fun cleanTitleForDedup(title: String, cleanArtist: String): String {
+            val trimmed = title.trim()
+            val artistNorm = profile(cleanArtist).normalized
+            if (artistNorm.isEmpty()) return trimmed
+            val parts = artistTitlePrefix.split(trimmed, limit = 2)
+            if (parts.size == 2 && parts[1].isNotBlank()) {
+                val leftNorm = profile(parts[0]).normalized
+                val leftCredits = (listOf(parts[0]) + creditSeparator.split(parts[0])).map { profile(it).normalized }
+                if (leftNorm == artistNorm || leftCredits.any { it == artistNorm }) {
+                    return parts[1].trim()
+                }
+            }
+            return trimmed
+        }
     }
 }
 

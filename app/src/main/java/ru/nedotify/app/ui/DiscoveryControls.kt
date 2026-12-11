@@ -34,7 +34,7 @@ fun PersonalFlowCard(onStart: () -> Unit) {
 fun RecommendationSection(state: DiscoveryState, onRefresh: () -> Unit, onPlay: (Track, List<Track>) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Для тебя", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(state.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             BrandedIconButton(onRefresh, enabled = !state.loading, contentDescription = "Обновить рекомендации") { AnimatedIcon(AppIcons.Refresh, null) }
         }
         if (state.description.isNotBlank()) Text(state.description, style = MaterialTheme.typography.bodySmall,
@@ -54,10 +54,11 @@ fun RecommendationSection(state: DiscoveryState, onRefresh: () -> Unit, onPlay: 
 }
 
 @Composable
-fun SmartPlaylistRow(playlist: SmartPlaylist, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+fun SmartPlaylistRow(playlist: SmartPlaylist, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, compact: Boolean = false) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().glass(14.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        BrandedTextButton(onOpen, Modifier.weight(1f).heightIn(min = 64.dp)) {
+    val surface = if (compact) Modifier else Modifier.glass(14.dp).padding(start = 8.dp)
+    Row(Modifier.fillMaxWidth().then(surface), verticalAlignment = Alignment.CenterVertically) {
+        BrandedTextButton(onOpen, Modifier.weight(1f).heightIn(min = if (compact) 56.dp else 64.dp)) {
             AnimatedIcon(AppIcons.Sparkles, null, tint = Blue); Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(playlist.name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,

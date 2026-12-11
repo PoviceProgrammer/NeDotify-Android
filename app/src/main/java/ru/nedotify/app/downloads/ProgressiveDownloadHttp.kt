@@ -41,18 +41,22 @@ internal class ProgressiveDownloadHttp(
         val response = chain.proceed(request.withValidator(saved))
         try {
             if (start > 0 && (response.code == HTTP_OK || response.code == 416)) changed()
+            if (response.isSuccessful) checkContentTypeAudio(response)
             if (response.code != HTTP_PARTIAL) {
                 if (start == 0L && response.isSuccessful) saveValidator(responseValidator(response.headers))
                 return response
             }
 
             val range = readRange(response, start, end)
-            if (start > 0) checkValidator(response.headers, saved)
+            if (start > 0) checkValidator(response.headers, saved, requireSaved = true)
             val current = saved ?: responseValidator(response.headers)
             if (start == 0L) saveValidator(current)
             val last = range.total?.let { minOf(end ?: Long.MAX_VALUE, it - 1) } ?: end
             if (last == range.last) return response
-            if (current == null) throw IOException("Источник не подтвердил неизменность частей аудиофайла")
+            val allowSessionJoin = start == 0L && range.total != null
+            if (current == null && !allowSessionJoin) {
+                throw IOException("Источник не подтвердил неизменность частей аудиофайла")
+            }
             return joinRanges(chain.call(), request, response, range, end, last, current)
         } catch (error: Exception) {
             response.close()
@@ -67,66 +71,135 @@ internal class ProgressiveDownloadHttp(
         range: PartialRange,
         end: Long?,
         lastKnown: Long?,
-        saved: String,
+        saved: String?,
     ): Response {
         val type = checkNotNull(first.body).contentType()
         val combinedLength = lastKnown?.let { it - range.first + 1 } ?: -1L
+        val sessionEtag = first.header("ETag")?.trim()
         val source = object : Source {
+            private val lock = Any()
             private var response = first
             private var followUp: Call? = null
             private var current = range
             private var position = range.first
             private var total = range.total
             private var done = false
+            private var closed = false
 
             override fun read(sink: Buffer, byteCount: Long): Long {
                 if (byteCount == 0L) return 0
-                if (done) return -1
-                if (position > current.last && !advance()) {
-                    done = true
-                    return -1
+                while (true) {
+                    val nextChunk = synchronized(lock) {
+                        if (closed) throw InterruptedIOException("Загрузка прервана")
+                        if (done) return -1
+                        if (position <= current.last) {
+                            checkNotNull(response.body).source() to minOf(byteCount, current.last - position + 1)
+                        } else {
+                            null
+                        }
+                    }
+                    if (nextChunk != null) {
+                        val (activeSource, toRead) = nextChunk
+                        val count = activeSource.read(sink, toRead)
+                        if (count == -1L) throw EOFException("Источник прервал передачу диапазона аудио")
+                        synchronized(lock) { position += count }
+                        return count
+                    }
+                    if (!advance()) return -1
                 }
-                val count = checkNotNull(response.body).source().read(sink, minOf(byteCount, current.last - position + 1))
-                if (count == -1L) throw EOFException("Источник прервал передачу диапазона аудио")
-                position += count
-                return count
             }
 
             private fun advance(): Boolean {
-                response.close()
-                if (end != null && position > end || total != null && position >= checkNotNull(total)) return false
-                val next = request.newBuilder().header("Range", "bytes=$position-${end ?: ""}").build()
-                if (parent.isCanceled() || Thread.currentThread().isInterrupted)
-                    throw InterruptedIOException("Загрузка прервана")
-                val call = continuations.newCall(next.withValidator(saved))
-                followUp = call
-                response = executeRange(call)
-                if (response.code == 416 && total == null &&
-                    response.header("Content-Range")?.let(exhaustedRange::matchEntire)?.groupValues?.get(1)
-                        ?.toLongOrNull() == position
-                ) {
-                    checkValidator(response.headers, saved)
-                    response.close()
-                    return false
+                val oldResponse: Response
+                val nextRequest: Request
+                val currentPosition: Long
+                val currentTotal: Long?
+                synchronized(lock) {
+                    if (closed) throw InterruptedIOException("Загрузка прервана")
+                    oldResponse = response
+                    currentPosition = position
+                    currentTotal = total
+                    if (end != null && currentPosition > end || currentTotal != null && currentPosition >= currentTotal) {
+                        done = true
+                        return false
+                    }
+                    if (parent.isCanceled() || Thread.currentThread().isInterrupted) {
+                        throw InterruptedIOException("Загрузка прервана")
+                    }
+                    val next = request.newBuilder().header("Range", "bytes=$currentPosition-${end ?: ""}").build()
+                    nextRequest = next.withValidator(saved)
                 }
-                if (!response.isSuccessful && response.code != 416) {
-                    throw SourceFailure("Источник временно недоступен", response.code, response.header("Retry-After"))
+                oldResponse.close()
+                val call = continuations.newCall(nextRequest)
+                synchronized(lock) {
+                    if (closed) {
+                        call.cancel()
+                        throw InterruptedIOException("Загрузка прервана")
+                    }
+                    followUp = call
                 }
-                if (response.code != HTTP_PARTIAL) changed()
-                checkValidator(response.headers, saved)
-                current = readRange(response, position, end)
-                val previousTotal = total
-                val nextTotal = current.total
-                if (previousTotal != null && (current.last >= previousTotal || nextTotal != null && previousTotal != nextTotal))
-                    changed()
-                total = nextTotal ?: previousTotal
-                return true
+                val nextResponse = try {
+                    executeRange(call)
+                } finally {
+                    synchronized(lock) {
+                        if (followUp === call) followUp = null
+                    }
+                }
+                try {
+                    synchronized(lock) {
+                        if (closed) {
+                            nextResponse.close()
+                            throw InterruptedIOException("Загрузка прервана")
+                        }
+                        response = nextResponse
+                    }
+                    if (nextResponse.code == 416 && currentTotal == null &&
+                        nextResponse.header("Content-Range")?.let(exhaustedRange::matchEntire)?.groupValues?.get(1)
+                            ?.toLongOrNull() == currentPosition
+                    ) {
+                        checkValidator(nextResponse.headers, saved, requireSaved = saved != null, sessionEtag = sessionEtag)
+                        synchronized(lock) { done = true }
+                        nextResponse.close()
+                        return false
+                    }
+                    if (!nextResponse.isSuccessful && nextResponse.code != 416) {
+                        throw SourceFailure("Источник временно недоступен", nextResponse.code, nextResponse.header("Retry-After"))
+                    }
+                    if (nextResponse.code != HTTP_PARTIAL) changed()
+                    checkContentTypeAudio(nextResponse)
+                    checkValidator(nextResponse.headers, saved, requireSaved = saved != null, sessionEtag = sessionEtag)
+                    val nextRange = readRange(nextResponse, currentPosition, end)
+                    val nextTotal = nextRange.total
+                    if (currentTotal != null && (nextRange.last >= currentTotal || nextTotal != null && currentTotal != nextTotal)) {
+                        changed()
+                    }
+                    if (saved == null && currentTotal != null && nextTotal != currentTotal) {
+                        changed()
+                    }
+                    synchronized(lock) {
+                        current = nextRange
+                        total = nextTotal ?: currentTotal
+                    }
+                    return true
+                } catch (error: Exception) {
+                    nextResponse.close()
+                    throw error
+                }
             }
 
             override fun timeout() = checkNotNull(first.body).source().timeout()
             override fun close() {
-                followUp?.cancel()
-                response.close()
+                val callToCancel: Call?
+                val responseToClose: Response
+                synchronized(lock) {
+                    if (closed) return
+                    closed = true
+                    callToCancel = followUp
+                    followUp = null
+                    responseToClose = response
+                }
+                callToCancel?.cancel()
+                responseToClose.close()
             }
         }.buffer()
         val body = object : ResponseBody() {
@@ -165,8 +238,30 @@ internal class ProgressiveDownloadHttp(
         return PartialRange(start, last, total)
     }
 
-    private fun checkValidator(headers: Headers, saved: String?) {
-        if (saved == null) changed()
+    private fun checkContentTypeAudio(response: Response) {
+        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+        if (contentType != null && (contentType.startsWith("text/") || contentType in setOf(
+                "application/json", "application/xml", "application/xhtml+xml", "application/javascript"
+            ))
+        ) {
+            throw DeterministicAudioDefect("Источник вернул некорректный тип ответа вместо аудио")
+        }
+    }
+
+    private fun checkValidator(
+        headers: Headers,
+        saved: String?,
+        requireSaved: Boolean = true,
+        sessionEtag: String? = null,
+    ) {
+        if (saved == null) {
+            if (requireSaved) changed()
+            if (sessionEtag != null) {
+                val nextEtag = headers["ETag"]?.trim()
+                if (nextEtag != null && nextEtag != sessionEtag) changed()
+            }
+            return
+        }
         val current = headers[if (saved.startsWith('"')) "ETag" else "Last-Modified"]?.trim()
         if (current != null && current != saved) changed()
     }

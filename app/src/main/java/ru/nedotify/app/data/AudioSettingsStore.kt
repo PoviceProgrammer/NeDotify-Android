@@ -138,6 +138,7 @@ class AudioSettingsStore internal constructor(
                     it[VIRTUALIZER] = value.virtualizerEnabled; it[VIRTUALIZER_STRENGTH] = value.virtualizerStrength
                     it[CROSSFADE] = value.crossfadeSeconds; it[AUTOPLAY] = value.autoplay
                     it[QUALITY] = value.quality; it[CACHE_LIMIT] = value.cacheLimitMb
+                    it[WIFI_ONLY_DOWNLOADS] = value.wifiOnlyDownloads
                 }
                 publish(read(updated), confirmed = true)
             }
@@ -211,6 +212,7 @@ class AudioSettingsStore internal constructor(
         autoplay = values.setting(AUTOPLAY, onMismatch) ?: false,
         quality = values.setting(QUALITY, onMismatch) ?: "high",
         cacheLimitMb = values.setting(CACHE_LIMIT, onMismatch) ?: DEFAULT_CACHE_LIMIT_MB,
+        wifiOnlyDownloads = values.setting(WIFI_ONLY_DOWNLOADS, onMismatch) ?: false,
     ).normalized()
 
     companion object {
@@ -224,5 +226,6 @@ class AudioSettingsStore internal constructor(
         private val AUTOPLAY = booleanPreferencesKey("autoplay")
         private val QUALITY = stringPreferencesKey("stream_quality")
         private val CACHE_LIMIT = intPreferencesKey("stream_cache_mb")
+        private val WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
     }
 }

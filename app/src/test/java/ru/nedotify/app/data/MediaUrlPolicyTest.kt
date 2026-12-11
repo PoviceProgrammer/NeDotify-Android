@@ -126,6 +126,7 @@ class MediaUrlPolicyTest {
         assertEquals("https://soundcloud.com/",MediaUrlPolicy.refererFor("soundcloud"))
         assertEquals("https://music.youtube.com/",MediaUrlPolicy.refererFor("youtube"))
         assertEquals("https://music.yandex.ru/",MediaUrlPolicy.refererFor("yandex"))
+        assertEquals("https://vk.com/",MediaUrlPolicy.refererFor("vk"))
         assertNull(MediaUrlPolicy.refererFor("unknown"))
     }
     @Test fun `the host of a url decides which source may read it`() {
@@ -133,12 +134,15 @@ class MediaUrlPolicyTest {
         assertEquals("soundcloud",MediaUrlPolicy.sourceFor("https://i1.scdn.co/a".toHttpUrl()))
         assertEquals("youtube",MediaUrlPolicy.sourceFor("https://rr1---sn-abc.googlevideo.com/a".toHttpUrl()))
         assertEquals("yandex",MediaUrlPolicy.sourceFor("https://storage.mds.yandex.net/a".toHttpUrl()))
+        assertEquals("vk",MediaUrlPolicy.sourceFor("https://vkuseraudio.net/impf/a.mp3".toHttpUrl()))
+        assertEquals("vk",MediaUrlPolicy.sourceFor("https://cs9-1v4.vkuseraudio.net/p1/a.m3u8".toHttpUrl()))
+        assertNull(MediaUrlPolicy.sourceFor("https://vk.com/audio".toHttpUrl()))
         assertNull(MediaUrlPolicy.sourceFor("https://evil.test/a".toHttpUrl()))
     }
     @Test fun `a host belongs to exactly one source`() {
         // The redirect chain stays inside one source: the source of a host
         // must not be ambiguous, or a hop could change its source.
-        for (source in listOf("soundcloud", "youtube", "yandex"))
+        for (source in listOf("soundcloud", "youtube", "yandex", "vk"))
             for (rule in MediaUrlPolicy.hostsFor(source)) {
                 val host = if (rule.startsWith("*.")) "x" + rule.substring(1) else rule
                 assertEquals("the host $host has two owners", source, MediaUrlPolicy.sourceForHost(host))
@@ -151,6 +155,32 @@ class MediaUrlPolicyTest {
         }
         assertEquals("test",permissive.sourceFor("https://127.0.0.1:1/a".toHttpUrl()))
         assertNull(permissive.sourceFor("https://evil.test/a".toHttpUrl()))
+    }
+    @Test fun `youtube media headers align with client query param and fallback to chrome when absent`() {
+        val vrUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1&c=ANDROID_VR".toHttpUrl()
+        assertEquals(YouTubeClientProfile.ANDROID_VR.userAgent, MediaUrlPolicy.userAgentFor("youtube", vrUrl))
+        assertNull(MediaUrlPolicy.refererFor("youtube", vrUrl))
+
+        val iosUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1&c=IOS".toHttpUrl()
+        assertEquals(YouTubeClientProfile.IOS.userAgent, MediaUrlPolicy.userAgentFor("youtube", iosUrl))
+        assertNull(MediaUrlPolicy.refererFor("youtube", iosUrl))
+
+        val androidMusicUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1&c=ANDROID_MUSIC".toHttpUrl()
+        assertEquals(YouTubeClientProfile.ANDROID_MUSIC.userAgent, MediaUrlPolicy.userAgentFor("youtube", androidMusicUrl))
+        assertNull(MediaUrlPolicy.refererFor("youtube", androidMusicUrl))
+
+        val webRemixUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1&c=WEB_REMIX".toHttpUrl()
+        assertEquals(MediaUrlPolicy.USER_AGENT, MediaUrlPolicy.userAgentFor("youtube", webRemixUrl))
+        assertEquals("https://music.youtube.com/", MediaUrlPolicy.refererFor("youtube", webRemixUrl))
+
+        val genericUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1".toHttpUrl()
+        assertEquals(MediaUrlPolicy.USER_AGENT, MediaUrlPolicy.userAgentFor("youtube", genericUrl))
+        assertEquals("https://music.youtube.com/", MediaUrlPolicy.refererFor("youtube", genericUrl))
+    }
+    @Test fun `lmusic media policy enforces queryless stream endpoint`() {
+        assertTrue(MediaUrlPolicy.accepts("lmusic", "https://lmusic.kz/api/stream/42"))
+        assertFalse(MediaUrlPolicy.accepts("lmusic", "https://lmusic.kz/api/stream/42?target=other"))
+        assertFalse(MediaUrlPolicy.accepts("lmusic", "https://lmusic.kz/mp3/song/42/"))
     }
     /**
      * Runs the block with a diagnostic sink of the test's own and puts the

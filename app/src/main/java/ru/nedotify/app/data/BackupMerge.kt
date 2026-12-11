@@ -147,7 +147,9 @@ object BackupMerge {
             if (old != null && (old.trackId != id || old.startedAt != incoming.startedAt))
                 throw SourceFailure("Конфликт сессии прослушивания в резервной копии")
             incoming.copy(trackId = id, listenedMs = maxOf(incoming.listenedMs, old?.listenedMs ?: 0),
-                completed = incoming.completed || old?.completed == true)
+                completed = incoming.completed || old?.completed == true,
+                selectedByUser = incoming.selectedByUser || old?.selectedByUser == true,
+                earlySkip = incoming.earlySkip || old?.earlySkip == true)
         }
         val existingSmart = existing.smartPlaylists.associateBy { it.id }
         val smart = backup.smartPlaylists.map { incoming ->

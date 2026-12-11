@@ -8,6 +8,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,8 +49,6 @@ import ru.nedotify.app.data.WelcomeGateState
 import ru.nedotify.app.ui.*
 import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.state.*
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * The OAuth callback that was already delivered.
@@ -197,6 +199,26 @@ class MainActivity:ComponentActivity() {
                     }
                 }
             }}
+            var pendingPlaylistFileTarget by rememberSaveable { mutableStateOf<String?>(null) }
+            val playlistFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                val target = pendingPlaylistFileTarget
+                pendingPlaylistFileTarget = null
+                if (uri != null) whenReady {
+                    if (target == "welcome") welcome.importPlaylistFile(uri)
+                    else connections.importPlaylistFile(uri)
+                }
+            }
+            LaunchedEffect(events) { events.requestPlaylistFile.collect { target ->
+                if (pendingPlaylistFileTarget == null) {
+                    pendingPlaylistFileTarget = target
+                    try {
+                        playlistFile.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "application/vnd.apple.mpegurl", "text/plain", "application/octet-stream", "*/*"))
+                    } catch (_: Exception) {
+                        pendingPlaylistFileTarget = null
+                        events.message.value = "Не удалось открыть выбор файла плейлиста"
+                    }
+                }
+            } }
             val musicPermission=if(Build.VERSION.SDK_INT>=33)Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
             val welcomePermissions = rememberWelcomePermissions(this@MainActivity, musicPermission, musicPermissionAsked, events::postMessage)
             var scanAccessDialog by rememberSaveable {mutableStateOf(false)}
@@ -216,9 +238,7 @@ class MainActivity:ComponentActivity() {
             }}
             if(scanAccessDialog && ready) {
                 val canRequest=shouldShowRequestPermissionRationale(musicPermission) || !musicPermissionAsked
-                val dialogArtwork by remember(playback) {playback.playback.map {it.artwork}.distinctUntilChanged()}.collectAsStateWithLifecycle("")
-                val dialogAtmosphere=rememberCoverAtmosphere(if(appearance.mode=="artwork")dialogArtwork else "",appearance.offline)
-                NeDotifyTheme(appearance,dark,dialogAtmosphere?.accent) {
+                NeDotifyTheme(appearance,dark,null) {
                 LiquidAlertDialog(onDismissRequest={scanAccessDialog=false},title={Text("Доступ к музыке")},
                     text={Text(if(canRequest)"Разрешите доступ к аудио, чтобы найти музыку в хранилище. Отдельные файлы можно выбрать без этого разрешения." else "Android больше не показывает запрос. Разрешите доступ к музыке в настройках приложения или выберите отдельные файлы.")},
                     confirmButton={WindowAction({
@@ -232,6 +252,9 @@ class MainActivity:ComponentActivity() {
                     dismissButton={WindowAction({scanAccessDialog=false}){Text("Отмена")}})
                 }
             }
+            val reducedMotion = rememberReducedMotion() || appearance.reduceMotion
+            val homeReveal = animateFloatAsState(if (ready) 1f else 0f,
+                if (reducedMotion) snap() else tween(220, easing = LiquidEase), label = "startup-home")
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
                 if(!documentsOpen) {
                     documentsOpen=true
@@ -259,8 +282,9 @@ class MainActivity:ComponentActivity() {
                     try {desktopImport.launch(arrayOf("application/vnd.sqlite3","application/x-sqlite3","application/octet-stream","*/*"))}
                     catch(_:Exception) {backupPickerOpen=false;events.message.value="Не удалось открыть выбор БД"}
                 }
-            }, onReopenWelcome = welcome::reopen)
-            if (gate == WelcomeGateState.LOADING) NeDotifyTheme(dark) {
+            }, onReopenWelcome = welcome::reopen,
+                modifier = Modifier.graphicsLayer { alpha = .65f + .35f * homeReveal.value })
+            if (gate == WelcomeGateState.LOADING) NeDotifyTheme(appearance, dark, null) {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                     Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         val error = startupError

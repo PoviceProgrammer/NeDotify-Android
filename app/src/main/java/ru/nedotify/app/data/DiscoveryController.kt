@@ -2,6 +2,7 @@ package ru.nedotify.app.data
 
 import androidx.sqlite.db.SimpleSQLiteQuery
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -16,13 +17,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+enum class RecommendationBasis(val title: String) {
+    LISTENING("Для тебя"), CHOSEN_ARTISTS("Для тебя"), CHART("Популярное"), LIBRARY("Из вашей коллекции")
+}
+
 data class DiscoveryState(
     val tracks: List<Track> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
     val description: String = "",
     val dailyMixes: List<DailyMix> = emptyList(),
-)
+    val basis: RecommendationBasis = RecommendationBasis.LISTENING,
+) {
+    val title: String get() = basis.title
+}
 
 data class SmartTrackState(
     val playlistId: String? = null,
@@ -46,23 +54,29 @@ internal class RecommendationLoader(
     offline: Flow<*>,
     private val fetch: suspend () -> DiscoveryState,
     private val output: MutableStateFlow<DiscoveryState>,
+    private val cached: suspend () -> DiscoveryState? = { null },
+    private val today: () -> java.time.LocalDate = java.time.LocalDate::now,
 ) {
     private var requested = false
     private var load: Job? = null
+    private var requestedDay: java.time.LocalDate? = null
 
     init {
         scope.launch {
-            offline.distinctUntilChanged().collect { if (requested) request(force = true) }
+            offline.distinctUntilChanged().drop(1).collect { if (requested) request(force = true) }
         }
     }
 
     fun request(force: Boolean = false) {
-        if (requested && !force) return
+        val day = today()
+        if (requested && !force && requestedDay == day && (load?.isActive == true || output.value.error == null)) return
         requested = true
+        requestedDay = day
         load?.cancel()
         load = scope.launch {
             output.value = output.value.copy(loading = true, error = null)
             try {
+                if (output.value.tracks.isEmpty()) cached()?.let { output.value = it.copy(loading = true) }
                 val next = fetch()
                 currentCoroutineContext().ensureActive()
                 output.value = next
@@ -107,6 +121,7 @@ internal fun observeSmartPlaylistState(
     changes: () -> Flow<Int>,
     evaluate: suspend (SmartRules, Long, Int) -> List<Track>,
     onError: (String) -> Unit,
+    cachedState: (String) -> SmartTrackState? = { null },
 ): Flow<SmartTrackState> =
     combine(
         playlists.distinctUntilChanged(),
@@ -133,7 +148,11 @@ internal fun observeSmartPlaylistState(
                         }
                     }
                         .map { tracks -> SmartTrackState(id, tracks, loading = false) }
-                        .onStart { emit(SmartTrackState(id, emptyList(), loading = true)) }
+                        .onStart {
+                            val previous = cachedState(id)
+                            if (previous != null) emit(previous.copy(loading = false))
+                            else emit(SmartTrackState(id, emptyList(), loading = true))
+                        }
                 }
             }
         }
@@ -144,15 +163,19 @@ class DiscoveryController(private val repository: LibraryRepository, private val
     val message = MutableStateFlow<String?>(null)
     val selectedSmartId = MutableStateFlow<String?>(null)
     private val smartRefreshNonce = MutableStateFlow(0)
+    private val smartStateCache = ConcurrentHashMap<String, SmartTrackState>()
     private val engine = repository.discoveryEngine
     private val smartWriteLock = Mutex()
     private val forceNextHomeRefresh = AtomicBoolean(false)
     private val offlineFlow = repository.preferences.appearance.map { it.offline }.distinctUntilChanged()
     private val recommendationsLoader = RecommendationLoader(
         scope,
-        combine(offlineFlow, repository.preferences.favoriteArtists) { offline, artists -> offline to artists },
+        combine(offlineFlow, repository.preferences.favoriteArtists, repository.dao.observeHomeTasteAvailable()) {
+            offline, artists, hasTaste -> Triple(offline, artists, hasTaste)
+        },
         { engine.recommendations(forceRefresh = forceNextHomeRefresh.getAndSet(false)) },
         recommendation,
+        cached = engine::cachedRecommendations,
     )
     val smartPlaylists: StateFlow<List<SmartPlaylist>> = repository.dao.smartPlaylists().catch {
         message.value = "Не удалось открыть умные плейлисты"
@@ -176,9 +199,14 @@ class DiscoveryController(private val repository: LibraryRepository, private val
                 SmartPlaylistEngine.select(expanded, rules, evaluatedAt)
             },
             onError = { message.value = it },
-        ).catch { error ->
+            cachedState = { smartId -> smartStateCache[smartId] },
+        ).onEach { state ->
+            if (state.playlistId == id && !state.loading) {
+                smartStateCache[id] = state
+            }
+        }.catch { error ->
             message.value = error.message ?: "Не удалось обновить умный плейлист"
-            emit(SmartTrackState(id, emptyList(), loading = false))
+            emit(smartStateCache[id]?.copy(loading = false) ?: SmartTrackState(id, emptyList(), loading = false))
         }
     }.flowOn(Dispatchers.IO).stateIn(scope, SharingStarted.WhileSubscribed(5_000), SmartTrackState())
 
@@ -213,11 +241,13 @@ class DiscoveryController(private val repository: LibraryRepository, private val
     fun editSmart(id: String, name: String, rules: SmartRules) = task {
         if (repository.dao.editSmartPlaylist(id, checkedName(name), rules.requireFilter().encode()) != 1)
             throw SourceFailure("Умный плейлист уже удалён")
+        smartStateCache.remove(id)
         message.value = "Правила сохранены"
     }
 
     fun deleteSmart(id: String) = task {
         repository.dao.deleteSmartPlaylist(id)
+        smartStateCache.remove(id)
         if (selectedSmartId.value == id) selectedSmartId.value = null
         message.value = "Умный плейлист удалён. Треки остались в библиотеке."
     }

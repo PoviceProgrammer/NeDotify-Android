@@ -217,6 +217,7 @@ private fun ContentDrawScope.drawIconMotion(name: String, phase: Float, mirrored
             part(left = .33f, dx = .19f * (1f - stage(.26f)))
         }
         "Back" -> part(dx = .25f * rest * direction, sx = .7f + .3f * phase)
+        "ArrowForward" -> part(dx = -.20f * rest * direction, sx = .7f + .3f * phase)
         "Chevron" -> part(dx = -.20f * rest * direction, sy = .38f + .62f * phase)
         "Expand" -> part(angle = 110f * rest)
         "KeyboardArrowDown" -> part(dy = -.16f * rest, sy = .28f + .72f * phase)

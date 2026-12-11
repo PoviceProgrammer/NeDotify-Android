@@ -85,18 +85,23 @@ private class LimitedResponseBody(private val delegate: ResponseBody, private va
 }
 
 /** Only network artwork and Android media/document URIs may reach the image loader. */
-internal fun artworkModel(value:String,offline:Boolean,filesDir:java.io.File?=null):String? {
-    if(value.isBlank() || value.length>8192)return null
-    val uri=runCatching {URI(value)}.getOrNull()?:return null
-    return when(uri.scheme?.lowercase(java.util.Locale.ROOT)) {
-        "https"->value.takeIf {!offline && !uri.host.isNullOrBlank() && uri.userInfo==null}
-        "content"->value.takeIf {!uri.authority.isNullOrBlank()}
-        "file"->runCatching {
-            val directory=java.io.File(filesDir?:return null,"artwork").canonicalFile
-            if(!uri.authority.isNullOrBlank() || uri.query!=null || uri.fragment!=null)return null
-            val file=java.io.File(uri).canonicalFile
-            value.takeIf {file.parentFile==directory && file.name.matches(Regex("[0-9a-f]{64}\\.img"))}
+internal fun artworkModel(
+    value: String,
+    offline: Boolean,
+    filesDir: java.io.File? = null,
+    allowCachedNetwork: Boolean = false,
+): String? {
+    if (value.isBlank() || value.length > 8192) return null
+    val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    return when (uri.scheme?.lowercase(java.util.Locale.ROOT)) {
+        "https" -> value.takeIf { (!offline || allowCachedNetwork) && !uri.host.isNullOrBlank() && uri.userInfo == null }
+        "content" -> value.takeIf { !uri.authority.isNullOrBlank() }
+        "file" -> runCatching {
+            val directory = java.io.File(filesDir ?: return null, "artwork").canonicalFile
+            if (!uri.authority.isNullOrBlank() || uri.query != null || uri.fragment != null) return null
+            val file = java.io.File(uri).canonicalFile
+            value.takeIf { file.parentFile == directory && file.name.matches(Regex("[0-9a-f]{64}\\.img")) }
         }.getOrNull()
-        else->null
+        else -> null
     }
 }

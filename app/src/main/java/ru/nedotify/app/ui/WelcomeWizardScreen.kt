@@ -37,6 +37,7 @@ import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.style.controls.*
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WelcomeWizardScreen(
     model: WelcomeViewModel,
@@ -81,12 +82,43 @@ internal fun WelcomeWizardScreen(
                                         WelcomeArtists(draft.artists, search, model::searchArtists, model::toggleArtist)
                                     }
                                     LAST_WELCOME_STEP -> {
-                                        PageTitle("Импорт плейлиста", "Перенесите музыку из YouTube, YouTube Music, SoundCloud или Spotify.")
+                                        var showVkFallback by remember(draft.link) { mutableStateOf(false) }
+                                        var vkText by remember(draft.link) { mutableStateOf("") }
+                                        PageTitle("Импорт плейлиста", "Перенесите музыку из VK Музыки, YouTube, SoundCloud, Spotify или Яндекс Музыки.")
                                         PlaylistLinkFields(draft.link, model::link, model::checkLink, draft.checkingLink,
                                             draft.preview, draft.linkError, enabled = !draft.submitting)
-                                        if (draft.link.isNotBlank()) BrandedTextButton({
+                                        if (draft.checkingLink && draft.extracted > 0) {
+                                            Text("Извлечено треков: ${draft.extracted}", style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        val isVkFailure = draft.linkError != null &&
+                                            ("vk" in draft.link.lowercase() || draft.linkError.contains("VK", ignoreCase = true))
+                                        val expandedFallback = draft.preview == null && (showVkFallback || isVkFailure || draft.fileName != null)
+                                        if (expandedFallback) {
+                                            VkFallbackImportBlock(
+                                                title = draft.vkTitle,
+                                                onTitle = model::vkTitle,
+                                                text = vkText,
+                                                onText = { vkText = it.take(65_536) },
+                                                fileName = draft.fileName,
+                                                onReadText = { model.checkVkTrackList(vkText, draft.vkTitle) },
+                                                onPickFile = model::requestPlaylistFilePicker,
+                                                checking = draft.checkingLink,
+                                                enabled = !draft.submitting,
+                                            )
+                                        } else if (draft.preview == null) {
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                BrandedTextButton({ showVkFallback = true }, enabled = !draft.submitting && !draft.checkingLink) {
+                                                    Text("Вставить список треков")
+                                                }
+                                                BrandedTextButton(model::requestPlaylistFilePicker, enabled = !draft.submitting && !draft.checkingLink) {
+                                                    Text("Файл M3U / TXT")
+                                                }
+                                            }
+                                        }
+                                        if (draft.link.isNotBlank() || draft.fileName != null || draft.preview != null) BrandedTextButton({
                                             focus.clearFocus()
-                                            model.link("")
+                                            model.clearPlaylistImport()
                                             model.finish(permissions.audioGranted)
                                         }, enabled = !draft.submitting) {
                                             Text("Завершить без импорта")
@@ -154,12 +186,13 @@ private fun WelcomeIntro(name: String, onName: (String) -> Unit) {
 private fun WelcomeAppearance(appearance: Appearance, model: WelcomeViewModel) {
     PageTitle("Внешний вид", "Выберите тему и цвет акцента.")
     val systemDark = isSystemInDarkTheme()
-    val modes = listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая")
+    val activeMode = if (appearance.mode == "light") "light" else "dark"
+    val modes = listOf("dark" to "Тёмная", "light" to "Светлая")
     modes.chunked(2).forEach { row ->
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             row.forEach { (id, title) ->
                 val sample = appearance.copy(mode = id)
-                val selected = appearance.mode == id || (appearance.mode == "system" && id == "material")
+                val selected = activeMode == id
                 val outline = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                 val shape = RoundedCornerShape(16.dp)
                 Column(Modifier.weight(1f).fillMaxHeight().clip(shape).border(1.dp, outline, shape)
@@ -186,8 +219,7 @@ private fun WelcomeAppearance(appearance: Appearance, model: WelcomeViewModel) {
             .forEach { (id, title) ->
                 BrandedChip(appearance.accent == id, {
                     model.appearance {
-                        it.copy(accent = id, mode = if (it.mode in setOf("dark", "light")) it.mode
-                            else if (appearanceIsDark(it, systemDark)) "dark" else "light")
+                        it.copy(accent = id, mode = if (it.mode == "light") "light" else "dark")
                     }
                 }, label = { Text(title) })
             }
@@ -219,15 +251,23 @@ private fun WelcomeAccess(permissions: WelcomePermissions, scan: Boolean, onScan
     Column(Modifier.fillMaxWidth().glass().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Аудиофайлы", style = MaterialTheme.typography.titleMedium)
         Text("Разрешите доступ, чтобы найти музыку на устройстве.")
-        if (permissions.audioGranted) {
-            SettingSwitch("Найти музыку после настройки", "Добавить найденные файлы в библиотеку", scan, onScan)
-        } else BrandedOutlinedButton(permissions.requestAudio) { Text(if (permissions.audioSettings) "Открыть настройки Android" else "Разрешить доступ") }
+        LiquidSwap(permissions.audioGranted, label = "welcome-audio-access", motion = { _, _ -> LiquidTransition.Fade }) { granted ->
+            if (granted) SettingSwitch("Найти музыку после настройки", "Добавить найденные файлы в библиотеку", scan, onScan)
+            else BrandedOutlinedButton(permissions.requestAudio) {
+                Text(if (permissions.audioSettings) "Открыть настройки Android" else "Разрешить доступ")
+            }
+        }
     }
     Column(Modifier.fillMaxWidth().glass().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Уведомления", style = MaterialTheme.typography.titleMedium)
         Text("Для прогресса загрузок и импорта. Уведомление плеера доступно без этого разрешения.")
-        if (permissions.notificationsGranted) Text("Доступ разрешён", color = MaterialTheme.colorScheme.primary)
-        else BrandedOutlinedButton(permissions.requestNotifications) { Text(if (permissions.notificationSettings) "Открыть настройки Android" else "Разрешить уведомления") }
+        LiquidSwap(permissions.notificationsGranted, label = "welcome-notification-access",
+            motion = { _, _ -> LiquidTransition.Fade }) { granted ->
+            if (granted) Text("Доступ разрешён", color = MaterialTheme.colorScheme.primary)
+            else BrandedOutlinedButton(permissions.requestNotifications) {
+                Text(if (permissions.notificationSettings) "Открыть настройки Android" else "Разрешить уведомления")
+            }
+        }
     }
 }
 

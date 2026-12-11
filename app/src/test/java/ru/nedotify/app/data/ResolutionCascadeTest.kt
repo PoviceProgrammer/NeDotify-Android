@@ -1,8 +1,11 @@
 package ru.nedotify.app.data
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.downloads.InvalidDownloadedAudio
+import java.io.IOException
 
 /**
  * The resolution cascade: one wall-clock budget for the whole cascade, and
@@ -108,4 +111,262 @@ class ResolutionCascadeTest {
         val cascade=ResolutionCascade(5_000)
         assertTrue(cascade.remaining() in 1..5_000)
     }
+
+    @Test fun `AUD-001 coordinator falls back to active YouTube search on Spotify download when SoundCloud misses`() = runTest {
+        val track = Track("spotify:sp1", "Sky High", "Elektronomia", durationMs = 180_000L, source = "spotify", sourceId = "sp1")
+        val ytCandidate = Track("youtube:yt123456789", "Sky High", "Elektronomia", durationMs = 180_000L,
+            source = "youtube", sourceId = "yt123456789")
+        val searched = mutableListOf<Pair<String, String>>()
+        val coordinator = testCoordinator(
+            searchTracks = { source, query ->
+                searched += source to query
+                if (source == "youtube") listOf(ytCandidate) else emptyList()
+            },
+            resolveDirect = { _, source, _ ->
+                assertEquals("youtube", source)
+                ResolvedStream("https://rr1---sn.googlevideo.com/videoplayback", "audio/mp4")
+            },
+        )
+
+        val stream = coordinator.resolveDownload(
+            track = track,
+            canTryNext = { true },
+            rememberFallback = false,
+            transfer = {},
+        )
+        assertEquals(listOf("soundcloud" to "Elektronomia Sky High", "soundcloud" to "Sky High",
+            "youtube" to "Elektronomia Sky High"), searched)
+        assertEquals("https://rr1---sn.googlevideo.com/videoplayback", stream.url)
+    }
+
+    @Test fun `AUD-002 and AUD-008 warm YouTube StreamCache is reused before cold SoundCloud and invalidated on 403`() = runTest {
+        val track = Track("youtube:yt123456789", "Sky High", "Elektronomia", durationMs = 180_000L,
+            source = "youtube", sourceId = "yt123456789")
+        val searchedSources = mutableListOf<String>()
+        var invalidatedKey: String? = null
+        val staleUrl = "https://rr1---sn.googlevideo.com/stale"
+        val freshUrl = "https://rr1---sn.googlevideo.com/fresh"
+        var cached: ResolvedStream? = ResolvedStream(staleUrl, "audio/mp4")
+        val savedMappings = mutableListOf<ProviderMapping>()
+
+        // 1. AUD-008: valid warm cache succeeds without touching SoundCloud search.
+        val warmCoordinator = testCoordinator(
+            searchTracks = { source, _ -> searchedSources += source; emptyList() },
+            freshStream = { cached },
+            invalidateStream = { invalidatedKey = it },
+        )
+        val reused = warmCoordinator.resolveDownload(track, canTryNext = { true }, rememberFallback = true, transfer = {})
+        assertEquals(staleUrl, reused.url)
+        assertTrue("Warm StreamCache must be checked before cold SoundCloud search", searchedSources.isEmpty())
+
+        // 2. AUD-002 + AUD-001: when cached YouTube transfer fails with 403, StreamCache is invalidated and active YouTube fallback recovers.
+        val recoveryCoordinator = testCoordinator(
+            searchTracks = { source, _ -> searchedSources += source; emptyList() },
+            resolveDirect = { _, _, _ -> ResolvedStream(freshUrl, "audio/mp4") },
+            freshStream = { cached },
+            invalidateStream = { key -> invalidatedKey = key; cached = null },
+            putProviderMapping = { savedMappings += it },
+        )
+        val recovered = recoveryCoordinator.resolveDownload(
+            track = track,
+            canTryNext = { true },
+            rememberFallback = true,
+            transfer = { stream ->
+                if (stream.url == staleUrl) throw SourceFailure("Forbidden", 403)
+            },
+        )
+        assertNotNull(invalidatedKey)
+        assertEquals(freshUrl, recovered.url)
+        assertTrue(savedMappings.isEmpty())
+
+        // InvalidDownloadedAudio also invalidates stale YouTube cache.
+        var badInvalidated = false
+        val badCoordinator = testCoordinator(
+            resolveDirect = { _, _, _ -> ResolvedStream(freshUrl, "audio/mp4") },
+            freshStream = { ResolvedStream(staleUrl, "audio/mp4") },
+            invalidateStream = { badInvalidated = true },
+        )
+        val afterInvalidAudio = badCoordinator.resolveDownload(
+            track = track,
+            canTryNext = { true },
+            rememberFallback = false,
+            transfer = { stream ->
+                if (stream.url == staleUrl) throw InvalidDownloadedAudio("Truncated audio")
+            },
+        )
+        assertTrue(badInvalidated)
+        assertEquals(freshUrl, afterInvalidAudio.url)
+    }
+
+    @Test fun `AUD-011 cold SoundCloud scrape receives 18s budget across fallback playback and download`() = runTest {
+        val catalog = Track("spotify:sp2", "Ocean", "Mirea", durationMs = 180_000L, source = "spotify", sourceId = "sp2")
+        val scHit = Track("soundcloud:42", "Ocean", "Mirea", durationMs = 180_000L, source = "soundcloud", sourceId = "42")
+        var clock = 10_000L
+        val coordinator = testCoordinator(
+            soundCloudNeedsClientId = { true },
+            searchTracks = { source, _ ->
+                if (source == "soundcloud") {
+                    delay(7_000L) // exceeds old 4-5s timeout, succeeds under AUD-011 13s/18s cold budget
+                    listOf(scHit)
+                } else emptyList()
+            },
+            resolveSoundCloudRenditions = { _, _ ->
+                delay(6_000L) // succeeds under 18s cold rendition budget
+                listOf(SoundCloudRendition("https://api-v2.soundcloud.com/media/1", "audio/mpeg"))
+            },
+            resolveSoundCloudRendition = { ResolvedStream("https://cf-media.sndcdn.com/audio.mp3", "audio/mpeg") },
+            resolveDirect = { _, source, _ ->
+                assertEquals("soundcloud", source)
+                ResolvedStream("https://cf-media.sndcdn.com/audio.mp3", "audio/mpeg")
+            },
+            cascadeFactory = { budget -> ResolutionCascade(budget, now = { clock }) },
+        )
+
+        val playbackStream = coordinator.resolveRemote(catalog, budgetMillis = 20_000L)
+        assertEquals("https://cf-media.sndcdn.com/audio.mp3", playbackStream.url)
+
+        val downloadStream = coordinator.resolveDownload(catalog, canTryNext = { true }, rememberFallback = false, transfer = {})
+        assertEquals("https://cf-media.sndcdn.com/audio.mp3", downloadStream.url)
+    }
+
+    @Test fun `AUD-013 expired SoundCloud signed url after transfer progress refreshes the same rendition once`() = runTest {
+        val scTrack = Track("soundcloud:99", "Midnight", "Artist", durationMs = 180_000L, source = "soundcloud", sourceId = "99")
+        val rendition = SoundCloudRendition("https://api-v2.soundcloud.com/media/hq", "audio/mpeg")
+        val expiredUrl = "https://cf-media.sndcdn.com/expired.mp3"
+        val refreshedUrl = "https://cf-media.sndcdn.com/refreshed.mp3"
+        var resolveCalls = 0
+        val seenUrls = mutableListOf<String>()
+
+        val coordinator = testCoordinator(
+            resolveSoundCloudRenditions = { _, _ -> listOf(rendition) },
+            resolveSoundCloudRendition = { req ->
+                assertEquals(rendition, req)
+                resolveCalls++
+                if (resolveCalls == 1) ResolvedStream(expiredUrl, "audio/mpeg")
+                else ResolvedStream(refreshedUrl, "audio/mpeg")
+            },
+        )
+        val result = coordinator.resolveDownload(
+            track = scTrack,
+            canTryNext = { true },
+            rememberFallback = false,
+            hasTransferProgress = { true },
+            transfer = { stream ->
+                seenUrls += stream.url
+                if (stream.url == expiredUrl) throw SourceFailure("Expired", 403)
+            },
+        )
+        assertEquals(2, resolveCalls)
+        assertEquals(listOf(expiredUrl, refreshedUrl), seenUrls)
+        assertEquals(refreshedUrl, result.url)
+    }
+
+    @Test fun `AUD-031 yandex download retries secondary bitrate before leaving Yandex`() = runTest {
+        val track = Track("yandex:42", "Ветер", "Кино", durationMs = 180_000L, source = "yandex", sourceId = "42")
+        val variant320 = YandexDownloadVariant("https://storage.mds.yandex.net/info320", 320)
+        val variant192 = YandexDownloadVariant("https://storage.mds.yandex.net/info192", 192)
+        val tried = mutableListOf<Int>()
+        var soundCloudCalled = false
+
+        val coordinator = testCoordinator(
+            searchTracks = { _, _ -> soundCloudCalled = true; emptyList() },
+            resolveYandexPlan = { YandexCatalog.ResolutionPlan(180_000L, listOf(variant320, variant192)) },
+            resolveYandexVariant = { variant, _ ->
+                tried += variant.bitrate
+                ResolvedStream("https://storage.mds.yandex.net/${variant.bitrate}.mp3", "audio/mpeg")
+            },
+        )
+        val result = coordinator.resolveDownload(
+            track = track,
+            canTryNext = { true },
+            rememberFallback = false,
+            transfer = { stream ->
+                if (stream.url.contains("320.mp3")) throw IOException("320 transfer failed")
+            },
+        )
+        assertEquals(listOf(320, 192), tried)
+        assertFalse("Secondary Yandex bitrate must succeed before falling back to SoundCloud", soundCloudCalled)
+        assertTrue(result.url.contains("192.mp3"))
+    }
+
+    @Test fun `AUD-026 recordingQueries prefers clean title without video tags before raw fallback`() {
+        val decorated = Track("youtube:yt1", "Sky High (Official Audio) [NCS Release]", "Elektronomia",
+            source = "youtube", sourceId = "yt1")
+        assertEquals(
+            listOf(
+                "Elektronomia Sky High",
+                "Sky High",
+                "Elektronomia Sky High (Official Audio) [NCS Release]",
+                "Sky High (Official Audio) [NCS Release]",
+            ),
+            StreamResolutionCoordinator.recordingQueries(decorated),
+        )
+    }
+
+    @Test fun waveAdmissionFallsBackWhenTheFirstResolvedUrlCannotBeOpened() = runTest {
+        val original = Track("youtube:abcdefghijk", "Song Name", "Artist Name", durationMs = 180_000,
+            source = "youtube", sourceId = "abcdefghijk")
+        val fallback = original.copy(id = "soundcloud:123", source = "soundcloud", sourceId = "123")
+        val fetched = mutableListOf<String>()
+        val checked = mutableListOf<String>()
+        val coordinator = testCoordinator(
+            searchTracks = { source, _ -> if (source == "soundcloud") listOf(fallback) else emptyList() },
+            resolveDirect = { _, source, _ ->
+                fetched += source
+                if (source == "youtube") ResolvedStream("https://rr1---sn.googlevideo.com/videoplayback")
+                else ResolvedStream("https://cf-media.sndcdn.com/fallback.mp3")
+            },
+        )
+        val audio = coordinator.resolveRemote(original, allowedAudioSources = setOf("youtube", "soundcloud"),
+            rememberFallback = false, acceptStream = { stream ->
+                checked += stream.url
+                !stream.url.contains("googlevideo.com")
+            })
+        assertEquals(listOf("youtube", "soundcloud"), fetched)
+        assertEquals(2, checked.size)
+        assertEquals("https://cf-media.sndcdn.com/fallback.mp3", audio.url)
+        fetched.clear()
+        coordinator.resolveRemote(original, allowedAudioSources = setOf("soundcloud"))
+        assertEquals(listOf("soundcloud"), fetched)
+    }
+
+    private fun testCoordinator(
+        isOffline: suspend () -> Boolean = { false },
+        currentQuality: suspend () -> String = { "high" },
+        yandexScope: suspend () -> String = { "yandex:guest:0" },
+        soundCloudNeedsClientId: suspend () -> Boolean = { false },
+        searchTracks: suspend (String, String) -> List<Track> = { _, _ -> emptyList() },
+        resolveDirect: suspend (Track, String, String) -> ResolvedStream = { _, _, _ ->
+            throw SourceFailure("Unavailable")
+        },
+        resolveSoundCloudRenditions: suspend (Track, String) -> List<SoundCloudRendition> = { _, _ -> emptyList() },
+        resolveSoundCloudRendition: suspend (SoundCloudRendition) -> ResolvedStream = {
+            throw SourceFailure("Unavailable")
+        },
+        providerMappings: suspend (String) -> List<ProviderMapping> = { emptyList() },
+        putProviderMapping: suspend (ProviderMapping) -> Unit = {},
+        deleteProviderMapping: suspend (String, String, String) -> Unit = { _, _, _ -> },
+        freshStream: suspend (String) -> ResolvedStream? = { null },
+        invalidateStream: suspend (String) -> Unit = {},
+        resolveYandexPlan: (suspend (Track) -> YandexCatalog.ResolutionPlan)? = null,
+        resolveYandexVariant: (suspend (YandexDownloadVariant, Long) -> ResolvedStream)? = null,
+        cascadeFactory: (Long) -> ResolutionCascade = { ResolutionCascade(it) },
+    ): StreamResolutionCoordinator = StreamResolutionCoordinator(
+        isOffline = isOffline,
+        currentQuality = currentQuality,
+        yandexScope = yandexScope,
+        soundCloudNeedsClientId = soundCloudNeedsClientId,
+        searchTracks = searchTracks,
+        resolveDirect = resolveDirect,
+        resolveSoundCloudRenditions = resolveSoundCloudRenditions,
+        resolveSoundCloudRendition = resolveSoundCloudRendition,
+        providerMappings = providerMappings,
+        putProviderMapping = putProviderMapping,
+        deleteProviderMapping = deleteProviderMapping,
+        freshStream = freshStream,
+        invalidateStream = invalidateStream,
+        resolveYandexPlan = resolveYandexPlan,
+        resolveYandexVariant = resolveYandexVariant,
+        cascadeFactory = cascadeFactory,
+    )
 }

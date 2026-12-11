@@ -12,6 +12,22 @@ import java.net.URI
 
 /** Opt-in diagnostic, not part of the deterministic regression gate. */
 class LiveProviderProbeTest {
+    @Test fun liveWaveYouTubeAudioRequestShapes(): Unit = runBlocking {
+        assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
+        val network = MusicNetwork()
+        val track = Track("control", "One More Time", "Daft Punk", source = "youtube", sourceId = "FGBhQbmPwH8")
+        val stream = try { InnerTubeClient(network).resolve(track) } catch (failure: Exception) {
+            println("wave-youtube-host resolver=${failure.javaClass.simpleName} status=${ru.nedotify.app.downloads.mediaResponseStatus(failure)}")
+            return@runBlocking
+        }
+        val statuses = listOf(null, "bytes=0-4095", "bytes=0-").map { range ->
+            val request = Request.Builder().url(stream.url).apply { range?.let { header("Range", it) } }.build()
+            try { network.mediaHttp.newCall(request).execute().use { it.code } }
+            catch (failure: Exception) { ru.nedotify.app.downloads.mediaResponseStatus(failure) }
+        }
+        println("wave-youtube-host full=${statuses[0]} bounded=${statuses[1]} open=${statuses[2]}")
+    }
+
     @Test fun liveUniversalYouTubeSearch() = runBlocking {
         assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
         val youtube = InnerTubeClient(MusicNetwork())

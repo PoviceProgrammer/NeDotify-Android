@@ -1,23 +1,23 @@
 ﻿{
     "scope":  "source-gate-only",
     "separate_apk_evidence":  "review/implementation/APK.json",
-    "generated_utc":  "2026-11-11T18:05:05.6639325Z",
+    "generated_utc":  "2026-12-03T16:33:58.6539689Z",
     "source":  [
                    "app/build/test-results/testDebugUnitTest/*.xml (JUnit XML of :app:testDebugUnitTest)",
                    "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt (:app:lintDebug)",
                    "app/src/androidTest/**/*.kt (@Test methods, compiled only)"
                ],
     "freshness":  {
-                      "newest_source":  "app/src/androidTest/java/ru/nedotify/app/ui/Media3LiquidMirrorTest.kt",
-                      "newest_source_utc":  "2026-11-11T17:58:22.9682829Z",
-                      "junit_xml_utc":  "2026-11-11T18:03:26.6644634Z",
-                      "lint_report_utc":  "2026-11-11T18:04:43.4515742Z",
+                      "newest_source":  "app/src/androidTest/java/ru/nedotify/app/ui/ProfilePlayerComponentsTest.kt",
+                      "newest_source_utc":  "2026-12-03T16:22:01.6869221Z",
+                      "junit_xml_utc":  "2026-12-03T16:25:28.5065985Z",
+                      "lint_report_utc":  "2026-12-03T16:33:51.7543231Z",
                       "newer_than_every_source":  true
                   },
     "build_evidence":  {
                            "schemaVersion":  1,
-                           "startedUtc":  "2026-11-11T18:01:59.7840896Z",
-                           "finishedUtc":  "2026-11-11T18:04:45.2417873Z",
+                           "startedUtc":  "2026-12-03T16:28:19.9144093Z",
+                           "finishedUtc":  "2026-12-03T16:33:54.1697433Z",
                            "tasks":  [
                                          ":app:compileDebugKotlin",
                                          ":app:compileReleaseKotlin",
@@ -26,7 +26,7 @@
                                          ":app:compileDebugAndroidTestKotlin"
                                      ],
                            "exitCode":  0,
-                           "sourceDigest":  "ea5bf426f0c3346d9e1d5b82e1fe33ddcd05f6990a6e6919aa38689d208adfde",
+                           "sourceDigest":  "6c74d2ee9bd70c01ae52c1e2cde750f3271af0e49ba0bdbc6b0b07ddf61e0d48",
                            "sourceUnchanged":  true,
                            "failure":  null,
                            "apkPackaging":  "NOT_RUN",
@@ -34,27 +34,13 @@
                            "deviceAcceptance":  "NOT_RUN"
                        },
     "unit":  {
-                 "tests":  688,
-                 "passed":  688,
+                 "tests":  860,
+                 "passed":  860,
                  "failures":  0,
                  "errors":  0,
                  "skipped":  0,
-                 "test_files":  92,
+                 "test_files":  114,
                  "classes":  [
-                                 {
-                                     "class":  "ru.nedotify.app.player.AsyncAudioEffectsControllerTest",
-                                     "tests":  1,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.AudioRuntimeTest",
-                                     "tests":  8,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
                                  {
                                      "class":  "ru.nedotify.app.downloads.MediaStatusTest",
                                      "tests":  4,
@@ -63,8 +49,15 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.downloads.DownloadWorkerContractTest",
-                                     "tests":  4,
+                                     "class":  "ru.nedotify.app.downloads.ProgressiveDownloadHttpTest",
+                                     "tests":  8,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.AsyncAudioEffectsControllerTest",
+                                     "tests":  1,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -77,36 +70,22 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.player.CrossfadePolicyTest",
-                                     "tests":  11,
+                                     "class":  "ru.nedotify.app.downloads.DownloadKeysTest",
+                                     "tests":  5,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.player.MediaButtonPlayTest",
-                                     "tests":  2,
+                                     "class":  "ru.nedotify.app.downloads.DownloadPolicyTest",
+                                     "tests":  16,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.player.PendingSelectionGateTest",
-                                     "tests":  19,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.ListeningHistoryTest",
-                                     "tests":  3,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.HistoryWriteWiringTest",
-                                     "tests":  2,
+                                     "class":  "ru.nedotify.app.downloads.DownloadWorkerContractTest",
+                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -119,22 +98,50 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.downloads.DownloadPolicyTest",
-                                     "tests":  14,
+                                     "class":  "ru.nedotify.app.player.ListeningHistoryTest",
+                                     "tests":  5,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SourceContractTest",
-                                     "tests":  4,
+                                     "class":  "ru.nedotify.app.player.MediaButtonPlayTest",
+                                     "tests":  2,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SourceDeadlineTest",
-                                     "tests":  3,
+                                     "class":  "ru.nedotify.app.player.HistoryWriteWiringTest",
+                                     "tests":  2,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.AudioRuntimeTest",
+                                     "tests":  8,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.CoilBitmapLoaderTest",
+                                     "tests":  10,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.CrossfadePolicyTest",
+                                     "tests":  11,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.SoundCloudFormatTest",
+                                     "tests":  7,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -147,36 +154,43 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SmartRulesTest",
-                                     "tests":  8,
+                                     "class":  "ru.nedotify.app.data.SourceContractTest",
+                                     "tests":  4,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SoundCloudFormatTest",
+                                     "class":  "ru.nedotify.app.data.SmartSearchTextTest",
                                      "tests":  6,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.StreamCacheTest",
-                                     "tests":  11,
+                                     "class":  "ru.nedotify.app.data.SmartRulesTest",
+                                     "tests":  9,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.downloads.DownloadGateTest",
-                                     "tests":  2,
+                                     "class":  "ru.nedotify.app.data.SmartSearchQualityTest",
+                                     "tests":  1,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.downloads.DownloadKeysTest",
-                                     "tests":  5,
+                                     "class":  "ru.nedotify.app.data.SmartSearchRankerTest",
+                                     "tests":  7,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.YouTubeMetadataTest",
+                                     "tests":  4,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -189,6 +203,34 @@
                                      "skipped":  0
                                  },
                                  {
+                                     "class":  "ru.nedotify.app.downloads.DownloadGateTest",
+                                     "tests":  2,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.VkPlaylistClientTest",
+                                     "tests":  6,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.SourceDeadlineTest",
+                                     "tests":  3,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.StreamCacheTest",
+                                     "tests":  11,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
                                      "class":  "ru.nedotify.app.data.TrackLibraryStateTest",
                                      "tests":  5,
                                      "failures":  0,
@@ -196,8 +238,15 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.YouTubeMetadataTest",
-                                     "tests":  3,
+                                     "class":  "ru.nedotify.app.player.OriginIslandExperimentalAdapterTest",
+                                     "tests":  8,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.ui.NowPlayingQueueTest",
+                                     "tests":  7,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -217,7 +266,21 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.ui.NowPlayingQueueTest",
+                                     "class":  "ru.nedotify.app.ui.MediaControllerConnectorTest",
+                                     "tests":  8,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.ui.ConnectionsControlsTest",
+                                     "tests":  4,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.ui.DesignTokenConsumptionTest",
                                      "tests":  6,
                                      "failures":  0,
                                      "errors":  0,
@@ -226,20 +289,6 @@
                                  {
                                      "class":  "ru.nedotify.app.ui.MainActivityBootstrapTest",
                                      "tests":  2,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.ui.MediaControllerConnectorTest",
-                                     "tests":  8,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.ui.PlaybackPreparationTest",
-                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -259,8 +308,22 @@
                                      "skipped":  0
                                  },
                                  {
+                                     "class":  "ru.nedotify.app.ui.WelcomeAndLyricsStateTest",
+                                     "tests":  2,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
                                      "class":  "ru.nedotify.app.ui.UiEventsTest",
                                      "tests":  1,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.ui.PlaybackPreparationTest",
+                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -274,14 +337,14 @@
                                  },
                                  {
                                      "class":  "ru.nedotify.app.ui.SearchRequestControllerTest",
-                                     "tests":  10,
+                                     "tests":  12,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.ui.DesignTokenConsumptionTest",
-                                     "tests":  4,
+                                     "class":  "ru.nedotify.app.player.PlaybackRefusalTest",
+                                     "tests":  6,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -301,8 +364,15 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.player.PlaybackRefusalTest",
-                                     "tests":  6,
+                                     "class":  "ru.nedotify.app.player.PlaybackMutationTest",
+                                     "tests":  5,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.PendingSelectionGateTest",
+                                     "tests":  23,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -315,43 +385,8 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.player.PlaybackMutationTest",
-                                     "tests":  5,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.QueueCheckpointTest",
-                                     "tests":  5,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.ui.AppNavigationTest",
+                                     "class":  "ru.nedotify.app.player.PlaybackForegroundControllerTest",
                                      "tests":  14,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.ui.ConnectionsControlsTest",
-                                     "tests":  4,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.TrackMediaItemsTest",
-                                     "tests":  7,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.player.QueueSelectionTest",
-                                     "tests":  12,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -364,29 +399,43 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.LibraryWriteFenceTest",
-                                     "tests":  13,
+                                     "class":  "ru.nedotify.app.player.TrackMediaItemsTest",
+                                     "tests":  7,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.LibraryWritesTest",
-                                     "tests":  1,
+                                     "class":  "ru.nedotify.app.ui.AppNavigationTest",
+                                     "tests":  21,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.LibraryMigrationJvmTest",
-                                     "tests":  2,
+                                     "class":  "ru.nedotify.app.player.SonethMediaNotificationProviderTest",
+                                     "tests":  3,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.DiscoveryRankingTest",
-                                     "tests":  4,
+                                     "class":  "ru.nedotify.app.player.QueueCheckpointTest",
+                                     "tests":  5,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.QueueSelectionTest",
+                                     "tests":  14,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.player.SessionAccessPolicyTest",
+                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -399,8 +448,50 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.ListeningReportsTest",
-                                     "tests":  12,
+                                     "class":  "ru.nedotify.app.data.LibraryMigrationJvmTest",
+                                     "tests":  4,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.LibraryWriteFenceTest",
+                                     "tests":  13,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.HomeTasteTest",
+                                     "tests":  5,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.HomeDiscoveryPipelineTest",
+                                     "tests":  5,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.HomeRankingBaselineTest",
+                                     "tests":  1,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.HomeRankingTest",
+                                     "tests":  5,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.LyricsCascadeTest",
+                                     "tests":  10,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -420,8 +511,22 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.LyricsCascadeTest",
-                                     "tests":  10,
+                                     "class":  "ru.nedotify.app.data.LocalImportTitleTest",
+                                     "tests":  3,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.LibraryWritesTest",
+                                     "tests":  1,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.ListeningReportsTest",
+                                     "tests":  12,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -434,36 +539,29 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.LocalImportTitleTest",
-                                     "tests":  3,
+                                     "class":  "ru.nedotify.app.data.BackupCodecTest",
+                                     "tests":  30,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.DesktopWalValidatorTest",
-                                     "tests":  6,
+                                     "class":  "ru.nedotify.app.data.BackupExportTest",
+                                     "tests":  2,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.BackupMergeTest",
+                                     "tests":  22,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
                                      "class":  "ru.nedotify.app.data.AuthPkceTest",
-                                     "tests":  14,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.BackupCodecTest",
-                                     "tests":  29,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.AudioSettingsTest",
-                                     "tests":  5,
+                                     "tests":  15,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -483,15 +581,8 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.BackupExportTest",
-                                     "tests":  2,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.DesktopLibraryConverterTest",
-                                     "tests":  19,
+                                     "class":  "ru.nedotify.app.data.AudioSettingsTest",
+                                     "tests":  5,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -504,14 +595,21 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.CatalogProvidersTest",
-                                     "tests":  9,
+                                     "class":  "ru.nedotify.app.data.DiscoveryRankingTest",
+                                     "tests":  5,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.BackupMergeTest",
+                                     "class":  "ru.nedotify.app.data.ExtraTrackSourcesTest",
+                                     "tests":  3,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.DesktopLibraryConverterTest",
                                      "tests":  20,
                                      "failures":  0,
                                      "errors":  0,
@@ -519,7 +617,35 @@
                                  },
                                  {
                                      "class":  "ru.nedotify.app.data.CatalogImportControllerTest",
-                                     "tests":  16,
+                                     "tests":  18,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.CatalogMatcherRegressionTest",
+                                     "tests":  7,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.CatalogProvidersTest",
+                                     "tests":  11,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.LyricsSearchTest",
+                                     "tests":  7,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.RecommendationLoaderTest",
+                                     "tests":  4,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -533,21 +659,7 @@
                                  },
                                  {
                                      "class":  "ru.nedotify.app.data.RiffDiscoveryAndSmartFixTest",
-                                     "tests":  8,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.RecommendationLoaderTest",
-                                     "tests":  3,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.ProviderMappingTest",
-                                     "tests":  1,
+                                     "tests":  10,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -560,8 +672,29 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SavedQueueTest",
-                                     "tests":  3,
+                                     "class":  "ru.nedotify.app.data.ProviderAuthTest",
+                                     "tests":  10,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.ProviderConnectionsTest",
+                                     "tests":  47,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.ProviderMappingTest",
+                                     "tests":  1,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.SignedUrlExpiryTest",
+                                     "tests":  4,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -581,8 +714,15 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SignedUrlExpiryTest",
-                                     "tests":  4,
+                                     "class":  "ru.nedotify.app.data.SecureProviderStoreTest",
+                                     "tests":  14,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.SavedQueueTest",
+                                     "tests":  3,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -595,22 +735,8 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.SecureProviderStoreTest",
-                                     "tests":  14,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.ProviderConnectionsTest",
-                                     "tests":  47,
-                                     "failures":  0,
-                                     "errors":  0,
-                                     "skipped":  0
-                                 },
-                                 {
-                                     "class":  "ru.nedotify.app.data.MediaUrlPolicyTest",
-                                     "tests":  14,
+                                     "class":  "ru.nedotify.app.data.SearchProviderBudgetTest",
+                                     "tests":  2,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -623,8 +749,22 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.MediaStatusTest",
+                                     "class":  "ru.nedotify.app.data.MusicCatalogTest",
                                      "tests":  4,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.MusicSearchTest",
+                                     "tests":  8,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.MediaUrlPolicyTest",
+                                     "tests":  14,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -644,8 +784,22 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.NetworkBoundsQualityTest",
-                                     "tests":  8,
+                                     "class":  "ru.nedotify.app.data.MediaStatusTest",
+                                     "tests":  4,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.PreferencesResetTest",
+                                     "tests":  7,
+                                     "failures":  0,
+                                     "errors":  0,
+                                     "skipped":  0
+                                 },
+                                 {
+                                     "class":  "ru.nedotify.app.data.PreferencesStoreTest",
+                                     "tests":  21,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -658,15 +812,15 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.ProviderAuthTest",
-                                     "tests":  10,
+                                     "class":  "ru.nedotify.app.data.PlaylistTextAndFileParserTest",
+                                     "tests":  3,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.PreferencesStoreTest",
-                                     "tests":  18,
+                                     "class":  "ru.nedotify.app.data.NetworkBoundsQualityTest",
+                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -679,8 +833,8 @@
                                      "skipped":  0
                                  },
                                  {
-                                     "class":  "ru.nedotify.app.data.PreferencesResetTest",
-                                     "tests":  7,
+                                     "class":  "ru.nedotify.app.data.PlaylistLinkImporterTest",
+                                     "tests":  8,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -692,86 +846,87 @@
                  "warnings":  10,
                  "hints":  0,
                  "by_id":  {
-                               "ExportedService":  1,
+                               "ConfigurationScreenWidthHeight":  1,
+                               "DefaultUncaughtExceptionDelegation":  1,
                                "ModifierFactoryExtensionFunction":  1,
-                               "ModifierParameter":  1,
-                               "ObsoleteSdkInt":  4,
-                               "UseKtx":  1,
-                               "UseOfNonLambdaOffsetOverload":  2
+                               "ModifierParameter":  3,
+                               "SetTextI18n":  2,
+                               "UnusedAttribute":  1,
+                               "UseOfNonLambdaOffsetOverload":  1
                            },
                  "report":  "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt",
-                 "generated_utc":  "2026-11-11T18:04:43.4515742Z",
+                 "generated_utc":  "2026-12-03T16:33:51.7543231Z",
                  "findings":  [
                                   {
+                                      "file":  "app/src/main/AndroidManifest.xml",
+                                      "line":  20,
+                                      "severity":  "Warning",
+                                      "id":  "UnusedAttribute"
+                                  },
+                                  {
+                                      "file":  "app/src/main/java/ru/nedotify/app/CrashReport.kt",
+                                      "line":  32,
+                                      "severity":  "Warning",
+                                      "id":  "DefaultUncaughtExceptionDelegation"
+                                  },
+                                  {
+                                      "file":  "app/src/androidTest/java/ru/nedotify/app/ui/NavigationTest.kt",
+                                      "line":  73,
+                                      "severity":  "Warning",
+                                      "id":  "ConfigurationScreenWidthHeight"
+                                  },
+                                  {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidMotion.kt",
-                                      "line":  117,
+                                      "line":  91,
                                       "severity":  "Warning",
                                       "id":  "ModifierFactoryExtensionFunction"
                                   },
                                   {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  36,
+                                      "file":  "app/src/main/java/ru/nedotify/app/ui/style/controls/BrandedProgress.kt",
+                                      "line":  82,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
                                   {
-                                      "file":  "app/src/main/AndroidManifest.xml",
-                                      "line":  29,
+                                      "file":  "app/src/main/java/ru/nedotify/app/ui/MusicApp.kt",
+                                      "line":  59,
                                       "severity":  "Warning",
-                                      "id":  "ExportedService"
+                                      "id":  "ModifierParameter"
                                   },
                                   {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/Design.kt",
-                                      "line":  117,
+                                      "file":  "app/src/main/java/ru/nedotify/app/ui/PlayerFrost.kt",
+                                      "line":  62,
                                       "severity":  "Warning",
-                                      "id":  "ObsoleteSdkInt"
+                                      "id":  "ModifierParameter"
                                   },
                                   {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/Design.kt",
-                                      "line":  137,
-                                      "severity":  "Warning",
-                                      "id":  "ObsoleteSdkInt"
-                                  },
-                                  {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/SettingsScreen.kt",
-                                      "line":  167,
-                                      "severity":  "Warning",
-                                      "id":  "ObsoleteSdkInt"
-                                  },
-                                  {
-                                      "file":  "app/src/main/java/ru/nedotify/app/downloads/TrackDownloadWorker.kt",
-                                      "line":  176,
-                                      "severity":  "Warning",
-                                      "id":  "ObsoleteSdkInt"
-                                  },
-                                  {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  75,
+                                      "file":  "app/src/main/java/ru/nedotify/app/ui/style/controls/BrandedSwitchChip.kt",
+                                      "line":  99,
                                       "severity":  "Warning",
                                       "id":  "UseOfNonLambdaOffsetOverload"
                                   },
                                   {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  87,
+                                      "file":  "app/src/main/java/ru/nedotify/app/CrashReport.kt",
+                                      "line":  61,
                                       "severity":  "Warning",
-                                      "id":  "UseOfNonLambdaOffsetOverload"
+                                      "id":  "SetTextI18n"
                                   },
                                   {
-                                      "file":  "app/src/main/java/ru/nedotify/app/ui/ArtworkAtmosphere.kt",
-                                      "line":  60,
+                                      "file":  "app/src/main/java/ru/nedotify/app/CrashReport.kt",
+                                      "line":  61,
                                       "severity":  "Warning",
-                                      "id":  "UseKtx"
+                                      "id":  "SetTextI18n"
                                   }
                               ]
              },
     "instrumentation":  {
-                            "compiled_tests":  117,
-                            "test_files":  30,
+                            "compiled_tests":  228,
+                            "test_files":  47,
                             "executed":  false
                         },
     "snapshot":  {
-                     "files":  381,
-                     "manifest_sha256":  "eeaff8f67380375a08b553678f2f715d165f1eceaa7b9e2fc31297ba3815cf02",
+                     "files":  553,
+                     "manifest_sha256":  "9ba5e18d9af1c6e3b7c02fe322d41bcf4b3a3c0be87544f4f0f2442b1d02bbac",
                      "new":  [
 
                              ],

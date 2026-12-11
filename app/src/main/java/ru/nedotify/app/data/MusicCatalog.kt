@@ -1,6 +1,6 @@
 package ru.nedotify.app.data
 
-enum class CatalogKind { ARTIST, ALBUM }
+enum class CatalogKind { ARTIST, ALBUM, PLAYLIST }
 
 data class CatalogKey(val source: String, val id: String) {
     override fun toString() = "$source:$id"
@@ -9,6 +9,7 @@ data class CatalogKey(val source: String, val id: String) {
         "youtube" -> when (kind) {
             CatalogKind.ARTIST -> youtubeArtistId(id) == id
             CatalogKind.ALBUM -> id.startsWith("MPRE") && providerId.matches(id)
+            CatalogKind.PLAYLIST -> providerId.matches(id)
         }
         "soundcloud" -> numericId.matches(id)
         "local" -> id.matches(Regex("[0-9a-f]{64}"))

@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import ru.nedotify.app.ui.AnimatedIcon
+import ru.nedotify.app.ui.TransferCaption
+import ru.nedotify.app.ui.TransferPhase
 import ru.nedotify.app.ui.AppIcons
 import ru.nedotify.app.ui.LiquidEase
 import ru.nedotify.app.ui.LocalReduceMotion
@@ -47,7 +49,7 @@ internal class TopNotificationLayer(val queue: SnackbarHostState) {
 }
 
 internal val LocalTopNotifications = staticCompositionLocalOf<TopNotificationLayer?> { null }
-internal val LocalTransferNotice = compositionLocalOf<String?> { null }
+internal val LocalTransferNotice = compositionLocalOf<TransferCaption?> { null }
 
 /** Keep the timeout attached to the queue while the visual host moves between windows. */
 @Composable
@@ -65,14 +67,14 @@ internal fun TopNotificationTimeout(queue: SnackbarHostState) {
     }
 }
 
-private data class Notice(val text: String, val data: SnackbarData?)
+private data class Notice(val text: String, val data: SnackbarData?, val transferPhase: TransferPhase? = null)
 
 @Composable
 internal fun TopNotificationHost(modifier: Modifier = Modifier) {
     val queue = LocalTopNotifications.current?.queue ?: return
     val data = queue.currentSnackbarData
     val transfer = LocalTransferNotice.current
-    val notice = if (data != null) Notice(data.visuals.message, data) else transfer?.let { Notice(it, null) }
+    val notice = if (data != null) Notice(data.visuals.message, data) else transfer?.let { Notice(it.text, null, it.phase) }
     val reduced = LocalReduceMotion.current
     val origin = TransformOrigin(.5f, 0f)
     AnimatedContent(
@@ -80,7 +82,7 @@ internal fun TopNotificationHost(modifier: Modifier = Modifier) {
         modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.TopCenter,
-        contentKey = { item -> item?.let { it.data ?: TransferNoticeKey } },
+        contentKey = { item -> item?.let { it.data ?: it.transferPhase } },
         transitionSpec = {
             val enter = if (reduced) EnterTransition.None else
                 fadeIn(tween(180)) + slideInVertically(tween(300, easing = LiquidEase)) { -it / 2 } +
@@ -95,8 +97,6 @@ internal fun TopNotificationHost(modifier: Modifier = Modifier) {
         label = "top-notification",
     ) { item -> if (item != null) NotificationDrop(item, enabled = item == notice) }
 }
-
-private object TransferNoticeKey
 
 @Composable
 private fun NotificationDrop(notice: Notice, enabled: Boolean) {

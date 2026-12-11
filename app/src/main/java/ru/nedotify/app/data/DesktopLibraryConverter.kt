@@ -80,6 +80,7 @@ object DesktopLibraryConverter {
                 source == "youtube" && sourceId.matches(Regex("[A-Za-z0-9_-]{11}")) -> "youtube"
                 source == "soundcloud" && sourceId.matches(Regex("[1-9][0-9]{0,19}")) -> "soundcloud"
                 source == "yandex" && sourceId.matches(Regex("[0-9]{1,24}")) -> "yandex"
+                source == "vk" && sourceId.matches(Regex("-?[0-9]{1,20}_[0-9]{1,20}")) -> "vk"
                 else -> "local"
             }
             if (remote == "local" && source !in setOf("local", "", "file")) unresolved++

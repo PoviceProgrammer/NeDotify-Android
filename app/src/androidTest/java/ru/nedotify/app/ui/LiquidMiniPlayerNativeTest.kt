@@ -86,7 +86,7 @@ class LiquidMiniPlayerNativeTest {
         slider.performTouchInput { click(center) }
         compose.runOnIdle {assertTrue(seeks.single() in 48_000L..52_000L)}
         slider.performTouchInput { swipe(center, center.copy(x = width * .75f)) }
-        compose.runOnIdle {assertTrue(seeks.last() in 73_000L..77_000L)}
+        compose.runOnIdle {assertTrue("Slider seek positions: $seeks", seeks.last() in 73_000L..77_000L)}
         slider.performSemanticsAction(SemanticsActions.SetProgress) { it(25_000f) }
         compose.runOnIdle {assertEquals(25_000L,seeks.last())}
     }

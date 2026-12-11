@@ -1,16 +1,17 @@
 package ru.nedotify.app.data
 
-import java.util.Locale
 import org.json.JSONObject
 
 internal val librarySourceLabels = linkedMapOf(
-    "local" to "Локальные файлы",
-    "soundcloud" to "SoundCloud",
-    "youtube" to "YouTube Music",
-    "yandex" to "Яндекс Музыка",
-    "deezer" to "Deezer",
-    "spotify" to "Spotify",
-    "lmusic" to "LMusic",
+    "local" to CommonSourceUtils.sourceLabel("local"),
+    "soundcloud" to CommonSourceUtils.sourceLabel("soundcloud"),
+    "youtube" to CommonSourceUtils.sourceLabel("youtube"),
+    "yandex" to CommonSourceUtils.sourceLabel("yandex"),
+    "deezer" to CommonSourceUtils.sourceLabel("deezer"),
+    "spotify" to CommonSourceUtils.sourceLabel("spotify"),
+    "itunes" to CommonSourceUtils.sourceLabel("itunes"),
+    "lmusic" to CommonSourceUtils.sourceLabel("lmusic"),
+    "vk" to CommonSourceUtils.sourceLabel("vk"),
 )
 internal val playableRemoteTrackSources = librarySourceLabels.keys - "local"
 
@@ -38,10 +39,11 @@ data class SmartRules(
 
     /** Whether new online tracks can satisfy this rule instead of recycling only local library rows. */
     fun supportsOnlineDiscovery(): Boolean {
-        if (favorite == true || downloaded == true || source == "local" || minListenedMs > 0L || unplayed == false) {
+        if (favorite == true || downloaded == true || source == "local" || source == "vk" ||
+            minListenedMs > 0L || unplayed == false) {
             return false
         }
-        if (source in setOf("deezer", "spotify", "lmusic") && artist.isBlank() && query.isBlank()) {
+        if (source in setOf("deezer", "spotify", "itunes", "lmusic") && artist.isBlank() && query.isBlank()) {
             return false
         }
         if (notPlayedDays != null && unplayed == null && artist.isBlank() && query.isBlank() &&
@@ -114,9 +116,15 @@ data class SmartRules(
 private fun invalidRules(reason: String): Nothing = throw SourceFailure("Неверные правила умного плейлиста: $reason")
 
 object SmartPlaylistEngine {
+    private fun matchesSourceFilter(track: Track, selectedSource: String): Boolean = when (selectedSource) {
+        "itunes" -> track.source == "itunes" || (track.source == "spotify" && track.sourceId.startsWith("itunes_"))
+        "spotify" -> track.source == "spotify" && !track.sourceId.startsWith("itunes_")
+        else -> track.source == selectedSource
+    }
+
     fun select(candidates: List<DiscoveryCandidate>, rules: SmartRules, now: Long): List<Track> {
         val filter = rules.checked()
-        fun String.key() = lowercase(Locale.ROOT)
+        fun String.key() = CommonSourceUtils.foldCyrillicYo(this)
         val artist = filter.artist.key()
         val query = filter.query.key()
         val cutoff = filter.addedWithinDays?.let { now - it * 86_400_000L }
@@ -124,7 +132,7 @@ object SmartPlaylistEngine {
         val rows = candidates.asSequence().filter { row ->
             val track = row.track
             (filter.favorite == null || track.favorite == filter.favorite) &&
-                (filter.source == null || track.source == filter.source) &&
+                (filter.source == null || matchesSourceFilter(track, filter.source)) &&
                 (artist.isEmpty() || artist in track.artist.key()) &&
                 (query.isEmpty() || listOf(track.title, track.artist, track.album).any { query in it.key() }) &&
                 row.listenedMs >= filter.minListenedMs &&

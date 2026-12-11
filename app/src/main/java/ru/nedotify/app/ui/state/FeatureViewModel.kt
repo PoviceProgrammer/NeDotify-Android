@@ -9,6 +9,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import ru.nedotify.app.NeDotifyApp
+import ru.nedotify.app.data.SourceFailure
+import ru.nedotify.app.downloads.DISK_FULL_MESSAGE
+import ru.nedotify.app.downloads.isDiskFull
 
 /** Shared construction/error delivery only. Each feature owns its own state and jobs. */
 abstract class FeatureViewModel(application: Application, protected val savedState: SavedStateHandle) : AndroidViewModel(application) {
@@ -19,7 +22,16 @@ abstract class FeatureViewModel(application: Application, protected val savedSta
     protected fun task(block: suspend () -> Unit) = viewModelScope.launch {
         try { block() }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { events.postMessage(error.message ?: "Не удалось выполнить действие") }
+        catch (error: Exception) { events.postMessage(userErrorMessage(error)) }
+    }
+
+    private fun userErrorMessage(error: Exception): String = when {
+        isDiskFull(error) -> DISK_FULL_MESSAGE
+        error is SourceFailure -> error.message?.takeIf(String::isNotBlank)?.take(240) ?: "Не удалось выполнить действие"
+        else -> {
+            android.util.Log.w("NeDotify", "Feature action failed", error)
+            "Не удалось выполнить действие"
+        }
     }
     /** Release only a grant changed by this operation, after durable references are checked. */
     protected suspend fun releaseDocumentIfUnused(value: String) = withContext(Dispatchers.IO) {

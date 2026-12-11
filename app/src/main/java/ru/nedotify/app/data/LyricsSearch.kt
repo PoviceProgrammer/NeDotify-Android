@@ -8,10 +8,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-internal fun interface LyricsSearchProvider {
-    suspend fun search(query: String): List<LyricsSearchMatch>
-}
-
 internal data class LyricsSearchMatch(val track: Track, val confidence: Int)
 
 internal data class LyricsSearchDocument(val track: Track, val text: String, val expiresAt: Long)
@@ -20,6 +16,13 @@ internal const val LYRICS_SEARCH_TEXT_LIMIT = 8_000
 private const val MAX_WORDS = 24
 
 internal fun lyricsQueryLooksLikeFragment(query: String): Boolean = normalizedLyricQuery(query) != null
+
+internal fun lyricsQueryIsSearchable(query: String): Boolean = lyricPhrase(query, explicit = true) != null
+
+internal suspend fun lyricTextConfidence(query: String, text: String): Int? {
+    val phrase = lyricPhrase(query, explicit = true) ?: return null
+    return IndexedLyrics(SmartSearchText.normalize(text, LYRICS_SEARCH_TEXT_LIMIT)).match(phrase)
+}
 
 internal inline fun boundedLyricsSearchText(plain: String, lines: () -> Sequence<String>): String =
     plain.take(LYRICS_SEARCH_TEXT_LIMIT).ifBlank {
@@ -34,33 +37,33 @@ internal inline fun boundedLyricsSearchText(plain: String, lines: () -> Sequence
 
 internal class CachedLyricsSearchProvider(
     private val load: suspend () -> List<LyricsSearchDocument>,
-) : LyricsSearchProvider {
+) {
     private val lock = Mutex()
     private var previous: List<LyricsSearchDocument>? = null
-    private var index = emptyList<IndexedLyrics>()
+    private var index = emptyList<Pair<Track, IndexedLyrics>>()
 
-    override suspend fun search(query: String): List<LyricsSearchMatch> = withContext(Dispatchers.Default) {
-        val phrase = lyricPhrase(query) ?: return@withContext emptyList()
+    suspend fun search(query: String, explicit: Boolean = false): List<LyricsSearchMatch> = withContext(Dispatchers.Default) {
+        val phrase = lyricPhrase(query, explicit) ?: return@withContext emptyList()
         val context = currentCoroutineContext()
         lock.withLock {
             val documents = load()
             if (documents !== previous) {
                 index = documents.map { document ->
                     context.ensureActive()
-                    IndexedLyrics(document.track, SmartSearchText.normalize(document.text, LYRICS_SEARCH_TEXT_LIMIT))
+                    document.track to IndexedLyrics(SmartSearchText.normalize(document.text, LYRICS_SEARCH_TEXT_LIMIT))
                 }
                 previous = documents
             }
-            index.mapNotNull { lyrics ->
+            index.mapNotNull { (track, lyrics) ->
                 context.ensureActive()
-                lyrics.match(phrase)?.let { LyricsSearchMatch(lyrics.track, it) }
+                lyrics.match(phrase)?.let { LyricsSearchMatch(track, it) }
             }.sortedWith(compareByDescending<LyricsSearchMatch> { it.confidence }.thenBy { it.track.id })
                 .take(5)
         }
     }
 }
 
-private class IndexedLyrics(val track: Track, normalized: String) {
+private class IndexedLyrics(normalized: String) {
     private val original = " $normalized "
     private val latin by lazy(LazyThreadSafetyMode.NONE) { " ${SmartSearchText.latinFromNormalized(normalized)} " }
     private val words by lazy(LazyThreadSafetyMode.NONE) {
@@ -71,12 +74,13 @@ private class IndexedLyrics(val track: Track, normalized: String) {
     suspend fun match(query: LyricPhrase): Int? {
         if (query.original in original) return 100
         if (query.latin in latin) return 95
+        if (!query.fuzzy) return null
         if (query.words.none { it.weight > 1 && (" ${it.original} " in original || " ${it.latin} " in latin) }) return null
         return approximateMatch(query.words, words)
     }
 }
 
-private data class LyricPhrase(val original: String, val latin: String, val words: List<SearchLyricToken>)
+private data class LyricPhrase(val original: String, val latin: String, val words: List<SearchLyricToken>, val fuzzy: Boolean)
 
 private fun normalizedLyricQuery(query: String): String? {
     if (query.length > 200) return null
@@ -87,8 +91,15 @@ private fun normalizedLyricQuery(query: String): String? {
     return normalized
 }
 
-private fun lyricPhrase(query: String): LyricPhrase? = normalizedLyricQuery(query)?.let { normalized ->
-    LyricPhrase(" $normalized ", " ${SmartSearchText.latinFromNormalized(normalized)} ", normalized.split(' ').map(::SearchLyricToken))
+private fun lyricPhrase(query: String, explicit: Boolean): LyricPhrase? {
+    if (query.length > 200) return null
+    val fuzzy = normalizedLyricQuery(query)
+    if (fuzzy == null && !explicit) return null
+    val normalized = fuzzy ?: SmartSearchText.normalize(query)
+    val words = normalized.split(' ')
+    if (normalized.length < 5 || words.size > MAX_WORDS || words.sumOf { it.count(Char::isLetter) } < 4) return null
+    if (words.size == 1 && words.single().length < 6) return null
+    return LyricPhrase(" $normalized ", " ${SmartSearchText.latinFromNormalized(normalized)} ", words.map(::SearchLyricToken), fuzzy != null)
 }
 
 private class SearchLyricToken(val original: String) {

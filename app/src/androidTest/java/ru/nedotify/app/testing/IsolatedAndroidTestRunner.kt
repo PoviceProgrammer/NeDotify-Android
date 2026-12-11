@@ -18,7 +18,9 @@ import java.util.UUID
  * All targetContext storage APIs resolve into a fresh unique target-cache scratch
  * directory. No production directory is cleared, copied, opened or restored.
  */
-class IsolatedAndroidTestRunner : AndroidJUnitRunner() {
+open class IsolatedAndroidTestRunner : AndroidJUnitRunner() {
+    protected open val fixtureApplicationClass = Application::class.java.name
+    protected open val restartFixture: String? = null
     private var isolated: FixtureStorageContext?=null
     lateinit var fixtureRoot:File
         private set
@@ -30,15 +32,25 @@ class IsolatedAndroidTestRunner : AndroidJUnitRunner() {
         // Instrumentation executes as the target UID and cannot write the test
         // APK's private directory on modern Android. Only this new cache child
         // is used; production files/database/secret directories are never opened.
-        fixtureRoot=File(context.cacheDir,"nedotify-instrumentation-${UUID.randomUUID()}").canonicalFile
-        check(fixtureRoot.mkdirs()) {"Cannot create isolated instrumentation storage"}
+        val restart = restartFixture
+        fixtureRoot=File(context.cacheDir,"nedotify-instrumentation-${restart ?: UUID.randomUUID()}").canonicalFile
         check(fixtureRoot.parentFile==context.cacheDir.canonicalFile) {"Scratch storage must be a new cache child"}
+        val created = fixtureRoot.mkdirs()
+        val marker = File(fixtureRoot, ".wave-restart-fixture")
+        if (created && restart != null) check(marker.createNewFile())
+        check(created || (restart != null && marker.isFile)) {"Cannot open isolated instrumentation storage"}
         val fixture=FixtureStorageContext(context,fixtureRoot)
         isolated=fixture
-        return super.newApplication(cl,Application::class.java.name,fixture).also {fixture.application=it}
+        return super.newApplication(cl,fixtureApplicationClass,fixture).also {fixture.application=it}
     }
 
     override fun getTargetContext():Context=isolated?:super.getTargetContext()
+}
+
+/** Only this explicitly selected suite shares its own synthetic cache directory across processes. */
+class WaveRestartTestRunner : IsolatedAndroidTestRunner() {
+    override val fixtureApplicationClass = ru.nedotify.app.NeDotifyApp::class.java.name
+    override val restartFixture = "wave-restart-v3"
 }
 
 /** Test-only Context. Unknown absolute paths and directory traversal fail closed. */

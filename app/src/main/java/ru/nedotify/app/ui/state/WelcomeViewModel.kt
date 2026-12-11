@@ -1,10 +1,12 @@
 package ru.nedotify.app.ui.state
 
 import android.app.Application
+import android.net.Uri
 import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.nedotify.app.data.*
 
@@ -28,9 +31,12 @@ internal data class WelcomeDraft(
     val checkingLink: Boolean = false,
     val submitting: Boolean = false,
     val submitError: String? = null,
+    val extracted: Int = 0,
+    val vkTitle: String = "",
+    val fileName: String? = null,
 ) {
     val canFinish: Boolean get() = step == LAST_WELCOME_STEP && artists.size >= MIN_FAVORITE_ARTISTS &&
-        !submitting && !checkingLink && (link.isBlank() || preview != null)
+        !submitting && !checkingLink && ((link.isBlank() && fileName == null) || preview != null)
 }
 
 internal data class WelcomeArtistSearch(
@@ -187,18 +193,98 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
 
     fun link(value: String) {
         linkCheck?.cancel()
-        edit { it.copy(link = value.take(1_000), preview = null, linkError = null, checkingLink = false) }
+        edit { it.copy(link = value.take(1_000), preview = null, linkError = null, checkingLink = false, extracted = 0, fileName = null) }
+    }
+
+    fun vkTitle(value: String) {
+        val clean = value.take(120)
+        edit { draft ->
+            val updatedPreview = draft.preview?.let { preview ->
+                if (preview.provider == "vk") preview.copy(title = CatalogParsers.text(clean, 120).ifBlank { preview.title }) else preview
+            }
+            draft.copy(vkTitle = clean, preview = updatedPreview)
+        }
+    }
+
+    fun clearPlaylistImport() {
+        linkCheck?.cancel()
+        edit { it.copy(link = "", preview = null, linkError = null, checkingLink = false, extracted = 0, vkTitle = "", fileName = null) }
+    }
+
+    fun requestPlaylistFilePicker() {
+        val current = _draft.value ?: return
+        if (current.submitting || current.checkingLink) return
+        events.requestPlaylistFile.tryEmit("welcome")
+    }
+
+    fun importPlaylistFile(uri: Uri) {
+        val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink } ?: return
+        linkCheck?.cancel()
+        store(current.copy(checkingLink = true, preview = null, linkError = null, extracted = 0))
+        linkCheck = viewModelScope.launch {
+            try {
+                val (name, preview) = withContext(Dispatchers.IO) {
+                    PlaylistTextAndFileParser.readDocument(app, uri, current.vkTitle)
+                }
+                currentCoroutineContext().ensureActive()
+                edit {
+                    it.copy(
+                        preview = preview,
+                        checkingLink = false,
+                        linkError = null,
+                        extracted = preview.tracks.size,
+                        vkTitle = it.vkTitle.ifBlank { preview.title },
+                        fileName = name,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                edit {
+                    it.copy(
+                        linkError = (error as? SourceFailure)?.message ?: "Не удалось прочитать файл плейлиста",
+                        checkingLink = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkVkTrackList(text: String, title: String) {
+        val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink } ?: return
+        try {
+            val preview = parseVkTrackList(text.take(65_536), customTitle = title)
+            edit {
+                it.copy(
+                    preview = preview,
+                    linkError = null,
+                    extracted = preview.tracks.size,
+                    vkTitle = title,
+                    fileName = null,
+                )
+            }
+        } catch (error: SourceFailure) {
+            edit { it.copy(linkError = error.message) }
+        }
     }
 
     fun checkLink() {
         val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink && it.link.isNotBlank() } ?: return
-        store(current.copy(checkingLink = true, preview = null, linkError = null))
+        store(current.copy(checkingLink = true, preview = null, linkError = null, extracted = 0, fileName = null))
         linkCheck = viewModelScope.launch {
             try {
-                val preview = withTimeoutOrNull(45_000) { repository.playlistLinks.preview(current.link) }
-                    ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
+                val preview = withTimeoutOrNull(45_000) {
+                    repository.playlistLinks.preview(current.link) { count ->
+                        _draft.value?.let { live ->
+                            if (live.checkingLink && live.link == current.link) {
+                                _draft.value = live.copy(extracted = count)
+                            }
+                        }
+                    }
+                } ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
                 currentCoroutineContext().ensureActive()
-                edit { it.copy(preview = preview, checkingLink = false) }
+                edit { it.copy(preview = preview, checkingLink = false, extracted = preview.tracks.size) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

@@ -1,11 +1,11 @@
 package ru.nedotify.app.data
 
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import java.util.Locale
 
 internal class ExtraTrackSources(
     private val network: MusicNetwork,
@@ -30,11 +30,14 @@ internal class ExtraTrackSources(
         else -> error("Unknown track source")
     }
 
-    suspend fun resolveLMusic(id: String): ResolvedStream {
+    suspend fun resolveLMusic(id: String, expectedDurationMs: Long): ResolvedStream {
         if (!webTrackId.matches(id)) throw SourceFailure("Некорректный идентификатор LMusic")
         val url = "https://lmusic.kz/api/stream/$id"
-        if (withTimeoutOrNull(4_000) { network.probeMp3(url) } != true)
-            throw SourceFailure("Аудиофайл LMusic недоступен")
+        val duration = withinBudget(4_000L, "LMusic не ответил вовремя. Повторите попытку") {
+            network.probeMp3Duration(url, "lmusic")
+        } ?: throw SourceFailure("Аудиофайл LMusic недоступен")
+        if (expectedDurationMs > 0 && !matchesRecordingDuration(expectedDurationMs, duration))
+            throw SourceFailure("LMusic не предоставил полную запись")
         return ResolvedStream(url, "audio/mpeg")
     }
 
@@ -46,7 +49,17 @@ internal class ExtraTrackSources(
             .addQueryParameter("limit", "20").apply {
                 extra.forEach { (name, value) -> addQueryParameter(name, value) }
             }.build()
-        val items = sourceObject(network.getWithoutRedirects(url.toString())).optJSONArray(array)
+        val root = sourceObject(network.getWithoutRedirects(url.toString()))
+        root.optJSONObject("error")?.let { error ->
+            val code = error.optInt("code")
+            val type = error.optText("type")
+            val message = error.optText("message").lowercase(Locale.ROOT)
+            if (code == 4 || type.equals("QuotaException", ignoreCase = true) || "quota" in message) {
+                throw SourceFailure("Deezer временно ограничил запросы", 429)
+            }
+            throw SourceFailure("Источник вернул ошибку поиска")
+        }
+        val items = root.optJSONArray(array)
             ?: throw SourceFailure("Источник вернул некорректный ответ поиска")
         return items.objects().asSequence().mapNotNull(parse).distinctBy(Track::id).take(20).toList()
     }
@@ -54,14 +67,12 @@ internal class ExtraTrackSources(
 
 internal val extraSearchSources = listOf("deezer", "spotify", "hitmos", "lmusic")
 
-internal fun catalogueAudioSources(source: String): List<String> = when (source) {
-    "spotify", "deezer" -> listOf("youtube", "soundcloud")
-    else -> emptyList()
-}
+internal fun catalogueAudioSources(source: String): List<String> =
+    DownloadAndPlaybackPolicy.catalogueFallbackSources(source)
 
 internal fun canDownloadTrack(track: Track): Boolean =
     track.localUri.isBlank() && track.sourceId.isNotBlank() &&
-        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic")
+        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic", "vk")
 
 private val webOrigins = mapOf("hitmos" to "https://rus.hitmos.fm", "lmusic" to "https://lmusic.kz")
 private val webTrackId = Regex("[0-9]{1,12}")
@@ -117,11 +128,14 @@ internal fun deezerTrack(item: JSONObject): Track? {
         cover = album?.let { it.optText("cover_big").ifBlank { it.optText("cover_medium") } }.orEmpty())
 }
 
-internal fun itunesTrack(item: JSONObject): Track? = catalogueTrack(
-    "spotify", "itunes_${item.optText("trackId")}", item.optText("trackName"), item.optText("artistName"),
+internal fun itunesTrack(item: JSONObject): Track? = appleCatalogTrack(
+    item.optText("trackId"), item.optText("trackName"), item.optText("artistName"), item.optText("artworkUrl100"),
     item.optText("collectionName"), item.optLong("trackTimeMillis"),
-    cover = item.optText("artworkUrl100").replace("100x100bb", "600x600bb"),
 )
+
+internal fun appleCatalogTrack(id: String, title: String, artist: String, cover: String, album: String = "",
+    duration: Long = 0): Track? = catalogueTrack("spotify", "itunes_$id", title, artist, album, duration,
+        cover = cover.replace("100x100bb", "600x600bb"))
 
 internal fun parseWebTrackSearch(source: String, html: String): List<Track> {
     val document = Jsoup.parse(html)
@@ -146,8 +160,7 @@ internal fun parseWebTrackSearch(source: String, html: String): List<Track> {
 
 private fun Element.trackDuration(): Long {
     val text = selectFirst("[class$=__duration], [class$=__time]")?.text().orEmpty()
-    val match = Regex("(\\d{1,3}):([0-5]\\d)").matchEntire(text) ?: return 0
-    return (match.groupValues[1].toLong() * 60 + match.groupValues[2].toLong()) * 1000
+    return CommonSourceUtils.parseClockDurationMs(text, entire = true)
 }
 
 private fun catalogueTrack(
@@ -156,7 +169,7 @@ private fun catalogueTrack(
 ): Track? {
     val sourceUrl = extraTrackPage(source, id, page)
     if (sourceUrl.isEmpty() || title.isBlank() || source in setOf("deezer", "spotify") && artist.isBlank()) return null
-    fun clean(text: String) = CatalogParsers.text(text, 500)
+    fun clean(text: String) = CommonSourceUtils.sanitizeText(text, 500)
     val name = clean(title).takeIf(String::isNotBlank) ?: return null
     return Track("$source:$id", name, clean(artist), clean(album), duration.coerceIn(0, 86_400_000),
         source, id, sourceUrl, coverUrl = extraTrackCover(source, cover))

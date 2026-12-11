@@ -151,12 +151,12 @@ class A6RegressionTest {
         assertEquals(second.id,result.id);assertEquals(metadata.title,result.title)
         assertEquals("Каталог",result.album);assertEquals(metadata.coverUrl,result.coverUrl)
     }
-    @Test fun classifiedRateLimitStopsCatalogMatchingWithoutBeingFlattened()=runTest {
+    @Test fun classifiedRateLimitFallsThroughAndThrowsBlockedOnlyWhenAllSourcesFail()=runTest {
         var next=false
         try {CatalogMatcher.resolve(CatalogTrack("spotify","s","Океан",listOf("Мой Артист")),listOf(
-            {throw SourceFailure("Сервис ограничил запросы",429)},{next=true;emptyList()}));fail("Rate limit must escape")}
-        catch(error:SourceFailure){assertEquals(429,error.httpCode);assertTrue(error.message!!.contains("ограничил"))}
-        assertFalse(next)
+            {throw SourceFailure("Сервис ограничил запросы",429)},{next=true;emptyList()}));fail("Rate limit must escape when all sources fail")}
+        catch(error:CatalogImportBlocked){assertEquals(429,error.httpCode);assertTrue(error.message!!.contains("ограничил"))}
+        assertTrue(next)
     }
     @Test fun explicitJsonNullHasIdenticalTextSemanticsAndCannotBecomeCatalogTitle() {
         val root=JSONObject("{\"title\":null,\"name\":null,\"id\":123,\"literal\":\"null\"}")

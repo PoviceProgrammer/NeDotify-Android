@@ -1,21 +1,30 @@
 package ru.nedotify.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -97,7 +106,7 @@ class ProfilePlayerComponentsTest {
         var next = 0
         val canSkipNext = mutableStateOf(true)
         content {
-            val now = LiquidNativeFixtures.now().copy(canSkipNext = canSkipNext.value)
+            val now = LiquidNativeFixtures.now().copy(canSkipNext = canSkipNext.value, canSkipPrevious = true)
             LiquidPlayerContent(now, false, {}, {}, { previous++ }, {}, { next++ }, {}, {}, {}, {},
                 timeline = {}, artworkPainter = LiquidNativeFixtures.painter())
         }
@@ -115,6 +124,39 @@ class ProfilePlayerComponentsTest {
             assertEquals(1, next)
             assertEquals(1, previous)
         }
+    }
+
+    @Test fun fullPlayerArtistSubtitleOpensArtist() {
+        var opens = 0
+        val now = LiquidNativeFixtures.now().copy(title = "Angels On The Moon", artist = "Thriving Ivory")
+        val frosted = mutableStateOf(false)
+        content {
+            val colors = PlayerFrostColors(Color.White, Color.LightGray, Color.Yellow, lightweight = true)
+            CompositionLocalProvider(LocalPlayerFrost provides colors.takeIf { frosted.value }) {
+                LiquidPlayerContent(now, false, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                    timeline = {}, artworkPainter = LiquidNativeFixtures.painter(), onArtistClick = { opens++ })
+            }
+        }
+        compose.onNodeWithText(now.title).assertHasNoClickAction()
+        val artist = compose.onNodeWithText(now.artist)
+        artist.assertHasClickAction().performScrollTo().performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(1, opens)
+            frosted.value = true
+        }
+        artist.assertHasClickAction().performScrollTo().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(2, opens) }
+    }
+
+    @Test fun coverDoesNotRequestAPreviousTrackAtTheStartOfTheQueue() {
+        var previous = 0
+        content {
+            val now = LiquidNativeFixtures.now().let { it.copy(queue = it.queue.take(1)) }
+            LiquidPlayerContent(now, false, {}, {}, { previous++ }, {}, {}, {}, {}, {}, {},
+                timeline = {}, artworkPainter = LiquidNativeFixtures.painter())
+        }
+        compose.onNodeWithTag("liquid-full-artwork").performTouchInput { swipeRight() }
+        compose.runOnIdle { assertEquals(0, previous) }
     }
 
     @Test fun fullPlayerKeepsTheSamePlayAndPauseTarget() {
@@ -140,6 +182,116 @@ class ProfilePlayerComponentsTest {
         compose.onNodeWithContentDescription("Перемешивание").assertIsOn()
         compose.onNodeWithContentDescription("Режим повтора")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,"Один трек"))
+    }
+
+    @Test fun frostedPlayerKeepsItsActionsAndSeekAvailable() {
+        var queueOpened = false
+        var lyricsOpened = false
+        var seekPosition = 0L
+        var favorite by mutableStateOf(false)
+        var now by mutableStateOf(LiquidNativeFixtures.now().copy(
+            duration = 150_000L, playing = false, shuffle = false, repeat = 0,
+        ))
+        content {
+            CompositionLocalProvider(LocalGlass provides true) {
+                PlayerFrostBackdrop(artwork = null, dark = true) {
+                    LiquidPlayerContent(now, favorite, { favorite = !favorite },
+                        onShuffle = { now = now.copy(shuffle = !now.shuffle) },
+                        onPrevious = {}, onToggle = { now = now.copy(playing = !now.playing) }, onNext = {},
+                        onRepeat = { now = now.copy(repeat = (now.repeat + 1) % 3) },
+                        onQueue = { queueOpened = true }, onLyrics = { lyricsOpened = true }, onClose = {},
+                        timeline = { PlayerTimelineContent(now.id, 0, now.duration, { seekPosition = it }, flatTrack = true) },
+                        artworkPainter = LiquidNativeFixtures.painter(), sourceLabel = "VK Музыка",
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("VK Музыка").assertIsDisplayed()
+        val togglePixels = compose.onNodeWithTag("liquid-full-toggle").captureToImage().toPixelMap()
+        assertEquals("The area around the play icon shows the player backdrop", Color(0xFF202127),
+            togglePixels[togglePixels.width / 6, togglePixels.height / 6])
+        compose.onNodeWithContentDescription("Воспроизвести").performClick()
+        compose.onNodeWithContentDescription("Пауза").assertExists()
+        compose.onNodeWithContentDescription("Перемешивание").performClick().assertIsOn()
+        val repeat = compose.onNodeWithContentDescription("Режим повтора")
+        repeat.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Один трек"))
+        repeat.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вся очередь"))
+        repeat.performClick().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Повтор выключен"))
+        compose.onNodeWithContentDescription("Позиция воспроизведения")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(60_000f) }
+        compose.onNodeWithContentDescription("В избранное").performClick()
+        compose.onNodeWithText("Очередь").performClick()
+        compose.onNodeWithText("Текст").performClick()
+        compose.runOnIdle {
+            assertEquals(60_000L, seekPosition)
+            assertTrue(queueOpened && lyricsOpened && favorite)
+        }
+    }
+
+    @Test fun frostedPlayerBackdropShowsCoverColorAndKeepsContrastInBothThemes() {
+        val redBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until 64) for (x in 0 until 64) {
+                val color = if (x in 20..44 && y in 16..36) AndroidColor.rgb(24, 18, 16)
+                    else AndroidColor.rgb(168, 36, 18)
+                setPixel(x, y, color)
+            }
+        }
+        val whiteBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.WHITE)
+        }
+        val blackBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.BLACK)
+        }
+        var darkMode by mutableStateOf(true)
+        var bitmap by mutableStateOf(redBitmap)
+        var ink by mutableStateOf(Color.Unspecified)
+        compose.setContent {
+            val atmosphere = remember(bitmap) { CoverAtmospheres.fromBitmap(bitmap) }
+            CompositionLocalProvider(LocalGlass provides true, LocalPowerSave provides false, LocalReduceMotion provides true) {
+                Box(Modifier.requiredSize(240.dp, 480.dp).testTag("frost-backdrop-canvas")) {
+                    PlayerFrostBackdrop(
+                        artwork = atmosphere.playerPalette,
+                        dark = darkMode,
+                        blurredArtwork = atmosphere.blurred,
+                    ) {
+                        val currentInk = LocalPlayerFrost.current!!.ink
+                        SideEffect { ink = currentInk }
+                        Box(Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        for (dark in listOf(true, false)) {
+            compose.runOnIdle { darkMode = dark; bitmap = redBitmap }
+            compose.waitForIdle()
+            val pixels = compose.onNodeWithTag("frost-backdrop-canvas").captureToImage().toPixelMap()
+            val edgePixel = pixels[16, pixels.height / 2]
+            assertTrue(
+                "Expected visible red cover tint in dark=$dark, got $edgePixel",
+                edgePixel.red > edgePixel.blue + .14f && edgePixel.red > edgePixel.green + .10f,
+            )
+            val inkLum = ink.luminance()
+            for (fy in listOf(.15f, .5f, .85f)) {
+                val bg = pixels[pixels.width / 2, (pixels.height * fy).toInt()]
+                val bgLum = bg.luminance()
+                val contrast = (maxOf(inkLum, bgLum) + .05f) / (minOf(inkLum, bgLum) + .05f)
+                assertTrue("Expected >= 4.5 contrast at fy=$fy in dark=$dark: $contrast ($ink on $bg)", contrast >= 4.5f)
+            }
+        }
+        // Extreme white cover in dark mode & black cover in light mode still keep readable ink contrast.
+        compose.runOnIdle { darkMode = true; bitmap = whiteBitmap }
+        compose.waitForIdle()
+        val whitePixels = compose.onNodeWithTag("frost-backdrop-canvas").captureToImage().toPixelMap()
+        val whiteBg = whitePixels[whitePixels.width / 2, whitePixels.height / 2]
+        val whiteContrast = (maxOf(ink.luminance(), whiteBg.luminance()) + .05f) / (minOf(ink.luminance(), whiteBg.luminance()) + .05f)
+        assertTrue("Expected >= 4.5 contrast on white cover in dark mode: $whiteContrast", whiteContrast >= 4.5f)
+
+        compose.runOnIdle { darkMode = false; bitmap = blackBitmap }
+        compose.waitForIdle()
+        val blackPixels = compose.onNodeWithTag("frost-backdrop-canvas").captureToImage().toPixelMap()
+        val blackBg = blackPixels[blackPixels.width / 2, blackPixels.height / 2]
+        val blackContrast = (maxOf(ink.luminance(), blackBg.luminance()) + .05f) / (minOf(ink.luminance(), blackBg.luminance()) + .05f)
+        assertTrue("Expected >= 4.5 contrast on black cover in light mode: $blackContrast", blackContrast >= 4.5f)
     }
 
     @Test fun mediaPositionBeyondDurationCannotExposeAnOutOfRangeProgressBar() {

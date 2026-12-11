@@ -11,10 +11,11 @@ import org.json.JSONObject
 
 data class ProviderConnectionStatus(val spotifyConfigured:Boolean=false,val spotifyConnected:Boolean=false,
     val yandexConnected:Boolean=false,val yandexName:String="",val busy:Boolean=false,val error:String?=null,
-    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0,val spotifyRevision:Long=0)
+    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0,val spotifyRevision:Long=0,
+    val lastFmConfigured:Boolean=false,val lastFmRevision:Long=0)
 
 /**
- * The credentials of the two music services.
+ * The credentials of the music services.
  *
  * Three rules hold the model together:
  *
@@ -51,6 +52,7 @@ class ProviderConnections(
     private var clientId=""
     private var token:ProviderToken?=null
     private var yandexToken:String?=null
+    private var lastFmKey:String?=null
     private var yandexUid=""
     private var pending:PendingLogins=PendingLogins.EMPTY
     private var spotifyGeneration=0L
@@ -71,7 +73,10 @@ class ProviderConnections(
     val status=_status.asStateFlow()
     val spotify=SpotifyCatalog(this)
     val yandex=YandexCatalog(this)
-    private companion object {const val YANDEX_CLIENT="YandexMusicAndroid/24023621"}
+    private companion object {
+        const val YANDEX_CLIENT="YandexMusicAndroid/24023621"
+        val lastFmKeyPattern=Regex("[0-9a-fA-F]{32}")
+    }
 
     /**
      * What the store holds for one key.
@@ -156,6 +161,7 @@ class ProviderConnections(
                 }
             }
             val credential=yandex.value
+            lastFmKey=recover("lastfm_key") { it.takeIf(lastFmKeyPattern::matches) }.value
             yandexToken=credential?.access;yandexUid=credential?.uid.orEmpty()
             _status.value=_status.value.copy(yandexName=credential?.name.orEmpty())
             if(yandex.state==RecordState.ABSENT||yandex.state==RecordState.CORRUPT)store.remove("yandex_user")
@@ -166,7 +172,7 @@ class ProviderConnections(
     private fun publish() {
         _status.value=_status.value.copy(spotifyConfigured=clientId.isNotEmpty(),spotifyConnected=token!=null,
             spotifyClientId=clientId,spotifyPending=pending.isNotEmpty(),yandexConnected=yandexToken!=null,yandexRevision=yandexGeneration,spotifyRevision=spotifyRevision,
-            busy=busyCount>0)
+            busy=busyCount>0,lastFmConfigured=lastFmKey!=null)
     }
     /**
      * One action at a time.
@@ -196,6 +202,19 @@ class ProviderConnections(
         }
     }
     suspend fun initialize()=action {Unit}
+    internal suspend fun lastFmApiKey():String? = withContext(Dispatchers.IO) {
+        load()
+        lock.withLock { lastFmKey }
+    }
+    suspend fun configureLastFm(value:String)=action {
+        val key=value.trim()
+        if(!lastFmKeyPattern.matches(key))throw SourceFailure("Ключ Last.fm должен содержать 32 шестнадцатеричных символа")
+        lock.withLock {
+            store.write("lastfm_key",key)
+            lastFmKey=key
+            _status.value=_status.value.copy(lastFmRevision=_status.value.lastFmRevision+1)
+        }
+    }
     internal suspend fun hasSpotifyConnection(): Boolean = withContext(Dispatchers.IO) {
         load()
         lock.withLock { token != null }
@@ -314,6 +333,11 @@ class ProviderConnections(
     }
     suspend fun logout(provider:String)=action {
         when(provider) {
+            "lastfm"->lock.withLock {
+                store.remove("lastfm_key")
+                lastFmKey=null
+                _status.value=_status.value.copy(lastFmRevision=_status.value.lastFmRevision+1)
+            }
             "spotify"->lock.withLock {store.remove("spotify_token");store.remove("spotify_pending");token=null;pending=PendingLogins.EMPTY;spotifyGeneration++}
             "yandex"->lock.withLock {store.remove("yandex_token");store.remove("yandex_user");yandexToken=null;yandexUid="";yandexGeneration++;_status.value=_status.value.copy(yandexName="")}
             // The started login is abandoned. The account keeps its own state.
@@ -386,10 +410,26 @@ class ProviderConnections(
         }
     }}
     /** Nonsecret scope for account-bound playback caches. A refresh does not change identity. */
-    internal suspend fun yandexScope():String=withContext(Dispatchers.IO){load();lock.withLock {
-        if(yandexToken==null || yandexUid.isEmpty())throw SourceFailure("Подключите Яндекс Музыку в настройках")
-        "yandex:$yandexUid:$yandexGeneration"
+    internal suspend fun yandexScope(allowGuest: Boolean = false):String=withContext(Dispatchers.IO){load();lock.withLock {
+        if(yandexToken==null || yandexUid.isEmpty()) {
+            if (!allowGuest) throw SourceFailure("Подключите Яндекс Музыку в настройках")
+            "yandex:guest:$yandexGeneration"
+        } else "yandex:$yandexUid:$yandexGeneration"
     }}
+
+    internal suspend fun getGuestYandexTrack(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        require(path.matches(Regex("tracks/[0-9]{1,24}(/download-info)?")))
+        val builder = apiUrl(endpoints.yandexApi, path).newBuilder()
+        params.forEach { (name, value) -> builder.addQueryParameter(name, value) }
+        val request = Request.Builder()
+            .url(builder.build())
+            .header("X-Yandex-Music-Client", YANDEX_CLIENT)
+            .build()
+        return ProviderPayload.json(network, request, providerPayloadLimit("yandex", path))
+    }
     private fun changed()=SourceFailure("Подключение к сервису изменилось. Повторите действие")
     private suspend fun checkAccess(provider:String,access:Access)=withContext(Dispatchers.IO) {lock.withLock {
         if((provider=="spotify" && (access.generation!=spotifyGeneration || token==null)) ||

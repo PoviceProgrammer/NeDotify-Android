@@ -117,4 +117,163 @@ class SoundCloudFormatTest {
         assertTrue(soundCloudFormatFailure(listOf(protectedFormat)).contains("DRM"))
         assertTrue(soundCloudFormatFailure(listOf(protectedFormat,format("progressive"))).contains("формат"))
     }
+
+    @Test fun `high quality ranks hq hls ahead of sq progressive while keeping fallback`() = runBlocking {
+        val network = soundCloudNetwork(
+            transcodings = """[
+                {"url":"https://api.soundcloud.com/sq-prog","quality":"sq","format":{"protocol":"progressive"}},
+                {"url":"https://api.soundcloud.com/hq-hls","quality":"hq","format":{"protocol":"hls"}}
+            ]""",
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val track = Track("soundcloud:10", "Track", source = "soundcloud", sourceId = "10")
+
+            val high = client.renditions(track, quality = "high", preferHls = false)
+            assertEquals(
+                listOf("https://api.soundcloud.com/hq-hls", "https://api.soundcloud.com/sq-prog"),
+                high.map { it.endpoint },
+            )
+            assertEquals("application/x-mpegURL", high.first().mimeType)
+            assertNull(high.last().mimeType)
+
+            val resolvedHigh = client.resolve(track, quality = "high", forDownload = true)
+            assertEquals("https://cf-media.sndcdn.com/hq-hls.m3u8", resolvedHigh.url)
+            assertEquals("application/x-mpegURL", resolvedHigh.mimeType)
+
+            val standard = client.renditions(track, quality = "standard", preferHls = false)
+            assertEquals(
+                listOf("https://api.soundcloud.com/sq-prog", "https://api.soundcloud.com/hq-hls"),
+                standard.map { it.endpoint },
+            )
+            val saver = client.renditions(track, quality = "dataSaver", preferHls = false)
+            assertEquals(
+                listOf("https://api.soundcloud.com/sq-prog", "https://api.soundcloud.com/hq-hls"),
+                saver.map { it.endpoint },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `same quality tier keeps progressive ahead of hls when preferHls is false`() = runBlocking {
+        val network = soundCloudNetwork(
+            transcodings = """[
+                {"url":"https://api.soundcloud.com/sq-prog","format":{"protocol":"progressive"}},
+                {"url":"https://api.soundcloud.com/sq-hls","format":{"protocol":"hls"}}
+            ]""",
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val track = Track("soundcloud:11", "Track", source = "soundcloud", sourceId = "11")
+            assertEquals(
+                listOf("https://api.soundcloud.com/sq-prog", "https://api.soundcloud.com/sq-hls"),
+                client.renditions(track, quality = "high", preferHls = false).map { it.endpoint },
+            )
+            assertEquals(
+                listOf("https://api.soundcloud.com/sq-hls", "https://api.soundcloud.com/sq-prog"),
+                client.renditions(track, quality = "high", preferHls = true).map { it.endpoint },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `search upgrades track artwork to https t500x500 and drops literal null`() = runBlocking {
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val text = when (request.url.host) {
+                "soundcloud.com" -> "<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
+                "a-v2.sndcdn.com" -> "client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
+                else -> """[
+                    {"id":1,"title":"Large","streamable":true,"artwork_url":"http://i1.sndcdn.com/artworks-1-large.jpg"},
+                    {"id":2,"title":"Medium","streamable":true,"artwork_url":"https://i1.sndcdn.com/artworks-2-t200x200.png?v=2"},
+                    {"id":3,"title":"Missing","streamable":true,"artwork_url":null},
+                    {"id":4,"title":"StringNull","streamable":true,"artwork_url":"null"}
+                ]"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
+                .body(text.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val tracks = SoundCloudClient(network, scope).search("art")
+            assertEquals(
+                listOf(
+                    "https://i1.sndcdn.com/artworks-1-t500x500.jpg",
+                    "https://i1.sndcdn.com/artworks-2-t500x500.png?v=2",
+                    "",
+                    "",
+                ),
+                tracks.map { it.coverUrl },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `renditions diagnoses non-streamable tracks and extended drm markers`() = runBlocking {
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val text = when {
+                request.url.host == "soundcloud.com" -> "<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
+                request.url.host == "a-v2.sndcdn.com" -> "client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
+                request.url.encodedPath == "/tracks/100" -> """{"streamable":false,"policy":"ALLOW","media":{"transcodings":[]}}"""
+                request.url.encodedPath == "/tracks/101" -> """{"streamable":false,"policy":"SNIP","media":{"transcodings":[]}}"""
+                request.url.encodedPath == "/tracks/102" -> """{"streamable":false,"policy":"BLOCK","media":{"transcodings":[]}}"""
+                request.url.encodedPath == "/tracks/103" -> """{"streamable":true,"media":{"transcodings":[{"url":"https://api.soundcloud.com/drm","preset":"aac_encrypted","format":{"protocol":"hls"}}]}}"""
+                else -> "{}"
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
+                .body(text.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val disabled = runCatching {
+                client.renditions(Track("soundcloud:100", "Disabled", source = "soundcloud", sourceId = "100"), "high")
+            }.exceptionOrNull()
+            assertTrue(disabled is SourceFailure)
+            assertTrue(disabled?.message.orEmpty().contains("отключил стриминг"))
+            assertFalse(disabled?.message.orEmpty().contains("изменил формат"))
+
+            val snipped = runCatching {
+                client.renditions(Track("soundcloud:101", "Snip", source = "soundcloud", sourceId = "101"), "high")
+            }.exceptionOrNull()
+            assertTrue(snipped?.message.orEmpty().contains("превью"))
+
+            val blocked = runCatching {
+                client.renditions(Track("soundcloud:102", "Block", source = "soundcloud", sourceId = "102"), "high")
+            }.exceptionOrNull()
+            assertTrue(blocked?.message.orEmpty().contains("ограничил доступ"))
+
+            val encrypted = runCatching {
+                client.renditions(Track("soundcloud:103", "DRM", source = "soundcloud", sourceId = "103"), "high")
+            }.exceptionOrNull()
+            assertTrue(encrypted?.message.orEmpty().contains("DRM"))
+
+            assertTrue(soundCloudDrmFormat(JSONObject().put("format", JSONObject().put("protocol", "hls-drm"))))
+            assertTrue(soundCloudDrmFormat(JSONObject().put("preset", "ctr-mp3").put("format", JSONObject().put("protocol", "progressive"))))
+            assertTrue(soundCloudDrmFormat(JSONObject().put("preset", "cbc-hls").put("format", JSONObject().put("protocol", "hls"))))
+            assertTrue(soundCloudDrmFormat(JSONObject().put("format", JSONObject().put("protocol", "encrypted-hls"))))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun soundCloudNetwork(transcodings: String) = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val text = when {
+            request.url.host == "soundcloud.com" -> "<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
+            request.url.host == "a-v2.sndcdn.com" -> "client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
+            request.url.encodedPath.startsWith("/tracks/") -> """{"streamable":true,"media":{"transcodings":$transcodings}}"""
+            request.url.encodedPath == "/hq-hls" -> """{"url":"https://cf-media.sndcdn.com/hq-hls.m3u8"}"""
+            request.url.encodedPath == "/sq-prog" -> """{"url":"https://cf-media.sndcdn.com/sq-prog.mp3"}"""
+            else -> "{}"
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
+            .body(text.toResponseBody("application/json".toMediaType())).build()
+    }.build())
 }

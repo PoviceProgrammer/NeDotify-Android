@@ -85,13 +85,26 @@ class DownloadPolicyTest {
         assertFalse(downloadRetry(IllegalStateException("other"),0,null))
     }
 
-    @Test fun `network and invalid audio can retry while permanent source failures cannot`() {
+    @Test fun `network and invalid audio can retry while permanent source failures and deterministic defects cannot`() {
         assertTrue(downloadRetry(SourceConnectionFailure("Read failed", IOException()), 0, null))
+        assertTrue(downloadRetry(IOException("Wrapped", SourceConnectionFailure("Timeout", IOException())), 2, null))
+        assertFalse(downloadRetry(SourceConnectionFailure("Read failed", IOException()), 3, null))
         val invalid = InvalidDownloadedAudio("Audio is truncated").apply { initCause(SourceFailure("Too short")) }
         assertTrue(downloadRetry(invalid, 0, null))
         assertFalse(downloadRetry(invalid, 3, null))
+        val defect = DeterministicAudioDefect("Скачанная запись короче трека из каталога")
+        assertFalse(downloadRetry(defect, 0, null))
+        assertFalse(downloadRetry(IOException("Wrapped", defect), 0, null))
         assertFalse(downloadRetry(IOException("Media3", SourceFailure("Unsupported URL")), 0, null))
         assertFalse(downloadRetry(FreeSpaceUnknownException(), 0, null))
+    }
+
+    @Test fun `hls median tolerance ignores a short tail segment and clamps safely`() {
+        assertEquals(10_000_000L, hlsMedianSegmentUs(listOf(10_000_000L, 10_000_000L, 200_000L)))
+        assertEquals(1_000_000L, hlsToleranceUs(hlsMedianSegmentUs(listOf(10_000_000L, 10_000_000L, 200_000L))))
+        assertEquals(2_000_000L, hlsMedianSegmentUs(listOf(2_000_000L, 2_000_000L)))
+        assertEquals(666_666L, hlsToleranceUs(hlsMedianSegmentUs(listOf(2_000_000L, 2_000_000L))))
+        assertEquals(400_000L, hlsToleranceUs(hlsMedianSegmentUs(listOf(300_000L, 300_000L, 300_000L))))
     }
 
     @Test fun `only new bytes extend the watchdog deadline`() {

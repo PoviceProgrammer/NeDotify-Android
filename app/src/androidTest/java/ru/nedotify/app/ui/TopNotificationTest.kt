@@ -35,7 +35,7 @@ class TopNotificationTest {
             NeDotifyTheme(true) {
                 CompositionLocalProvider(
                     LocalTopNotifications provides layer,
-                    LocalTransferNotice provides "Обработано · 3 из 5",
+                    LocalTransferNotice provides TransferCaption(TransferPhase.Processing, "Обработано · 3 из 5"),
                     LocalReduceMotion provides true,
                 ) {
                     LaunchedEffect(Unit) {

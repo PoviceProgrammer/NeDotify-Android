@@ -19,6 +19,8 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     val playlists=repository.dao.playlists().onEach {_playlistsLoaded.value=true}
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
     val favoriteCount=repository.dao.observeFavoriteCount().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),0)
+    val waveBlocked = repository.dao.observeWaveBlocked()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val playlistCovers=repository.dao.playlistCovers().map {rows->rows.associate {it.playlistId to it.coverUrl}}
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     val selectedPlaylistId=savedState.getStateFlow("playlist","")
@@ -26,7 +28,8 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     val sort=savedState.getStateFlow("library_sort","recent")
     val discovery=DiscoveryController(repository,viewModelScope)
     val playlistSelection=selectedPlaylistId.flatMapLatest {id->
-        if(id.isBlank())flowOf(PlaylistSelection(id)) else repository.dao.observePlaylist(id).map {PlaylistSelection(id,it)}.onStart {emit(PlaylistSelection(id))}
+        if (id.isBlank()) flowOf(PlaylistSelection(id))
+        else repository.dao.observePlaylist(id).map { PlaylistSelection(id, it) }
     }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),PlaylistSelection(""))
     init {
         savedState.get<String>("smart_playlist")?.takeIf {it.isNotBlank()}?.let(discovery::openSmart)
@@ -36,6 +39,11 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     fun setSort(value:String) {if(value in setOf("recent","title","artist"))savedState["library_sort"]=value}
     fun selectLocalFile(track:Track) {if(track.source=="local")events.requestLocalFile.tryEmit(track.id)}
     fun favorite(track:Track)=task {repository.dao.favorite(track)}
+    fun dislikeForWave(track: Track) = task {
+        repository.dao.dislikeForWave(track, System.currentTimeMillis())
+        events.postMessage("Трек добавлен в «Заблокированное»")
+    }
+    fun undoWaveDislike(id: Long) = task { repository.dao.undoWaveDislike(id, System.currentTimeMillis()) }
     fun deleteTrack(track:Track)=task {
         app.playbackConnection.prepareForRemoval(track.id)
         app.downloads.deleteTrack(track.id)
@@ -47,6 +55,11 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     fun removeFromPlaylist(id:String,track:Track)=task {repository.dao.removeFromPlaylist(id,track.id)}
     fun setLibraryFilter(value:String) {if(value in setOf("all","favorites","local","downloads","playlist","playlists","smart"))savedState["library_filter"]=value}
     fun openPlaylist(id:String) {savedState["playlist"]=id;setLibraryFilter("playlist")}
+    fun playPlaylist(id: String) = task {
+        val items = repository.dao.playlistTracks(id)
+        if (items.isEmpty()) events.postMessage("В плейлисте пока нет треков")
+        else app.playbackConnection.playCollection(items)
+    }
     fun renamePlaylist(id:String,name:String)=task {
         if(name.isBlank())throw SourceFailure("Введите название плейлиста")
         repository.dao.renamePlaylist(id,name.trim().take(120))

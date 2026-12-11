@@ -1,6 +1,9 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -15,6 +18,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -51,12 +55,13 @@ internal fun SwipeToPlayNext(
     val iconHalfWidth = with(density) { 11.dp.toPx() }
     val armed = offset >= threshold
     val colors = MaterialTheme.colorScheme
-    val revealColor = if (armed) colors.primary else colors.primaryContainer
+    val revealColor by animateColorAsState(if (armed) colors.primary else colors.primaryContainer,
+        if (reduceMotion) snap() else tween(110, easing = LiquidEase), label = "play-next-swipe")
     val gesture = Modifier.pointerInput(threshold, limit, reduceMotion) {
         fun finish(confirmed: Boolean) {
             if (reduceMotion) offset = 0f
             else settle = scope.launch {
-                animate(offset, 0f, animationSpec = tween(DesignTokens.Motion.normal, easing = LiquidEase)) { value, _ -> offset = value }
+                animate(offset, 0f, animationSpec = spring(dampingRatio = .82f, stiffness = 500f)) { value, _ -> offset = value }
             }
             if (confirmed) action()
         }
@@ -86,14 +91,14 @@ internal fun SwipeToPlayNext(
             },
     ) {
         if (offset >= iconHalfWidth * 2) {
-            AnimatedIcon(
-                imageVector = if (armed) AppIcons.Check else AppIcons.AddToQueue,
-                contentDescription = null,
-                tint = if (armed) colors.onPrimary else colors.onPrimaryContainer,
-                modifier = Modifier.align(AbsoluteAlignment.CenterLeft)
+            LiquidSwap(armed, Modifier.align(AbsoluteAlignment.CenterLeft)
                     .absoluteOffset { IntOffset((offset / 2 - iconHalfWidth).roundToInt(), 0) }
-                    .size(22.dp),
-            )
+                    .size(22.dp).graphicsLayer {
+                        if (!reduceMotion) alpha = ((offset - iconHalfWidth * 2) / iconHalfWidth).coerceIn(0f, 1f)
+                    }, label = "play-next-confirmation", motion = { _, _ -> LiquidTransition.Fade }) { confirmed ->
+                AnimatedIcon(if (confirmed) AppIcons.Check else AppIcons.AddToQueue, null,
+                    tint = if (confirmed) colors.onPrimary else colors.onPrimaryContainer)
+            }
         }
         Box(Modifier.absoluteOffset { IntOffset(offset.roundToInt(), 0) }) { content() }
     }

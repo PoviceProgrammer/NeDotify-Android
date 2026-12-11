@@ -27,7 +27,6 @@ import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.Appearance
 import ru.nedotify.app.data.Preferences
-import ru.nedotify.app.ui.tokens.DesignTokens
 
 class AppearanceControlsTest {
     @get:Rule val compose=createComposeRule()
@@ -35,43 +34,42 @@ class AppearanceControlsTest {
     @Test fun changingSavedThemeAppliesTheMatchingPaletteEvenWithWallpaperAccent() {
         val preferences=Preferences(InstrumentationRegistry.getInstrumentation().targetContext)
         runBlocking {
-            preferences.mode("artwork")
+            preferences.mode("dark")
             preferences.accent("system")
         }
         val initial=runBlocking {preferences.appearance.first()}
         val mode=AtomicReference("")
         var palette=Color.Unspecified to Color.Unspecified
-        var wallpaperBackground=Color.Unspecified
-        val coverAccent=Color(0xFFFFBAC8)
+        var lightWallpaperPrimary=Color.Unspecified
+        var darkWallpaperPrimary=Color.Unspecified
         compose.setContent {
             val scope=rememberCoroutineScope()
             val appearance=preferences.appearance.collectAsState(initial).value
             val context=LocalContext.current
-            val wallpaper=dynamicLightColorScheme(context)
-            NeDotifyTheme(appearance,appearanceIsDark(appearance,systemDark=false),coverAccent) {
+            val lightWallpaper=dynamicLightColorScheme(context)
+            val darkWallpaper=dynamicDarkColorScheme(context)
+            NeDotifyTheme(appearance,appearanceIsDark(appearance,systemDark=false),null) {
                 val colors=MaterialTheme.colorScheme
                 SideEffect {
                     mode.set(appearance.mode)
                     palette=colors.background to colors.primary
-                    wallpaperBackground=wallpaper.background
+                    lightWallpaperPrimary=lightWallpaper.primary
+                    darkWallpaperPrimary=darkWallpaper.primary
                 }
-                AppearanceControls(appearance,{},{scope.launch {preferences.mode(it)}},{},{},{})
+                AppearanceControls(appearance,{scope.launch {preferences.mode(it)}},{},{},{})
             }
         }
 
-        compose.runOnIdle {assertEquals(Color(DesignTokens.Dark.background) to coverAccent,palette)}
-        for ((label,id) in listOf("Светлая" to "light","Тёмная" to "dark","Material You" to "material","Обложка" to "artwork")) {
+        compose.runOnIdle {assertEquals(Color(0xFF0F1014) to darkWallpaperPrimary,palette)}
+        compose.onNodeWithText("Обложка").assertDoesNotExist()
+        compose.onNodeWithText("Material You").assertDoesNotExist()
+        for ((label,id) in listOf("Светлая" to "light","Тёмная" to "dark")) {
             compose.onNodeWithText(label).assertIsDisplayed().performClick()
             compose.waitUntil(5_000) {mode.get()==id}
             compose.onNodeWithText(label).assertIsSelected()
             compose.runOnIdle {
-                val expected=when(id) {
-                    "light"->Color(DesignTokens.Light.background)
-                    "material"->wallpaperBackground
-                    else->Color(DesignTokens.Dark.background)
-                }
-                assertEquals(expected,palette.first)
-                if(id=="artwork")assertEquals(coverAccent,palette.second)
+                val expected=if(id=="light") Color(0xFFF3F4F6) to lightWallpaperPrimary else Color(0xFF0F1014) to darkWallpaperPrimary
+                assertEquals(expected,palette)
             }
         }
     }
@@ -89,7 +87,7 @@ class AppearanceControlsTest {
         var mode="";var accent=""
         compose.setContent {
             NeDotifyTheme(false) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(mode="light",accent="violet"),{},{mode=it},{accent=it},{},{})
+                AppearanceControls(Appearance(mode="light",accent="violet"),{mode=it},{accent=it},{},{})
             }}
         }
         compose.onNodeWithText("Светлая").assertIsSelected()
@@ -103,7 +101,7 @@ class AppearanceControlsTest {
         var glass:Boolean?=null;var background:Boolean?=null
         compose.setContent {
             NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(glass=true,background=false),{},{},{},{glass=it},{background=it})
+                AppearanceControls(Appearance(glass=true,background=false),{},{},{glass=it},{background=it})
             }}
         }
         compose.onNodeWithText("Стеклянные панели").performClick()
@@ -116,27 +114,29 @@ class AppearanceControlsTest {
         var accent="";var mode=""
         compose.setContent {
             NeDotifyTheme(true,accent="system") {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(Appearance(mode="dark",accent="system"),{},{mode=it},{accent=it},{},{})
+                AppearanceControls(Appearance(mode="dark",accent="system"),{mode=it},{accent=it},{},{})
             }}
         }
         compose.onNodeWithText("Из системы").performScrollTo().assertIsSelected().performClick()
         compose.runOnIdle {assertEquals("system",accent);assertEquals("",mode)}
     }
 
-    @Test fun artworkAndMaterialThemesAreReachableAndKeepTheAccentIndependent() {
-        val appearance=mutableStateOf(Appearance(mode="artwork",accent="violet"))
+    @Test fun onlyDarkAndLightThemesAreOfferedAndKeepTheAccentIndependent() {
+        val appearance=mutableStateOf(Appearance(mode="dark",accent="violet"))
         var accentChanges=0
         compose.setContent {
             NeDotifyTheme(true) {CompositionLocalProvider(LocalGlass provides false) {
-                AppearanceControls(appearance.value,{},{appearance.value=appearance.value.copy(mode=it)},
+                AppearanceControls(appearance.value,{appearance.value=appearance.value.copy(mode=it)},
                     {accentChanges++},{},{})
             }}
         }
-        compose.onNodeWithText("Обложка").assertIsSelected()
-        compose.onNodeWithText("Material You").assertIsDisplayed().performClick().assertIsSelected()
-        compose.runOnIdle {assertEquals("material",appearance.value.mode);assertEquals(0,accentChanges)}
-        compose.onNodeWithText("Обложка").assertIsDisplayed().performClick().assertIsSelected()
-        compose.runOnIdle {assertEquals("artwork",appearance.value.mode);assertEquals("violet",appearance.value.accent)}
+        compose.onNodeWithText("Обложка").assertDoesNotExist()
+        compose.onNodeWithText("Material You").assertDoesNotExist()
+        compose.onNodeWithText("Тёмная").assertIsSelected()
+        compose.onNodeWithText("Светлая").assertIsDisplayed().performClick().assertIsSelected()
+        compose.runOnIdle {assertEquals("light",appearance.value.mode);assertEquals(0,accentChanges)}
+        compose.onNodeWithText("Тёмная").assertIsDisplayed().performClick().assertIsSelected()
+        compose.runOnIdle {assertEquals("dark",appearance.value.mode);assertEquals("violet",appearance.value.accent)}
     }
 
     @Test fun systemThemeUsesTheFullMatchingDynamicColorScheme() {
@@ -167,5 +167,16 @@ class AppearanceControlsTest {
             assertEquals(expectedPrimary,actualPrimary);assertEquals(expectedOnPrimary,actualOnPrimary)
             assertEquals(expectedBackground,background);assertEquals(expectedSurface,actualSurface);assertEquals(expectedOnSurface,actualOnSurface)
         }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun AppearanceControls(
+    appearance: Appearance, onMode: (String) -> Unit, onAccent: (String) -> Unit,
+    onGlass: (Boolean) -> Unit, onBackground: (Boolean) -> Unit,
+) {
+    androidx.compose.foundation.layout.Column {
+        ThemeControls(appearance, onMode, onAccent)
+        GlassControls(appearance, onGlass, onBackground, compact = true)
     }
 }

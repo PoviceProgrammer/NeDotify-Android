@@ -233,6 +233,10 @@ class DownloadRetryDeferralTest {
                     .code(code).message("Limited").header("Retry-After", retryAfter)
                     .body("{}".toResponseBody("application/json".toMediaType()))
                     .build()
+                "music.youtube.com" to "/youtubei/v1/player" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .body("""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Выполните вход"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
                 else -> error("Unexpected request: ${request.url}")
             }
         }.build())

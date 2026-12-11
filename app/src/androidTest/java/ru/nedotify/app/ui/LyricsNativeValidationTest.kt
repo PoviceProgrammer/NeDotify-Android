@@ -105,7 +105,7 @@ class LyricsNativeValidationTest {
         val boxBounds = compose.onNodeWithTag("lyrics-box").fetchSemanticsNode().boundsInRoot
         val lineBounds = compose.onNodeWithText("Мы снова ждём рассвета").fetchSemanticsNode().boundsInRoot
         val centerRatio = ((lineBounds.top + lineBounds.bottom) / 2f - boxBounds.top) / boxBounds.height
-        assertTrue("Expected active line near the focal point (~0.38), got $centerRatio", centerRatio in 0.30f..0.49f)
+        assertTrue("Expected active line near the focal point (~0.45), got $centerRatio", centerRatio in 0.38f..0.52f)
 
         // Advance through multiple word-sweep timestamps inside the same line.
         posState.longValue = 11_150L
@@ -166,15 +166,15 @@ class LyricsNativeValidationTest {
         val seek = compose.onNodeWithText(line)
         val text = compose.onNodeWithText(line, useUnmergedTree = true)
         val target = seek.fetchSemanticsNode().boundsInRoot
-        val before = text.fetchSemanticsNode().boundsInRoot.center.y
+        val before = text.fetchSemanticsNode().boundsInRoot.height
         compose.mainClock.autoAdvance = false
         compose.runOnIdle { position.longValue = 14_600L }
         compose.mainClock.advanceTimeBy(96)
         seek.assertIsSelected()
-        val midway = text.fetchSemanticsNode().boundsInRoot.center.y
-        compose.mainClock.advanceTimeBy(320)
-        val after = text.fetchSemanticsNode().boundsInRoot.center.y
-        assertTrue("Expected gradual lift, got $before → $midway → $after", before > midway && midway > after)
+        val midway = text.fetchSemanticsNode().boundsInRoot.height
+        compose.mainClock.advanceTimeBy(550)
+        val after = text.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected gradual scaling, got $before → $midway → $after", before < midway && midway < after)
         assertEquals(target, seek.fetchSemanticsNode().boundsInRoot)
     }
 

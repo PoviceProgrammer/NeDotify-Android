@@ -90,4 +90,14 @@ class SmartRulesTest {
         val valid=SmartRules(query="Песня 🎵")
         assertEquals(valid,SmartRules.decode(valid.encode()))
     }
+    @Test fun vkSourceIsAcceptedBySmartRulesWithoutOnlineDiscovery() {
+        val rules = SmartRules(source = "vk", query = "ночь")
+        assertEquals(rules, SmartRules.decode(rules.encode()))
+        assertFalse(rules.supportsOnlineDiscovery())
+        val rows = listOf(
+            candidate("v1", title = "Тихая ночь", source = "vk"),
+            candidate("y1", title = "Тихая ночь", source = "yandex")
+        )
+        assertEquals(listOf("v1"), SmartPlaylistEngine.select(rows, rules, now).map { it.id })
+    }
 }

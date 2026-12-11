@@ -92,6 +92,38 @@ class ProgressiveDownloadHttpTest {
         assertTrue(restart)
     }
 
+    @Test fun `initial chunked 206 with known total joins within session without persisting weak validator`() = MockWebServer().use { server ->
+        server.enqueue(partial("bytes 0-1/4", "ab").setHeader("ETag", "W/\"weak\""))
+        server.enqueue(partial("bytes 2-3/4", "cd").setHeader("ETag", "W/\"weak\""))
+        assertEquals("abcd", read(server, "bytes=0-"))
+        assertNull(validator)
+        assertFalse(restart)
+        assertEquals("bytes=0-", server.takeRequest().getHeader("Range"))
+        val followUp = server.takeRequest()
+        assertEquals("bytes=2-", followUp.getHeader("Range"))
+        assertNull(followUp.getHeader("If-Range"))
+    }
+
+    @Test fun `initial chunked 206 rejects inconsistent total or changed weak etag`() = MockWebServer().use { server ->
+        server.enqueue(partial("bytes 0-1/4", "ab").setHeader("ETag", "W/\"v1\""))
+        server.enqueue(partial("bytes 2-3/6", "cd").setHeader("ETag", "W/\"v1\""))
+        assertThrows(IOException::class.java) { read(server, "bytes=0-") }
+        assertTrue(restart)
+
+        restart = false
+        server.enqueue(partial("bytes 0-1/4", "ab").setHeader("ETag", "W/\"v1\""))
+        server.enqueue(partial("bytes 2-3/4", "cd").setHeader("ETag", "W/\"v2\""))
+        assertThrows(IOException::class.java) { read(server, "bytes=0-") }
+        assertTrue(restart)
+    }
+
+    @Test fun `html or json error page with 200 ok fails deterministically`() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "text/html; charset=utf-8").setBody("<html>error</html>"))
+            assertThrows(DeterministicAudioDefect::class.java) { read(server) }
+        }
+    }
+
     private fun partial(range: String, body: String) =
         MockResponse().setResponseCode(206).setHeader("Content-Range", range).setBody(body)
 

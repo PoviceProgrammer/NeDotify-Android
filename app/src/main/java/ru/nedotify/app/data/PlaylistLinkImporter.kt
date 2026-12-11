@@ -5,10 +5,9 @@ import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
-import org.jsoup.Jsoup
 
 internal enum class PlaylistPlatform(val label: String) {
-    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube"), YANDEX("Яндекс Музыка"), SOUNDCLOUD("SoundCloud")
+    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"), YANDEX("Яндекс Музыка"), SOUNDCLOUD("SoundCloud")
 }
 
 private val youTubeTrackId = Regex("youtube:([A-Za-z0-9_-]{11})")
@@ -21,13 +20,15 @@ internal data class ParsedPlaylistPreview(
     val title: String,
     val tracks: List<CatalogTrack>,
     val warning: String? = null,
+    val coverUrl: String = "",
+    val author: String = "",
 )
 
 internal fun Track.asCatalogTrack() =
     CatalogTrack(source, sourceId, title, listOf(artist), album, durationMs, coverUrl, sourceUrl)
 
 internal fun playlistPreview(provider: String, title: String, tracks: List<CatalogTrack>, total: Int? = null,
-    spotifyPublic: Boolean = false): ParsedPlaylistPreview {
+    spotifyPublic: Boolean = false, coverUrl: String = "", author: String = ""): ParsedPlaylistPreview {
     val limit = CatalogImportController.MAX_ITEMS
     val selected = tracks.distinctBy { it.id }.take(limit)
     if (selected.isEmpty()) throw SourceFailure("В плейлисте нет доступных треков")
@@ -38,7 +39,8 @@ internal fun playlistPreview(provider: String, title: String, tracks: List<Catal
         total != null && total > selected.size -> "Доступно ${selected.size} из $total треков."
         else -> null
     }
-    return ParsedPlaylistPreview(provider, CatalogParsers.text(title, 120).ifBlank { "Импорт" }, selected, warning)
+    return ParsedPlaylistPreview(provider, CatalogParsers.text(title, 120).ifBlank { "Импорт" }, selected, warning,
+        coverUrl, CatalogParsers.text(author, 120))
 }
 
 internal sealed interface PlaylistLink {
@@ -47,7 +49,7 @@ internal sealed interface PlaylistLink {
     data class Spotify(val id: String) : PlaylistLink
     data class SoundCloud(val url: HttpUrl) : PlaylistLink
     data class Yandex(val path: String) : PlaylistLink
-    data class Vk(val url: HttpUrl) : PlaylistLink
+    data class Vk(val url: HttpUrl, val target: VkLinkTarget) : PlaylistLink
 
     val platform: PlaylistPlatform get() = when (this) {
         is YouTube, is YouTubeVideo -> PlaylistPlatform.YOUTUBE
@@ -65,6 +67,10 @@ internal sealed interface PlaylistLink {
         private val soundCloudHosts = setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com")
         private val soundCloudSegment = Regex("[A-Za-z0-9_-]{1,200}")
         private val vkId = Regex("-?[0-9]{1,20}_[0-9]{1,20}(?:_[A-Za-z0-9_-]{1,80})?")
+        private val vkHosts = setOf("vk.com", "m.vk.com", "www.vk.com", "vk.ru", "m.vk.ru", "www.vk.ru", "music.vk.com")
+        private val vkShortSlug = Regex("[A-Za-z0-9_-]{1,64}")
+        private val vkOwnerId = Regex("-?[0-9]{1,20}")
+        private val vkAccessHash = Regex("[A-Za-z0-9_-]{1,80}")
         private val yandexOwner = Regex("[A-Za-z0-9_-]{1,80}(?:\\.[A-Za-z0-9_-]{1,80})*")
         private val yandexUuid = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 
@@ -78,14 +84,11 @@ internal sealed interface PlaylistLink {
             if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) invalid()
             val parts = url.pathSegments.filter(String::isNotEmpty)
             return when {
-                url.host in setOf("vk.com", "m.vk.com", "www.vk.com", "vk.ru", "m.vk.ru", "music.vk.com") -> {
-                    val id = when {
-                        parts.size == 3 && parts.take(2) == listOf("music", "playlist") -> parts.last()
-                        parts.size == 2 && parts.first() == "playlist" -> parts.last()
-                        else -> url.queryParameter("z")?.substringBefore('/')?.removePrefix("audio_playlist")
-                    }?.takeIf(vkId::matches) ?: invalid()
-                    Vk(url.newBuilder().encodedPath("/music/playlist/$id").query(null).fragment(null).build())
+                url.host == "vk.cc" && parts.size == 1 && vkShortSlug.matches(parts[0]) -> {
+                    val clean = url.newBuilder().query(null).fragment(null).build()
+                    Vk(clean, VkLinkTarget.ShortLink(clean))
                 }
+                url.host in vkHosts -> parseVkLink(url, parts)
                 url.host in setOf("music.yandex.ru", "music.yandex.com", "music.yandex.kz", "music.yandex.by") -> when {
                     parts.size == 4 && parts[0] == "users" && parts[2] == "playlists" &&
                         yandexOwner.matches(parts[1]) && parts[3].matches(Regex("[0-9]{1,24}")) -> Yandex(parts.joinToString("/"))
@@ -108,6 +111,48 @@ internal sealed interface PlaylistLink {
                     SoundCloud(url.newBuilder().host("soundcloud.com").query(null).fragment(null).build())
                 else -> invalid()
             }
+        }
+
+        private fun parseVkLink(url: HttpUrl, parts: List<String>): Vk {
+            if (parts.size == 1 && parts[0].startsWith("audios")) {
+                val owner = parts[0].removePrefix("audios").takeIf(vkOwnerId::matches) ?: invalid()
+                val canonical = url.newBuilder().encodedPath("/audios$owner").query(null).fragment(null).build()
+                return Vk(canonical, VkLinkTarget.ProfileAudios(owner, canonical))
+            }
+            var isAlbum = false
+            val rawId = when {
+                parts.size == 3 && parts[0] == "music" && parts[1] in setOf("playlist", "album") -> {
+                    isAlbum = parts[1] == "album"
+                    parts[2]
+                }
+                parts.size == 2 && parts[0] in setOf("playlist", "album") -> {
+                    isAlbum = parts[0] == "album"
+                    parts[1]
+                }
+                else -> extractVkQueryPlaylistId(url)
+            }?.takeIf(vkId::matches) ?: invalid()
+            val segments = rawId.split('_', limit = 3)
+            val ownerId = segments[0]
+            val playlistId = segments[1]
+            val accessHash = segments.getOrNull(2).orEmpty()
+            val segment = if (isAlbum) "album" else "playlist"
+            val canonical = url.newBuilder().encodedPath("/music/$segment/$rawId").query(null).fragment(null).build()
+            return Vk(canonical, VkLinkTarget.Playlist(ownerId, playlistId, accessHash, canonical, isAlbum))
+        }
+
+        private fun extractVkQueryPlaylistId(url: HttpUrl): String? {
+            val fromQuery = url.queryParameter("z")?.takeIf { it.startsWith("audio_playlist") }
+                ?.removePrefix("audio_playlist")
+                ?: url.queryParameter("act")?.takeIf { it.startsWith("audio_playlist") }
+                    ?.removePrefix("audio_playlist")
+                ?: return null
+            val slashParts = fromQuery.split('/', limit = 2)
+            val base = slashParts[0]
+            val slashHash = slashParts.getOrNull(1)?.substringBefore('/')?.takeIf(vkAccessHash::matches)
+            val queryHash = url.queryParameter("access_hash")?.takeIf(vkAccessHash::matches)
+            val extraHash = slashHash ?: queryHash
+            val basePieces = base.split('_')
+            return if (basePieces.size == 2 && extraHash != null) "${base}_$extraHash" else base
         }
 
         private fun youtube(url: HttpUrl, video: String?): PlaylistLink {
@@ -136,10 +181,7 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
             is PlaylistLink.SoundCloud -> repository.soundCloud.playlist(resolveSoundCloud(link).toString(), report)
             is PlaylistLink.Spotify -> spotify(link.id, report)
             is PlaylistLink.Yandex -> yandex(link.path, report)
-            is PlaylistLink.Vk -> {
-                val html = repository.network.getWithoutRedirects(link.url.toString(), 4 * 1024 * 1024)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { parseVkPlaylist(html, report) }
-            }
+            is PlaylistLink.Vk -> repository.vk.playlistPreview(link.target, report)
         }.also { report(it.tracks.size) }
     }
 
@@ -178,7 +220,8 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
                     val metadata = try { catalog.playlist(id) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
-                    return playlistPreview("spotify", metadata?.title ?: "Плейлист Spotify", tracks, metadata?.count)
+                    return playlistPreview("spotify", metadata?.title ?: "Плейлист Spotify", tracks, metadata?.count,
+                        coverUrl = metadata?.coverUrl.orEmpty(), author = metadata?.author.orEmpty())
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -204,45 +247,16 @@ internal fun parsePublicYandexPlaylist(raw: String, onExtracted: (Int) -> Unit =
         if (tracks.size > CatalogImportController.MAX_ITEMS) break
     }
     return playlistPreview("yandex-public", playlist.optText("title"), tracks.values.toList(),
-        playlist.optInt("trackCount").takeIf { it > 0 } ?: rows.size)
+        playlist.optInt("trackCount").takeIf { it > 0 } ?: rows.size,
+        coverUrl = CatalogParsers.yandexCover(playlist.optJSONObject("cover")?.optText("uri").orEmpty()),
+        author = playlist.optJSONObject("owner")?.optText("name").orEmpty())
 }
 
-internal fun parseVkPlaylist(html: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
-    val page = Jsoup.parse(html)
-    val tracks = linkedMapOf<String, CatalogTrack>()
-    for (node in page.select("[data-audio]")) {
-        val data = node.attr("data-audio")
-        if (data.length !in 2..16_384) continue
-        val row = try { ProviderPayload.parse("{\"row\":$data}").optJSONArray("row") } catch (_: SourceFailure) { null } ?: continue
-        val id = row.optString(0)
-        val owner = row.optString(1)
-        if (!id.matches(Regex("[0-9]{1,20}")) || !owner.matches(Regex("-?[0-9]{1,20}"))) continue
-        val title = CatalogParsers.text(Jsoup.parse(row.optString(3)).text(), 500)
-        val artist = CatalogParsers.text(Jsoup.parse(row.optString(4)).text(), 300)
-        if (title.isBlank() || artist.isBlank()) continue
-        val trackId = "${owner}_$id"
-        if (tracks.putIfAbsent(trackId, CatalogTrack("vk", trackId, title, listOf(artist),
-            durationMs = row.optLong(5).coerceIn(0, 86_400) * 1_000L)) == null) onExtracted(tracks.size)
-        if (tracks.size > CatalogImportController.MAX_ITEMS) break
-    }
-    if (tracks.isEmpty()) throw SourceFailure("VK не показал список треков. Проверьте, что плейлист открыт по ссылке без входа.")
-    return playlistPreview("vk", page.selectFirst("meta[property=og:title]")?.attr("content")
-        ?.ifBlank { null } ?: page.title().ifBlank { "Плейлист VK Музыки" }, tracks.values.toList())
-}
+internal fun parseVkPlaylist(html: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview =
+    VkPlaylistClient(MusicNetwork()).parseHtmlPreview(html, onExtracted)
 
-internal fun parseVkTrackList(text: String): ParsedPlaylistPreview {
-    val tracks = text.lineSequence().take(CatalogImportController.MAX_ITEMS + 1).mapNotNull { line ->
-        val parts = line.trim().split(Regex("\\s+[—–-]\\s+"), limit = 2)
-        if (parts.size != 2) return@mapNotNull null
-        val artist = CatalogParsers.text(parts[0], 300)
-        val title = CatalogParsers.text(parts[1], 500)
-        if (artist.isBlank() || title.isBlank()) null else artist to title
-    }.distinct().mapIndexed { index, (artist, title) ->
-        CatalogTrack("vk", "list_$index", title, listOf(artist))
-    }.toList()
-    if (tracks.isEmpty()) throw SourceFailure("Добавьте треки в формате «Исполнитель — Название», по одному на строку")
-    return playlistPreview("vk", "Плейлист VK Музыки", tracks)
-}
+internal fun parseVkTrackList(text: String, customTitle: String = "", defaultTitle: String = "Плейлист VK Музыки"): ParsedPlaylistPreview =
+    PlaylistTextAndFileParser.parse(text, customTitle, defaultTitle)
 
 private fun spotifyFailure(error: SourceFailure): SourceFailure = SourceFailure(
     when (error.httpCode) {
@@ -278,5 +292,10 @@ internal fun parseSpotifyEmbed(html: String, onExtracted: (Int) -> Unit = {}): P
     if (rows.isNotEmpty() && tracks.isEmpty()) throw SourceFailure(error)
     val total = listOf("totalCount", "trackCount", "total").maxOf { entity.optInt(it) }.takeIf { it > 0 }
         ?: entity.optJSONObject("tracks")?.optInt("total")?.takeIf { it > 0 }
-    return playlistPreview("spotify", entity.optText("name").ifBlank { entity.optText("title") }, tracks, total, spotifyPublic = true)
+    val owner = entity.optJSONObject("owner")
+    val cover = entity.optJSONArray("images")?.objects()?.firstOrNull()?.optText("url").orEmpty().takeIf {
+        it.toHttpUrlOrNull()?.isHttps == true
+    }.orEmpty()
+    return playlistPreview("spotify", entity.optText("name").ifBlank { entity.optText("title") }, tracks, total, spotifyPublic = true,
+        coverUrl = cover, author = owner?.optText("display_name")?.ifBlank { owner.optText("name") }.orEmpty())
 }

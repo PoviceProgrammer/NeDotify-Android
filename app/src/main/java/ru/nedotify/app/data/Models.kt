@@ -3,6 +3,7 @@ package ru.nedotify.app.data
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.util.UUID
 import kotlinx.coroutines.ensureActive
 
 @Entity(tableName = "tracks", indices = [Index("source"), Index(value = ["source", "localUri"]), Index("favorite"), Index("addedAt")])
@@ -54,11 +55,23 @@ data class SmartPlaylist(@PrimaryKey val id: String, val name: String, val rules
     foreignKeys = [ForeignKey(entity=Playlist::class,parentColumns=["id"],childColumns=["playlistId"],onDelete=ForeignKey.CASCADE),
         ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)],
     indices = [Index("trackId")])
-data class PlaylistTrack(val playlistId: String, val trackId: String, val position: Int)
+data class PlaylistTrack(
+    val playlistId: String,
+    val trackId: String,
+    val position: Int,
+    @ColumnInfo(defaultValue = "0") val savedByUser: Boolean = false,
+)
 
 @Entity(tableName = "history", indices = [Index("trackId"),Index("startedAt")])
-data class ListeningSession(@PrimaryKey val id: String, val trackId: String, val startedAt: Long,
-    val listenedMs: Long, val completed: Boolean)
+data class ListeningSession(
+    @PrimaryKey val id: String,
+    val trackId: String,
+    val startedAt: Long,
+    val listenedMs: Long,
+    val completed: Boolean,
+    @ColumnInfo(defaultValue = "0") val selectedByUser: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val earlySkip: Boolean = false,
+)
 
 data class PlaylistWithCount(@Embedded val playlist: Playlist, val count: Int)
 data class PlaylistCover(val playlistId:String,val coverUrl:String)
@@ -88,8 +101,151 @@ data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,
 data class DownloadWithTrack(@Embedded val download:OfflineDownload,
     @Relation(parentColumn="trackId",entityColumn="id") val track:Track)
 
+@Entity(tableName = "wave_recordings", indices = [Index(value = ["artistKey", "titleKey"])])
+data class WaveRecording(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val artist: String,
+    val artistKey: String,
+    val titleKey: String,
+    val durationMs: Long,
+    val mbid: String?,
+    val isrc: String?,
+    val reliableCredit: Boolean,
+    val blockedAt: Long? = null,
+)
+
+/** Source identifiers and reasons are retained independently of the library track row. */
+@Entity(tableName = "wave_recording_links",
+    foreignKeys = [ForeignKey(entity = WaveRecording::class, parentColumns = ["id"], childColumns = ["recordingId"])],
+    indices = [Index("recordingId"), Index(value = ["source", "sourceId"])])
+data class WaveRecordingLink(
+    @PrimaryKey val trackId: String,
+    val recordingId: Long,
+    val source: String,
+    val sourceId: String,
+    val reason: String,
+    val linkedAt: Long,
+)
+
+@Entity(tableName = "wave_events",
+    foreignKeys = [ForeignKey(entity = WaveRecording::class, parentColumns = ["id"], childColumns = ["recordingId"])],
+    indices = [Index("recordingId"), Index("occurredAt"), Index("trackId")])
+data class WaveEvent(
+    @PrimaryKey val id: String,
+    val recordingId: Long,
+    val trackId: String?,
+    val sessionId: String?,
+    val kind: String,
+    val occurredAt: Long,
+)
+
 @Dao
 interface LibraryDao {
+    @Query("SELECT * FROM wave_recordings WHERE blockedAt IS NOT NULL ORDER BY blockedAt DESC, id DESC")
+    fun observeWaveBlocked(): kotlinx.coroutines.flow.Flow<List<WaveRecording>>
+
+    @Query("""SELECT DISTINCT t.* FROM playlist_tracks seed
+        JOIN playlist_tracks nearby ON nearby.playlistId=seed.playlistId
+            AND nearby.position BETWEEN seed.position-5 AND seed.position+5 AND nearby.trackId!=seed.trackId
+        JOIN tracks t ON t.id=nearby.trackId WHERE seed.trackId IN (:seedIds) ORDER BY t.id LIMIT 40""")
+    suspend fun wavePlaylistNeighbors(seedIds: List<String>): List<Track>
+
+    @Query("SELECT * FROM wave_recordings WHERE id=:id")
+    suspend fun waveRecording(id: Long): WaveRecording?
+
+    @Query("SELECT * FROM wave_recordings WHERE artistKey=:artistKey AND titleKey=:titleKey ORDER BY id")
+    suspend fun matchingWaveRecordings(artistKey: String, titleKey: String): List<WaveRecording>
+
+    @Query("SELECT * FROM wave_recording_links WHERE trackId=:trackId")
+    suspend fun waveRecordingLink(trackId: String): WaveRecordingLink?
+
+    @Query("SELECT DISTINCT recordingId FROM wave_recording_links WHERE source=:source AND sourceId=:sourceId LIMIT 2")
+    suspend fun waveSourceRecordings(source: String, sourceId: String): List<Long>
+
+    @Insert suspend fun insertWaveRecording(recording: WaveRecording): Long
+    @Insert suspend fun insertWaveRecordingLink(link: WaveRecordingLink)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertWaveEvent(event: WaveEvent)
+
+    @Query("SELECT * FROM wave_events WHERE occurredAt >= :since ORDER BY occurredAt, id")
+    suspend fun waveEventsSince(since: Long): List<WaveEvent>
+
+    @Query("""SELECT e.recordingId, r.artistKey, e.kind, e.occurredAt AS atMs, h.listenedMs FROM wave_events e
+        JOIN wave_recordings r ON r.id=e.recordingId LEFT JOIN history h ON h.id=e.sessionId
+        WHERE e.occurredAt>=:since AND e.kind IN ('LIKE','UNLIKE','EARLY_SKIP','FINISH')
+        ORDER BY e.occurredAt DESC, e.id LIMIT 200""")
+    fun observeWaveFeedback(since: Long): kotlinx.coroutines.flow.Flow<List<WaveFeedbackRow>>
+
+    @Query("UPDATE wave_recordings SET mbid=COALESCE(mbid,:mbid), isrc=COALESCE(isrc,:isrc) WHERE id=:id")
+    suspend fun enrichWaveIdentifiers(id: Long, mbid: String?, isrc: String?)
+
+    @Query("UPDATE wave_recordings SET blockedAt=:at WHERE id=:id AND blockedAt IS NULL")
+    suspend fun blockWaveRecording(id: Long, at: Long): Int
+
+    @Query("UPDATE wave_recordings SET blockedAt=NULL WHERE id=:id AND blockedAt IS NOT NULL")
+    suspend fun unblockWaveRecording(id: Long): Int
+
+    @Query("DELETE FROM wave_events WHERE trackId=:id AND kind IN ('SHOW','EARLY_SKIP','FINISH','LIKE','UNLIKE')")
+    suspend fun deleteWaveTrackActivity(id: String)
+
+    @Transaction suspend fun registerWaveRecording(
+        track: Track,
+        at: Long,
+        mbid: String? = null,
+        isrc: String? = null,
+    ): Long {
+        val identity = WaveIdentity.of(track, mbid, isrc)
+        waveRecordingLink(track.id)?.let { existing ->
+            val canonical = waveRecording(existing.recordingId)
+            if (canonical != null && identity.match(canonical) != null) {
+                enrichWaveIdentifiers(canonical.id, identity.mbid, identity.isrc)
+            }
+            return existing.recordingId
+        }
+        val nativeId = if (track.source != "local" && track.sourceId.isNotBlank()) {
+            waveSourceRecordings(track.source, track.sourceId).singleOrNull()
+        } else null
+        val matching = if (nativeId == null && identity.artistKey.isNotBlank() && identity.titleKey.isNotBlank()) {
+            matchingWaveRecordings(identity.artistKey, identity.titleKey).mapNotNull { recording ->
+                identity.match(recording)?.let { recording.id to it }
+            }.singleOrNull()
+        } else null
+        val match = nativeId?.let { it to WaveLinkReason.PROVIDER_ID } ?: matching
+        val id = match?.first ?: insertWaveRecording(WaveRecording(
+            title = track.title, artist = track.artist, artistKey = identity.artistKey, titleKey = identity.titleKey,
+            durationMs = identity.durationMs, mbid = identity.mbid, isrc = identity.isrc,
+            reliableCredit = identity.reliableCredit,
+        ))
+        if (matching != null) enrichWaveIdentifiers(id, identity.mbid, identity.isrc)
+        insertWaveRecordingLink(WaveRecordingLink(
+            track.id, id, track.source, track.sourceId, (match?.second ?: WaveLinkReason.NEW).name, at,
+        ))
+        return id
+    }
+
+    @Transaction suspend fun recordWaveEvent(
+        track: Track,
+        kind: WaveEventKind,
+        at: Long,
+        sessionId: String? = null,
+        eventId: String = UUID.randomUUID().toString(),
+    ) {
+        val id = registerWaveRecording(track, at)
+        insertWaveEvent(WaveEvent(eventId, id, track.id, sessionId, kind.name, at))
+    }
+
+    @Transaction suspend fun dislikeForWave(track: Track, at: Long) {
+        val id = registerWaveRecording(track, at)
+        if (blockWaveRecording(id, at) != 0) {
+            insertWaveEvent(WaveEvent(UUID.randomUUID().toString(), id, track.id, null, WaveEventKind.DISLIKE.name, at))
+        }
+    }
+
+    @Transaction suspend fun undoWaveDislike(id: Long, at: Long) {
+        if (unblockWaveRecording(id) != 0) {
+            insertWaveEvent(WaveEvent(UUID.randomUUID().toString(), id, null, null, WaveEventKind.UNBLOCK.name, at))
+        }
+    }
     @Query("SELECT EXISTS(SELECT 1 FROM tracks LIMIT 1) OR EXISTS(SELECT 1 FROM playlists LIMIT 1)")
     suspend fun hasUserData(): Boolean
 
@@ -113,6 +269,15 @@ interface LibraryDao {
     @Transaction suspend fun rememberSession(track:Track,session:ListeningSession) {
         if(DeletedTracks.isDeleted(track.id) || !DeletedTracks.accepts(session))return
         remember(track);putSession(session)
+        val listenThreshold = if (track.durationMs > 0) (track.durationMs / 2).coerceIn(3_000, 30_000) else 30_000L
+        val kind = when {
+            session.earlySkip -> WaveEventKind.EARLY_SKIP
+            session.completed && session.listenedMs >= listenThreshold -> WaveEventKind.FINISH
+            else -> null
+        }
+        if (kind != null) {
+            recordWaveEvent(track, kind, System.currentTimeMillis(), session.id, "${kind.name}:${session.id}")
+        }
     }
     @Upsert suspend fun putAll(tracks: List<Track>)
     /**
@@ -129,9 +294,19 @@ interface LibraryDao {
     }
     @Transaction suspend fun favorite(track:Track) {
         DeletedTracks.restore(track.id)
+        val wasFavorite = this.track(track.id)?.favorite ?: track.favorite
         ensureTracks(listOf(track));toggleFavorite(track.id)
+        recordWaveEvent(track, if (wasFavorite) WaveEventKind.UNLIKE else WaveEventKind.LIKE, System.currentTimeMillis())
     }
     @Query("UPDATE tracks SET favorite=NOT favorite WHERE id=:id") suspend fun toggleFavorite(id: String)
+    @Query("UPDATE tracks SET favorite=1 WHERE id=:id") suspend fun markFavorite(id: String)
+    @Query("SELECT * FROM tracks WHERE favorite=1 AND durationMs BETWEEN :minimum AND :maximum")
+    suspend fun transferFavorites(minimum:Long,maximum:Long): List<Track>
+    @Transaction suspend fun addTransferredFavorite(track:Track) {
+        DeletedTracks.restore(track.id)
+        ensureTracks(listOf(track))
+        markFavorite(track.id)
+    }
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC,id") suspend fun allTracks(): List<Track>
     @Query("SELECT * FROM provider_mappings WHERE trackId=:id ORDER BY source") suspend fun providerMappings(id:String):List<ProviderMapping>
     @Upsert suspend fun putProviderMapping(mapping:ProviderMapping)
@@ -141,7 +316,11 @@ interface LibraryDao {
     @Upsert suspend fun putLocalTrackAliases(aliases:List<LocalTrackAlias>)
     @Query("DELETE FROM history WHERE trackId=:id") suspend fun deleteTrackHistory(id:String)
     @Query("DELETE FROM tracks WHERE id=:id") suspend fun deleteTrackRow(id:String)
-    @Transaction suspend fun deleteTrack(id:String) { deleteTrackHistory(id);deleteTrackRow(id) }
+    @Transaction suspend fun deleteTrack(id:String) {
+        deleteTrackHistory(id)
+        deleteWaveTrackActivity(id)
+        deleteTrackRow(id)
+    }
     @Query("SELECT * FROM playlists ORDER BY createdAt,id") suspend fun allPlaylists():List<Playlist>
     @Query("SELECT * FROM playlist_tracks ORDER BY playlistId,position,trackId") suspend fun allPlaylistLinks():List<PlaylistTrack>
     @Query("SELECT * FROM history ORDER BY startedAt,id") suspend fun allSessions():List<ListeningSession>
@@ -159,7 +338,15 @@ interface LibraryDao {
     @Query("DELETE FROM smart_playlists WHERE id=:id") suspend fun deleteSmartPlaylist(id:String)
     @Query(DISCOVERY_CANDIDATES_SQL)
     fun observeDiscoveryCandidates(now:Long):kotlinx.coroutines.flow.Flow<List<DiscoveryCandidate>>
-    @RawQuery(observedEntities=[Track::class,ListeningSession::class,OfflineDownload::class])
+    @Query("""SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM tracks WHERE favorite=1) THEN 1
+        WHEN EXISTS(SELECT 1 FROM playlist_tracks) THEN 1
+        WHEN EXISTS(SELECT 1 FROM history h JOIN tracks t ON t.id=h.trackId WHERE """ +
+            MEANINGFUL_LISTEN_DURATION_SQL + """ AND h.startedAt<=CAST(strftime('%s','now') AS INTEGER)*1000+999) THEN 1
+        ELSE EXISTS(SELECT 1 FROM tracks WHERE importedPlayCount>0)
+        END""")
+    fun observeHomeTasteAvailable():kotlinx.coroutines.flow.Flow<Boolean>
+    @RawQuery(observedEntities=[Track::class,ListeningSession::class,OfflineDownload::class,PlaylistTrack::class])
     fun observeDiscoveryChanges(query:androidx.sqlite.db.SupportSQLiteQuery):kotlinx.coroutines.flow.Flow<Int>
     @Query(DISCOVERY_CANDIDATES_SQL) suspend fun allDiscoveryCandidates(now:Long):List<DiscoveryCandidate>
     @Query(FLOW_DISCOVERY_CANDIDATES_SQL) suspend fun discoveryCandidates(now:Long):List<DiscoveryCandidate>
@@ -188,6 +375,8 @@ interface LibraryDao {
     suspend fun attachLocal(id:String,uri:String,mime:String):Int
     @Query("SELECT id,title,artist,album,source,coverUrl FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id LIMIT :limit OFFSET :offset")
     suspend fun searchPage(limit:Int,offset:Int):List<SearchTrack>
+    @Query("SELECT id,title,artist,album,source,coverUrl FROM tracks WHERE localUri!='' OR id IN (SELECT trackId FROM offline_downloads WHERE state='complete') ORDER BY addedAt DESC,id")
+    suspend fun playableSearchTracks(): List<SearchTrack>
     @Query("""
         SELECT t.id,t.title,t.artist,t.album,t.source,t.coverUrl,t.localUri,t.mimeType,t.durationMs,
                COALESCE(d.bytes,0) AS downloadedBytes
@@ -203,19 +392,38 @@ interface LibraryDao {
     fun playlistCovers():kotlinx.coroutines.flow.Flow<List<PlaylistCover>>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
     suspend fun playlistTracks(id: String): List<Track>
+    @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id AND t.durationMs BETWEEN :minimum AND :maximum")
+    suspend fun transferPlaylistCandidates(id:String,minimum:Long,maximum:Long): List<Track>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
     fun observePlaylist(id:String):kotlinx.coroutines.flow.Flow<List<Track>>
     @Upsert suspend fun putPlaylist(playlist: Playlist)
+    @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun ensurePlaylist(playlist: Playlist)
+    @Query("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=:id)") suspend fun hasPlaylist(id:String):Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlistId=:playlistId AND trackId=:trackId)")
+    suspend fun hasPlaylistTrack(playlistId:String,trackId:String):Boolean
+    @Transaction suspend fun appendTransferredTrack(playlistId:String,track:Track,newPlaylist:Playlist?) {
+        if(newPlaylist!=null)ensurePlaylist(newPlaylist)
+        if(!hasPlaylist(playlistId))throw SourceFailure("Плейлист назначения удалён")
+        val position=nextPosition(playlistId)
+        if(position<0)throw SourceFailure("Слишком большой плейлист")
+        DeletedTracks.restore(track.id)
+        putTrack(track)
+        addLink(PlaylistTrack(playlistId,track.id,position,savedByUser=true))
+        markPlaylistSave(playlistId,track.id)
+    }
     @Upsert suspend fun putPlaylists(playlists:List<Playlist>)
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun addLinks(links:List<PlaylistTrack>)
     @Upsert suspend fun putSessions(sessions:List<ListeningSession>)
     @Upsert suspend fun putSmartPlaylists(playlists:List<SmartPlaylist>)
     @Query("SELECT COALESCE(MAX(position),-1)+1 FROM playlist_tracks WHERE playlistId=:id") suspend fun nextPosition(id:String):Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addLink(link: PlaylistTrack)
+    @Query("UPDATE playlist_tracks SET savedByUser=1 WHERE playlistId=:playlistId AND trackId=:trackId AND savedByUser=0")
+    suspend fun markPlaylistSave(playlistId: String, trackId: String)
     @Transaction suspend fun addToPlaylist(playlistId: String, track: Track) {
         DeletedTracks.restore(track.id)
         putTrack(track)
-        addLink(PlaylistTrack(playlistId,track.id,nextPosition(playlistId)))
+        addLink(PlaylistTrack(playlistId,track.id,nextPosition(playlistId),savedByUser=true))
+        markPlaylistSave(playlistId,track.id)
     }
     /** Resolve the source outside Room, then commit the playlist and its ordered tracks together. */
     @Transaction suspend fun importPlaylist(playlist:Playlist, tracks:List<Track>) {
@@ -236,15 +444,18 @@ interface LibraryDao {
     @Query("UPDATE playlists SET name=:name WHERE id=:id") suspend fun renamePlaylist(id:String,name:String)
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun insertSession(session:ListeningSession)
     @Query("SELECT * FROM history WHERE id=:id") suspend fun session(id:String):ListeningSession?
-    @Query("UPDATE history SET listenedMs=MAX(listenedMs,:listenedMs),completed=MAX(completed,:completed) WHERE id=:id")
-    suspend fun advanceSession(id:String,listenedMs:Long,completed:Boolean)
+    @Query("""UPDATE history SET listenedMs=MAX(listenedMs,:listenedMs),completed=MAX(completed,:completed),
+        selectedByUser=MAX(selectedByUser,:selectedByUser),earlySkip=MAX(earlySkip,:earlySkip) WHERE id=:id""")
+    suspend fun advanceSession(id:String,listenedMs:Long,completed:Boolean,
+        selectedByUser:Boolean=false,earlySkip:Boolean=false)
     @Transaction suspend fun putSession(session:ListeningSession) {
         if(session.id.isBlank() || session.trackId.isBlank() || session.startedAt<0 || session.listenedMs<0)
             throw SourceFailure("Некорректная запись прослушивания")
         val existing=this.session(session.id)
         if(existing!=null && (existing.trackId!=session.trackId || existing.startedAt!=session.startedAt))
             throw SourceFailure("Конфликт идентификатора прослушивания")
-        insertSession(session);advanceSession(session.id,session.listenedMs,session.completed)
+        insertSession(session)
+        advanceSession(session.id,session.listenedMs,session.completed,session.selectedByUser,session.earlySkip)
     }
     @Query("SELECT COALESCE(SUM(listenedMs),0) FROM history") fun listenedMs(): kotlinx.coroutines.flow.Flow<Long>
     @RawQuery(observedEntities = [ListeningSession::class, Track::class])
@@ -254,6 +465,40 @@ interface LibraryDao {
         COUNT(DISTINCT trackId) AS uniqueTracks FROM history
         WHERE startedAt >= :start AND startedAt <= :end AND listenedMs > 0""")
     suspend fun reportTotals(start: Long, end: Long): ReportTotals
+    @Query("SELECT MIN(startedAt) FROM history WHERE startedAt >= 0 AND startedAt <= :end AND listenedMs > 0")
+    suspend fun firstMeasuredListening(end: Long): Long?
+
+    @Transaction suspend fun annualReport(year: Int?, now: Long, zone: java.time.ZoneId): AnnualListeningReport {
+        val currentYear = java.time.Instant.ofEpochMilli(now).atZone(zone).year
+        val firstYear = firstMeasuredListening(now)?.let { java.time.Instant.ofEpochMilli(it).atZone(zone).year }
+        val availableYears = (firstYear ?: currentYear)..currentYear
+        val selected = year?.takeIf { it in availableYears } ?: currentYear
+        val window = ReportCalendar.yearWindow(selected, now, zone)
+        val start = window.startInclusive
+        val end = window.endInclusive
+        return annualListeningReport(availableYears, window, reportTotals(start, end), reportDays(window.dailyQuery()),
+            reportTopTracks(start, end), reportTopArtists(start, end))
+    }
+
+    @Transaction suspend fun monthlyReport(
+        month: java.time.YearMonth?,
+        now: Long,
+        zone: java.time.ZoneId,
+    ): MonthlyListeningReport {
+        val currentMonth = java.time.YearMonth.from(java.time.Instant.ofEpochMilli(now).atZone(zone))
+        val firstMonth = firstMeasuredListening(now)?.let {
+            java.time.YearMonth.from(java.time.Instant.ofEpochMilli(it).atZone(zone))
+        } ?: currentMonth
+        val latestComplete = currentMonth.minusMonths(1).coerceAtLeast(firstMonth)
+        val selected = month?.coerceIn(firstMonth, currentMonth) ?: latestComplete
+        val window = ReportCalendar.monthWindow(selected, now, zone)
+        val start = window.startInclusive
+        val end = window.endInclusive
+        return MonthlyListeningReport(selected, firstMonth, currentMonth, reportTotals(start, end),
+            ReportCalendar.dailyListening(window, reportDays(window.dailyQuery())),
+            reportTopTracks(start, end).take(5), reportTopArtists(start, end).take(5))
+    }
+
     @RawQuery suspend fun reportDays(query: androidx.sqlite.db.SupportSQLiteQuery): List<ReportDaySum>
     @Query("""SELECT t.*, SUM(h.listenedMs) AS listenedMs, COUNT(*) AS sessions
         FROM history h JOIN tracks t ON t.id=h.trackId
@@ -267,6 +512,15 @@ interface LibraryDao {
         AND LOWER(TRIM(COALESCE(t.artist,''))) NOT IN ('','unknown artist','unknown','неизвестный исполнитель','<unknown>')
         GROUP BY TRIM(t.artist) ORDER BY listenedMs DESC, name COLLATE NOCASE, name""")
     suspend fun reportArtistRows(start: Long, end: Long): List<RankedArtist>
+    @Query("""SELECT DISTINCT TRIM(t.artist) FROM history h JOIN tracks t ON t.id=h.trackId
+        WHERE h.startedAt <= :end AND h.listenedMs > 0""")
+    suspend fun listeningArtistNames(end: Long): List<String>
+    @Transaction
+    suspend fun listeningSummary(end: Long): ListeningSummary {
+        val totals = reportTotals(Long.MIN_VALUE, end)
+        val artists = listeningArtistNames(end).mapNotNull(::reportArtistKey).toSet()
+        return ListeningSummary(totals.totalMs, totals.uniqueTracks, artists.size)
+    }
     @Transaction suspend fun reportTopArtists(start:Long,end:Long):List<RankedArtist> =
         normalizeReportArtists(reportArtistRows(start,end))
     @Transaction
@@ -290,13 +544,31 @@ interface LibraryDao {
     @Query("SELECT * FROM offline_downloads WHERE trackId IN (:ids) AND state='complete'")
     suspend fun completedDownloads(ids:List<String>):List<OfflineDownload>
     @Query("SELECT * FROM offline_downloads") suspend fun allDownloads():List<OfflineDownload>
+    @Query("SELECT * FROM offline_downloads WHERE state != 'complete'")
+    suspend fun incompleteDownloads(): List<OfflineDownload>
+    @Query("SELECT * FROM offline_downloads WHERE state='queued' AND retryNotBefore<=:now ORDER BY updatedAt ASC, trackId ASC LIMIT 1")
+    suspend fun nextQueuedDownload(now: Long): OfflineDownload?
+    @Query("UPDATE offline_downloads SET generation=:workerGen, state='preparing', updatedAt=:time WHERE trackId=:id AND generation=:expectedGen AND state='queued'")
+    suspend fun claimQueuedDownload(id: String, expectedGen: String, workerGen: String, time: Long = System.currentTimeMillis()): Int
+    @Query("SELECT id FROM tracks WHERE id IN (:ids)")
+    suspend fun existingTrackIds(ids: List<String>): List<String>
+    @Query("SELECT * FROM offline_downloads WHERE trackId IN (:ids)")
+    suspend fun downloadsByTrackIds(ids: List<String>): List<OfflineDownload>
+    @Query("SELECT trackId FROM offline_downloads")
+    suspend fun allDownloadTrackIds(): List<String>
     @Upsert suspend fun putDownload(download:OfflineDownload)
+    @Upsert suspend fun putDownloads(downloads: List<OfflineDownload>)
     @Query("UPDATE offline_downloads SET state=:state,error=:error,updatedAt=:time WHERE trackId=:id AND generation=:generation")
     suspend fun downloadState(id:String,generation:String,state:String,error:String="",time:Long=System.currentTimeMillis()):Int
     @Query("""UPDATE offline_downloads SET generation=:replacement,state='queued',error=:error,updatedAt=:time,
         retryNotBefore=:notBefore,retryAttempts=:attempts WHERE trackId=:id AND generation=:generation
         AND state IN ('queued','preparing','downloading')""")
     suspend fun deferDownload(id: String, generation: String, replacement: String, notBefore: Long, attempts: Int,
+        error: String, time: Long = System.currentTimeMillis()): Int
+    @Query("""UPDATE offline_downloads SET generation=:replacement,state='queued',error=:error,updatedAt=:time,
+        retryNotBefore=:notBefore WHERE trackId=:id AND generation=:generation
+        AND state IN ('queued','preparing','downloading')""")
+    suspend fun deferTransientRetry(id: String, generation: String, replacement: String, notBefore: Long,
         error: String, time: Long = System.currentTimeMillis()): Int
     @Query("UPDATE offline_downloads SET bytes=:bytes,total=:total,percent=:percent WHERE trackId=:id AND generation=:generation AND state='downloading'")
     suspend fun downloadProgress(id:String,generation:String,bytes:Long,total:Long,percent:Float)
@@ -312,6 +584,8 @@ interface LibraryDao {
     suspend fun downloadInterrupted(id:String,generation:String)
     @Query("DELETE FROM offline_downloads WHERE trackId=:id AND generation=:generation")
     suspend fun deleteDownload(id:String,generation:String)
+    @Query("DELETE FROM tracks WHERE id=:id AND favorite=0 AND localUri='' AND importedPlayCount=0 AND NOT EXISTS(SELECT 1 FROM playlist_tracks WHERE trackId=:id) AND NOT EXISTS(SELECT 1 FROM history WHERE trackId=:id) AND NOT EXISTS(SELECT 1 FROM offline_downloads WHERE trackId=:id)")
+    suspend fun deleteTransientTrackIfUnused(id: String): Int
 }
 
 /**
@@ -342,10 +616,45 @@ internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolea
         mimeType=if(keepAttachment && old.mimeType.isNotBlank())old.mimeType else mimeType)
 }
 
-@Database(entities=[Track::class,Playlist::class,PlaylistTrack::class,ListeningSession::class,OfflineDownload::class,SmartPlaylist::class,ProviderMapping::class,LocalTrackAlias::class],version=6,exportSchema=true)
+@Database(
+    entities = [Track::class, Playlist::class, PlaylistTrack::class, ListeningSession::class, OfflineDownload::class,
+        SmartPlaylist::class, ProviderMapping::class, LocalTrackAlias::class, WaveRecording::class,
+        WaveRecordingLink::class, WaveEvent::class],
+    version = 8,
+    exportSchema = true,
+)
 abstract class LibraryDatabase: RoomDatabase() {
     abstract fun library():LibraryDao
     companion object {
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS wave_recordings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
+                    artistKey TEXT NOT NULL, titleKey TEXT NOT NULL, durationMs INTEGER NOT NULL,
+                    mbid TEXT, isrc TEXT, reliableCredit INTEGER NOT NULL, blockedAt INTEGER)""")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS wave_recording_links (
+                    trackId TEXT NOT NULL PRIMARY KEY, recordingId INTEGER NOT NULL, source TEXT NOT NULL,
+                    sourceId TEXT NOT NULL, reason TEXT NOT NULL, linkedAt INTEGER NOT NULL,
+                    FOREIGN KEY(recordingId) REFERENCES wave_recordings(id))""")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS wave_events (
+                    id TEXT NOT NULL PRIMARY KEY, recordingId INTEGER NOT NULL, trackId TEXT,
+                    sessionId TEXT, kind TEXT NOT NULL, occurredAt INTEGER NOT NULL,
+                    FOREIGN KEY(recordingId) REFERENCES wave_recordings(id))""")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_recordings_artistKey_titleKey ON wave_recordings (artistKey, titleKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_recording_links_recordingId ON wave_recording_links (recordingId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_recording_links_source_sourceId ON wave_recording_links (source, sourceId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_events_recordingId ON wave_events (recordingId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_events_occurredAt ON wave_events (occurredAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wave_events_trackId ON wave_events (trackId)")
+            }
+        }
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlist_tracks ADD COLUMN savedByUser INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE history ADD COLUMN selectedByUser INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE history ADD COLUMN earlySkip INTEGER NOT NULL DEFAULT 0")
+            }
+        }
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_source_localUri ON tracks (source, localUri)")

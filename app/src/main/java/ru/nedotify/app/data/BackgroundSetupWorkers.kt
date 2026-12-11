@@ -39,9 +39,12 @@ private const val REQUEST_ID = "request_id"
 private const val ORPHANED_PLAYLIST_AGE_MS = 24 * 60 * 60_000L
 private val enqueueLock = Mutex()
 
-internal suspend fun stagePlaylist(context: Context, preview: ParsedPlaylistPreview): String = withContext(Dispatchers.IO) {
+internal suspend fun stagePlaylist(context: Context, preview: ParsedPlaylistPreview,
+    options: PlaylistTransferOptions? = null,
+): String = withContext(Dispatchers.IO) {
     val id = UUID.randomUUID()
-    stagedPlaylist(context, id).write(CatalogImportCheckpoint(id.toString(), preview.provider, preview.title, preview.tracks))
+    stagedPlaylist(context, id).write(CatalogImportCheckpoint(id.toString(), preview.provider, preview.title, preview.tracks,
+        options = options))
     id.toString()
 }
 
@@ -132,7 +135,10 @@ class PlaylistLinkImportWorker(context: Context, parameters: WorkerParameters) :
                     coroutineScope {
                         val progress = launch {
                             controller.state.collect { state ->
-                                if (state.importing) {
+                                if (state.importing && state.playlistId == id.toString()) {
+                                    setProgress(workDataOf("processed" to state.processed, "total" to state.total,
+                                        "completed" to state.completed, "unavailable" to state.unavailable,
+                                        "duplicates" to state.duplicates))
                                     notifyProgress(state)
                                     delay(1_500)
                                 }
@@ -173,7 +179,7 @@ class PlaylistLinkImportWorker(context: Context, parameters: WorkerParameters) :
                 .setSmallIcon(R.drawable.ic_nedotify)
                 .setContentTitle("Импорт плейлиста")
                 .setContentText(state.title)
-                .setProgress(state.total, state.completed + state.unavailable, false)
+                .setProgress(state.total, state.processed, false)
                 .setOnlyAlertOnce(true)
                 .setTimeoutAfter(30_000)
                 .build()

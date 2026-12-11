@@ -6,6 +6,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppNavigationTest {
+    @Test fun backReversesTransitionsBetweenScreensOfTheSameKind() {
+        val profile = AppNavigationState().openProfile()
+        val audio = profile.open(ProfileSection.AUDIO.destination())
+        val playback = audio.open(ProfileSection.PLAYBACK.destination())
+
+        assertEquals(1, navigationDirection(audio, playback))
+        assertEquals(-1, navigationDirection(playback, playback.back()))
+    }
+
+    @Test fun trackTransitionDirectionFollowsQueueOrderAndRepeatWrap() {
+        val queue = listOf(QueueRow("a", "A"), QueueRow("b", "B"), QueueRow("c", "C"))
+        val first = NowPlaying(id = "a", activeIndex = 0, queue = queue)
+        val last = NowPlaying(id = "c", activeIndex = 2, queue = queue)
+
+        assertEquals(1, playerTrackDirection(first, last))
+        assertEquals(-1, playerTrackDirection(last, first))
+        assertEquals(1, playerTrackDirection(last, first.copy(repeat = 2)))
+        assertEquals(-1, playerTrackDirection(first, last.copy(repeat = 2)))
+        assertEquals(0, playerTrackDirection(first, last.copy(queue = listOf(queue.last()))))
+    }
+
+    @Test fun brandedProfileRestoresItsNestedRoutesAndReturnsToTheOriginalTab() {
+        val search = AppNavigationState().openTabRoot(RootTab.SEARCH)
+            .open(AppDestination(AppPage.SEARCH_RESULTS, filter = "ALBUMS"))
+        val profile = search.openProfile()
+        val about = profile.open(ProfileSection.ABOUT.destination())
+        val licenses = about.open(AppDestination(AppPage.PROFILE_LICENSES))
+
+        assertEquals(licenses, decodeNavigation(encodeNavigation(licenses)))
+        assertEquals(about, licenses.back())
+        assertEquals(profile, about.back())
+        assertEquals(search, profile.back())
+        assertEquals(profile, licenses.openProfile())
+        assertEquals(search, licenses.selectChromeTab(RootTab.SEARCH))
+        assertEquals(profile, profile.open(AppDestination(AppPage.PROFILE_SECTION, filter = "UNKNOWN")))
+    }
+
+    @Test fun restoredLegacyScreensCollapseToProfileAndPreserveUnderlyingStacks() {
+        val library = AppNavigationState().openLibrarySection("favorites")
+        val legacy = library.open(AppDestination(AppPage.PROFILE)).open(AppDestination(AppPage.SETTINGS))
+        val restored = decodeNavigation(encodeNavigation(legacy)).migrateLegacyProfile()
+        assertEquals(library.openProfile(), restored)
+        assertEquals(library, restored.back())
+    }
+
     @Test fun switchingFromBottomSettingsRestoresThePreviousSectionHistory() {
         val profile = AppNavigationState().open(AppDestination(AppPage.PROFILE))
         val settings = profile.open(AppDestination(AppPage.SETTINGS))
@@ -181,5 +226,17 @@ class AppNavigationTest {
         val state=AppNavigationState().open(AppDestination(AppPage.COLLECTION,"x".repeat(256)))
         assertEquals("x".repeat(256),state.current.itemId)
         assertEquals(state,decodeNavigation(encodeNavigation(state)))
+    }
+
+    @Test fun annualReportRestoresInsideProfileAndReturnsToStatistics() {
+        val statistics = AppNavigationState().openProfile().open(AppDestination(AppPage.PROFILE_STATS))
+        val annual = statistics.open(AppDestination(AppPage.PROFILE_ANNUAL))
+        assertTrue(annual.current.page.isBrandedProfile)
+        assertEquals(annual, decodeNavigation(encodeNavigation(annual)))
+        assertEquals(statistics, annual.back())
+        val monthly = statistics.open(AppDestination(AppPage.PROFILE_MONTHLY))
+        assertTrue(monthly.current.page.isBrandedProfile)
+        assertEquals(monthly, decodeNavigation(encodeNavigation(monthly)))
+        assertEquals(statistics, monthly.back())
     }
 }

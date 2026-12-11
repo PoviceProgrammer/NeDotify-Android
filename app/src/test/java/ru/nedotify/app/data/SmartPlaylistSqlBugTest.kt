@@ -22,8 +22,10 @@ class SmartPlaylistSqlBugTest {
                 st.execute(
                     """CREATE TABLE history (
                         id TEXT NOT NULL PRIMARY KEY, trackId TEXT NOT NULL,
-                        startedAt INTEGER NOT NULL, listenedMs INTEGER NOT NULL, completed INTEGER NOT NULL)"""
+                        startedAt INTEGER NOT NULL, listenedMs INTEGER NOT NULL, completed INTEGER NOT NULL,
+                        selectedByUser INTEGER NOT NULL DEFAULT 0, earlySkip INTEGER NOT NULL DEFAULT 0)"""
                 )
+                st.execute("CREATE TABLE playlist_tracks (trackId TEXT NOT NULL, savedByUser INTEGER NOT NULL DEFAULT 0)")
                 st.execute(
                     """CREATE TABLE offline_downloads (
                         trackId TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL, state TEXT NOT NULL,
@@ -34,7 +36,7 @@ class SmartPlaylistSqlBugTest {
                     """INSERT INTO tracks VALUES (
                         'soundcloud:1','New Track','Artist','',180000,'soundcloud','1','','','',0,100,'',0,0,0)"""
                 )
-                st.execute("INSERT INTO history VALUES ('s1','soundcloud:1',500,0,0)")
+                st.execute("INSERT INTO history (id,trackId,startedAt,listenedMs,completed) VALUES ('s1','soundcloud:1',500,0,0)")
             }
             val sql = DISCOVERY_CANDIDATES_SQL.replace(":now", "1000")
             db.createStatement().use { st ->

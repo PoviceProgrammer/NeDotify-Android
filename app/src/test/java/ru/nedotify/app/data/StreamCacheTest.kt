@@ -117,4 +117,41 @@ class StreamCacheTest {
         ready.complete(Unit)
         assertEquals("shared",second.await().url);assertEquals(1,calls)
     }
+
+    @Test fun `fresh returns non-expired entry, evicts expired entry, and ignores zero-expiry streams`() = runTest {
+        var now = 0L
+        var calls = 0
+        val cache = StreamCache(backgroundScope, now = { now }, expiryMarginMs = 5_000) { id ->
+            calls++
+            if (id == "ephemeral") ResolvedStream("https://cdn/ephemeral", expiresAt = 0L)
+            else ResolvedStream("https://cdn/$calls", expiresAt = now + 20_000L)
+        }
+        assertEquals("https://cdn/1", cache.get("yt").url)
+        assertEquals("https://cdn/1", cache.fresh("yt")?.url)
+        assertTrue(cache.hasFresh("yt"))
+
+        now = 15_000L
+        assertNull(cache.fresh("yt"))
+        assertFalse(cache.hasFresh("yt"))
+
+        assertEquals("https://cdn/ephemeral", cache.get("ephemeral").url)
+        assertNull(cache.fresh("ephemeral"))
+    }
+
+    @Test fun `invalidateIfUrl only removes matching stale url and keeps newer replacement`() = runTest {
+        var calls = 0
+        val cache = StreamCache(backgroundScope, now = { 0L }, expiryMarginMs = 0L) {
+            ResolvedStream("https://cdn/${++calls}", expiresAt = 1_000L)
+        }
+        val first = cache.get("yt")
+        cache.invalidateIfUrl("yt", "https://cdn/other")
+        assertEquals(first, cache.fresh("yt"))
+
+        cache.invalidateIfUrl("yt", first.url)
+        assertNull(cache.fresh("yt"))
+
+        val second = cache.get("yt")
+        cache.invalidateIfUrl("yt", first.url)
+        assertEquals(second, cache.fresh("yt"))
+    }
 }

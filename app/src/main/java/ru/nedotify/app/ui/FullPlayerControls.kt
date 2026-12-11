@@ -1,5 +1,9 @@
 package ru.nedotify.app.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.os.Handler
@@ -24,14 +28,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.roundToInt
+
+private const val STREAM_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 
 @Composable
 internal fun FullPlayerTransport(
@@ -41,7 +50,13 @@ internal fun FullPlayerTransport(
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onRepeat: () -> Unit,
+    compact: Boolean = false,
 ) {
+    val frost = LocalPlayerFrost.current
+    if (frost != null) {
+        BrandedTransport(now, onShuffle, onPrevious, onToggle, onNext, onRepeat, compact, frost.ink)
+        return
+    }
     val hasTrack = now.id.isNotBlank()
     val palette = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
@@ -104,6 +119,81 @@ internal fun FullPlayerTransport(
 }
 
 @Composable
+private fun BrandedTransport(
+    now: NowPlaying,
+    onShuffle: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onRepeat: () -> Unit,
+    compact: Boolean,
+    ink: Color,
+) {
+    val hasTrack = now.id.isNotBlank()
+    val gap = if (compact) 8.dp else 10.dp
+    val toggleSize = if (compact) 56.dp else 64.dp
+    Column(Modifier.fillMaxWidth().padding(top = gap), verticalArrangement = Arrangement.spacedBy(gap)) {
+        Row(
+            Modifier.fillMaxWidth(.73f).align(Alignment.CenterHorizontally).height(if (compact) 60.dp else 74.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandedSkipButton(backward = true, enabled = hasTrack, ink = ink, onClick = onPrevious)
+            Box(
+                Modifier.size(toggleSize).testTag("liquid-full-toggle").semantics {
+                    contentDescription = toggleLabel(now.playing, now.buffering, now.playWhenReady)
+                    if (now.buffering) stateDescription = "Буферизация"
+                }.playerPress(hasTrack, onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                TransportGlyph(
+                    pause = now.playing || now.buffering && now.playWhenReady,
+                    buffering = now.buffering,
+                    tint = ink.copy(alpha = if (hasTrack) 1f else .38f),
+                    size = if (compact) 37.dp else 43.dp,
+                    ring = 49.dp,
+                    playIcon = LiquidIcons.Play,
+                    pauseIcon = LiquidIcons.Pause,
+                )
+            }
+            BrandedSkipButton(backward = false, enabled = now.canSkipNext, ink = ink, onClick = onNext)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BrandedPlayerIconButton(onShuffle, enabled = hasTrack, selected = now.shuffle) {
+                AnimatedIcon(Icons.Rounded.Shuffle, "Перемешивание", Modifier.size(22.dp), enabled = hasTrack)
+            }
+            MediaVolumeSlider(Modifier.weight(1f))
+            BrandedPlayerIconButton(onRepeat, enabled = hasTrack, active = now.repeat != 0,
+                stateLabel = when (now.repeat) {
+                    1 -> "Один трек"
+                    2 -> "Вся очередь"
+                    else -> "Повтор выключен"
+                }) {
+                AnimatedIcon(if (now.repeat == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    "Режим повтора", Modifier.size(22.dp), stateKey = now.repeat, enabled = hasTrack)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandedSkipButton(backward: Boolean, enabled: Boolean, ink: Color, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).playerPress(enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        AnimatedIcon(
+            if (backward) Icons.Rounded.FastRewind else Icons.Rounded.FastForward,
+            if (backward) "Предыдущий трек" else "Следующий трек",
+            Modifier.size(34.dp),
+            tint = ink.copy(alpha = if (enabled) 1f else .38f),
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
 private fun MediaVolumeSlider(modifier: Modifier) {
     val context = LocalContext.current
     val audio = remember(context) { context.getSystemService(AudioManager::class.java) } ?: return
@@ -114,15 +204,28 @@ private fun MediaVolumeSlider(modifier: Modifier) {
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { level = audio.getStreamVolume(stream) }
     DisposableEffect(context, audio) {
+        fun refreshLevel() {
+            level = audio.getStreamVolume(stream)
+        }
         val resolver = context.contentResolver
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                level = audio.getStreamVolume(stream)
+            override fun onChange(selfChange: Boolean) = refreshLevel()
+        }
+        // AudioService can announce a live change before it persists the stream setting.
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == STREAM_VOLUME_CHANGED) refreshLevel()
             }
         }
+        val receiverRegistered = runCatching {
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(STREAM_VOLUME_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
         resolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
-        level = audio.getStreamVolume(stream)
-        onDispose { resolver.unregisterContentObserver(observer) }
+        refreshLevel()
+        onDispose {
+            if (receiverRegistered) context.unregisterReceiver(receiver)
+            resolver.unregisterContentObserver(observer)
+        }
     }
 
     Row(
@@ -131,7 +234,8 @@ private fun MediaVolumeSlider(modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AnimatedIcon(if (level <= minVolume) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-            contentDescription = null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            contentDescription = null, Modifier.size(20.dp),
+            tint = LocalPlayerFrost.current?.ink ?: MaterialTheme.colorScheme.onSurfaceVariant)
         FullPlayerSlider(
             value = level.toFloat(),
             onValueChange = { value ->
@@ -165,8 +269,10 @@ internal fun FullPlayerSlider(
     enabled: Boolean,
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
+    visualValue: () -> Float = { value },
 ) {
-    val tint = MaterialTheme.colorScheme.onSurface
+    val frost = LocalPlayerFrost.current
+    val tint = frost?.ink ?: MaterialTheme.colorScheme.onSurface
     Slider(
         value = value,
         onValueChange = onValueChange,
@@ -177,13 +283,16 @@ internal fun FullPlayerSlider(
         onValueChangeFinished = onValueChangeFinished,
         thumb = { Spacer(Modifier.size(0.dp)) },
         track = {
-            val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
             Canvas(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)) {
                 drawRect(tint.copy(alpha = if (enabled) .24f else .12f))
-                val filled = size.width * fraction
+                val fill = ((visualValue() - range.start) /
+                    (range.endInclusive - range.start)).coerceIn(0f, 1f)
+                val filled = size.width * fill
                 val left = if (layoutDirection == LayoutDirection.Rtl) size.width - filled else 0f
-                drawRect(tint.copy(alpha = if (enabled) 1f else .38f),
-                    topLeft = Offset(left, 0f), size = Size(filled, size.height))
+                val color = tint.copy(alpha = if (enabled) 1f else .38f)
+                if (frost == null) drawRect(color, topLeft = Offset(left, 0f), size = Size(filled, size.height))
+                else drawRoundRect(color, topLeft = Offset(left, 0f), size = Size(filled, size.height),
+                    cornerRadius = CornerRadius(minOf(size.height, filled) / 2f))
             }
         },
     )

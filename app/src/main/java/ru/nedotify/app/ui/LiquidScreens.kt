@@ -1,6 +1,7 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -8,6 +9,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,11 +32,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.DailyMix
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.ui.style.controls.*
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /** Pure screen inputs. Artwork always belongs to the represented track/playlist. */
@@ -44,6 +51,7 @@ data class LiquidHomeState(
     val recommendations:List<Track> = emptyList(),val recommendationLoading:Boolean=false,val recommendationError:String?=null,
     val dailyMixes:List<DailyMix> = emptyList(),val recommendationDescription:String="",
     val currentTrack: NowPlaying? = null, val emptyLibrary: Boolean = false, val artworkBackground: Boolean = false,
+    val recommendationTitle: String = "Для тебя",
 )
 data class LiquidHomeActions(
     val play:(Track,List<Track>)->Unit,val openPlaylist:(String)->Unit,val openLibrary:(String)->Unit,
@@ -51,6 +59,7 @@ data class LiquidHomeActions(
     val openMix:((DailyMix)->Unit)?=null,
     val openCurrent: () -> Unit = {},
     val resumeCurrent: () -> Unit = {},
+    val startWave: (() -> Unit)? = null,
 )
 data class LiquidLibraryState(
     val playlists:List<LiquidPlaylistCard>,val sortLabel:String="Недавно созданные",val grid:Boolean=true
@@ -61,11 +70,14 @@ data class LiquidLibraryActions(
 )
 data class LiquidPlaylistState(
     val name:String,val tracks:List<Track>,val coverUrl:String="",val currentTrackId:String="",
-    val smart:Boolean=false,val loading:Boolean=false,val shuffled:Boolean=false
+    val smart:Boolean=false,val loading:Boolean=false,val shuffled:Boolean=false,
+    val artworkTracks: List<Track> = tracks, val currentArtwork: String = "",
+    val artworkBackground: Boolean = true, val sortLabel: String = "По порядку",
 )
 data class LiquidPlaylistActions(
     val back:()->Unit,val more:()->Unit,val play:()->Unit,val shuffle:()->Unit,
-    val download:(()->Unit)?=null,val sort:()->Unit,val playTrack:(Track)->Unit,val trackMore:((Track)->Unit)?=null
+    val download:(()->Unit)?=null,val sort:()->Unit,val playTrack:(Track)->Unit,val trackMore:((Track)->Unit)?=null,
+    val edit: (() -> Unit)? = null, val addTracks: (() -> Unit)? = null
 )
 
 @Composable
@@ -86,6 +98,8 @@ private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
     }
 }
 
+private val HomeTrackCoverSize = DpSize(152.dp, 152.dp)
+
 @Composable
 fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
@@ -93,6 +107,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
     val featuredId = state.currentTrack?.id ?: state.hero?.id
     val recent = remember(state.continueTracks, featuredId) { state.continueTracks.filterNot { it.id == featuredId } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
+        actions.startWave?.let { start -> item(key = "my-wave") { WaveStartButton(start) } }
         if (featuredId != null) item(key = "hero") {
             LiquidSectionHeading("Продолжить слушать")
             LiquidHomeHero(state, actions, cover)
@@ -126,20 +141,43 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
         if(recent.isNotEmpty()) {
             item(key="continue-title") {LiquidListItem {Spacer(Modifier.height(16.dp));LiquidSectionHeading("Недавние треки")}}
             item(key="continue-cards") {
-                LazyRow(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
-                    items(recent.take(12),key={it.id}) {track->LiquidListItem {LiquidTrackCoverCard(track,{actions.play(track,state.continueTracks)},cover)}}
+                LazyRow(liquidItemMotion(),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+                    items(recent.take(12), key = { it.id }) { track ->
+                        LiquidListItem {
+                            LiquidTrackCoverCard(track, { actions.play(track, state.continueTracks) }, HomeTrackCoverSize, cover)
+                        }
+                    }
                 }
             }
         }
+        homeDiscovery(state, actions, cover)
+    }
+}
+
+@Composable
+internal fun WaveStartButton(onStart: () -> Unit) {
+    BrandedButton(onStart, Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 48.dp)) {
+        AnimatedIcon(AppIcons.Wave, null, Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("Моя волна")
+    }
+}
+
+internal fun LazyListScope.homeDiscovery(
+    state: LiquidHomeState, actions: LiquidHomeActions, cover: @Composable (String, Modifier) -> Unit,
+    showFavoriteFallback: Boolean = true,
+    mixCoverSize: Dp = 142.dp,
+    trackCoverSize: DpSize = HomeTrackCoverSize,
+) {
         val hasRecommendations=state.recommendations.isNotEmpty() || state.dailyMixes.isNotEmpty()
         if(hasRecommendations || state.recommendationLoading || state.recommendationError!=null || state.recommendationDescription.isNotBlank()) {
             item(key="discovery-title") {LiquidListItem {
                 Spacer(Modifier.height(15.dp))
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text("Для тебя", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
+                    Text(state.recommendationTitle, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                     actions.refreshRecommendations?.let {refresh->
-                        BrandedIconButton(refresh,enabled=!state.recommendationLoading,modifier=Modifier.size(48.dp),contentDescription="Обновить «Для тебя»") {
+                        BrandedIconButton(refresh,enabled=!state.recommendationLoading,modifier=Modifier.size(48.dp),contentDescription="Обновить «${state.recommendationTitle}»") {
                             AnimatedIcon(AppIcons.Refresh,null)
                         }
                     }
@@ -149,40 +187,45 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                 }
             }}
             if(hasRecommendations) item(key="discovery-mixes") {
-                LazyRow(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+                LazyRow(liquidItemMotion(),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
                     if(state.recommendations.isNotEmpty()) {
                         item(key="for-you-wave") {
                             val waveCovers=state.recommendations.map {it.coverUrl}.filter {it.isNotBlank()}.distinct().take(4)
-                            LiquidMixCard("Для тебя","На основе вашего вкуса",waveCovers,{
+                            LiquidMixCard(state.recommendationTitle,state.recommendationDescription,waveCovers,{
                                 state.recommendations.firstOrNull()?.let {actions.play(it,state.recommendations)}
-                            },cover)
+                            }, cover, mixCoverSize, liquidItemMotion())
                         }
                     }
                     items(state.dailyMixes,key={it.id}) {mix->
                         LiquidMixCard(mix.title,mix.subtitle,mix.coverUrls,{
                             val open=actions.openMix
                             if(open!=null)open(mix) else mix.tracks.firstOrNull()?.let {actions.play(it,mix.tracks)}
-                        },cover)
+                        }, cover, mixCoverSize, liquidItemMotion())
                     }
                 }
             }
             if(state.recommendations.isNotEmpty()) {
-                item(key="discovery-tracks-title") {LiquidListItem {Spacer(Modifier.height(14.dp));LiquidSectionHeading("Новое для тебя")}}
+                item(key="discovery-tracks-title") {LiquidListItem {Spacer(Modifier.height(14.dp));LiquidSectionHeading(if (state.recommendationTitle == "Для тебя") "Новое для тебя" else "Треки")}}
                 item(key="discovery-tracks") {
-                    LazyRow(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
-                        items(state.recommendations.take(12),key={"rec:${it.id}"}) {track->
-                            LiquidListItem {LiquidTrackCoverCard(track,{actions.play(track,state.recommendations)},cover)}
+                    LazyRow(liquidItemMotion(),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+                        items(state.recommendations,key={"rec:${it.id}"}) {track->
+                            LiquidListItem {
+                                LiquidTrackCoverCard(track, { actions.play(track, state.recommendations) }, trackCoverSize, cover)
+                            }
                         }
                     }
                 }
             }
-        } else {
+        } else if (showFavoriteFallback) {
             val personal=state.favorites.take(2)
             if(personal.isNotEmpty()) {
                 item(key="discovery-title") {LiquidListItem {Spacer(Modifier.height(15.dp));LiquidSectionHeading("Любимая музыка")}}
                 item(key="discovery-cards") {
-                    Row(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        personal.forEach {track->LiquidDiscoveryCard(track.title,track.coverUrl,Modifier.weight(1f),{actions.play(track,personal)},cover)}
+                    Row(liquidItemMotion().fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        personal.forEach { track ->
+                            LiquidDiscoveryCard(track.title, track.coverUrl, Modifier.weight(1f).heightIn(min = 128.dp),
+                                { actions.play(track, personal) }, cover)
+                        }
                     }
                 }
             }
@@ -193,7 +236,6 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
         }}}
         if(!state.emptyLibrary)item(key="flow") {Spacer(Modifier.height(20.dp));
             BrandedOutlinedButton(actions.startFlow,Modifier.fillMaxWidth().heightIn(min=48.dp)) {AnimatedIcon(AppIcons.Shuffle,null,Modifier.size(19.dp));Spacer(Modifier.width(8.dp));Text("Мой микс")}}
-    }
 }
 
 @Composable
@@ -222,13 +264,13 @@ private fun LiquidHomeHero(state: LiquidHomeState, actions: LiquidHomeActions, c
     val atmosphere = rememberCoverAtmosphere(if (showAtmosphere) artwork else "")
     val surface = atmosphere?.accent?.copy(alpha = .12f)?.compositeOver(palette.surface) ?: palette.surface
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 92.dp)
+        Modifier.fillMaxWidth().heightIn(min = 104.dp)
             .clip(RoundedCornerShape(DesignTokens.Radius.medium.dp)).background(surface)
             .clickable(role = Role.Button, onClickLabel = label, onClick = play).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        cover(artwork, Modifier.size(64.dp))
+        cover(artwork, Modifier.size(80.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = contrastInk(surface, palette.onSurface),
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -252,9 +294,14 @@ private fun LiquidQuickAccess(title:String,url:String,modifier:Modifier,onClick:
 }
 
 @Composable
-internal fun LiquidTrackCoverCard(track:Track,onPlay:()->Unit,cover:@Composable (String,Modifier)->Unit) {
-    Column(Modifier.width(129.dp).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay)) {
-        Box(Modifier.clip(RoundedCornerShape(11.dp))) {cover(track.coverUrl,Modifier.size(width=129.dp,height=121.dp))}
+internal fun LiquidTrackCoverCard(
+    track: Track, onPlay: () -> Unit, artworkSize: DpSize = DpSize(129.dp, 121.dp),
+    cover: @Composable (String, Modifier) -> Unit,
+) {
+    Column(Modifier.width(artworkSize.width).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay)) {
+        Box(Modifier.clip(RoundedCornerShape(11.dp))) {
+            cover(track.coverUrl, Modifier.size(artworkSize.width, artworkSize.height))
+        }
         Text(track.title,fontSize=13.sp,lineHeight=17.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
         Text(track.artist,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=4.dp))
     }
@@ -272,22 +319,26 @@ fun LiquidDiscoveryCard(title:String,url:String,modifier:Modifier=Modifier,onCli
 
 @Composable
 internal fun LiquidMixCard(title:String,subtitle:String,coverUrls:List<String>,onClick:()->Unit,
-    cover:@Composable (String,Modifier)->Unit={u,m->Cover(u,m)}) {
-    Column(Modifier.width(142.dp).clickable(role=Role.Button,onClickLabel=title,onClick=onClick)) {
-        Box(Modifier.size(142.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-            if(coverUrls.size>=4) {
-                Column(Modifier.matchParentSize()) {
+    cover:@Composable (String,Modifier)->Unit={u,m->Cover(u,m)}, artworkSize: Dp = 142.dp,
+    modifier: Modifier = Modifier) {
+    Column(modifier.width(artworkSize).clickable(role=Role.Button,onClickLabel=title,onClick=onClick)) {
+        val displayedCovers = if (coverUrls.size >= 4) coverUrls.take(4) else coverUrls.take(1)
+        LiquidSwap(displayedCovers,
+            Modifier.size(artworkSize).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            label = "mix-artwork", motion = { _, _ -> LiquidTransition.Fade }) { covers ->
+            if (covers.size == 4) {
+                Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        cover(coverUrls[0],Modifier.weight(1f).fillMaxHeight())
-                        cover(coverUrls[1],Modifier.weight(1f).fillMaxHeight())
+                        cover(covers[0],Modifier.weight(1f).fillMaxHeight())
+                        cover(covers[1],Modifier.weight(1f).fillMaxHeight())
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        cover(coverUrls[2],Modifier.weight(1f).fillMaxHeight())
-                        cover(coverUrls[3],Modifier.weight(1f).fillMaxHeight())
+                        cover(covers[2],Modifier.weight(1f).fillMaxHeight())
+                        cover(covers[3],Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             } else {
-                cover(coverUrls.firstOrNull().orEmpty(),Modifier.matchParentSize())
+                cover(covers.firstOrNull().orEmpty(),Modifier.fillMaxSize())
             }
         }
         Text(title,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
@@ -299,8 +350,12 @@ internal fun LiquidMixCard(title:String,subtitle:String,coverUrls:List<String>,o
 @Composable
 fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,modifier:Modifier=Modifier,
     header:(@Composable ()->Unit)?=null,
+    onClearSearch:(() -> Unit)?=null,
+    showCreateFooter:Boolean=true,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     val columns=if(!state.grid || LocalDensity.current.fontScale>=1.6f)1 else 2
+    val sizeMotion = if (LocalReduceMotion.current) Modifier
+        else Modifier.animateContentSize(tween(220, easing = LiquidEase))
     LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
         horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
         if (header != null) item(key="setup",span={GridItemSpan(maxLineSpan)}) {
@@ -315,9 +370,16 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                 BrandedIconButton(actions.toggleLayout,Modifier.size(48.dp),contentDescription=if(state.grid)"Показать списком" else "Показать сеткой"){AnimatedIcon(AppIcons.Grid,null)}
             }
         }
-        if(state.playlists.isEmpty())item(key="empty",span={GridItemSpan(maxLineSpan)}) {EmptyState("Пока нет плейлистов","Соберите любимую музыку в свой первый плейлист.","Создать плейлист",actions.create)}
+        if(state.playlists.isEmpty())item(key="empty",span={GridItemSpan(maxLineSpan)}) {
+            val movement = if (LocalReduceMotion.current) Modifier else Modifier.animateItem()
+            Box(movement) {
+                if (onClearSearch != null) LibraryCatalogNoResults(onClearSearch)
+                else EmptyState("Пока нет плейлистов","Соберите любимую музыку в свой первый плейлист.","Создать плейлист",actions.create)
+            }
+        }
         items(state.playlists,key={"playlist:${it.id}"}) {card->
-            Column(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().animateContentSize()) {
+            val movement = if (LocalReduceMotion.current) Modifier else Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut)
+            Column(movement.fillMaxWidth().then(sizeMotion)) {
                 Column(Modifier.fillMaxWidth().combinedClickable(role=Role.Button,onClickLabel="Открыть плейлист ${card.title}",onLongClickLabel="Действия с плейлистом ${card.title}",
                     onClick={actions.openPlaylist(card.id)},onLongClick={actions.playlistMore(card.id)})) {
                     Box(Modifier.fillMaxWidth().aspectRatio(if(columns==1 && !state.grid)2.1f else 1f).clip(RoundedCornerShape(12.dp))) {cover(card.coverUrl,Modifier.matchParentSize())}
@@ -326,7 +388,9 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                 }
             }
         }
-        item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {BrandedIconButton(actions.create,Modifier.size(48.dp),contentDescription="Создать плейлист"){AnimatedIcon(AppIcons.Plus,null)}}}
+        if (showCreateFooter) {
+            item(key="create",span={GridItemSpan(maxLineSpan)}) {Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterEnd) {BrandedIconButton(actions.create,Modifier.size(48.dp),contentDescription="Создать плейлист"){AnimatedIcon(AppIcons.Plus,null)}}}
+        }
     }
 }
 
@@ -334,15 +398,29 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
 @Composable
 fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)},
-    trackRow:(@Composable (Track,Int)->Unit)?=null) {
+    trackRow:(@Composable (Track,Int)->Unit)?=null,
+    restoreScroll: Boolean = true,
+    playingTrackId: () -> String? = { state.currentTrackId },
+) {
+    if (LocalUiStyle.current == UiStyle.Branded) {
+        BrandedPlaylistPage(state, actions, modifier, cover, trackRow,
+            restoreScroll = restoreScroll, playingTrackId = playingTrackId)
+        return
+    }
     val gutter = DesignTokens.Spacing.lg.dp
-    val duration = remember(state.tracks) { state.tracks.sumOf { it.durationMs.coerceAtLeast(0) } }
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
+    val list = rememberLazyListState()
+    val bottom = chromeBottomPadding()
+    val scroll = Modifier.restorePlayingRow(list, restoreScroll, 60.dp, bottom) {
+        val id = playingTrackId()
+        if (state.loading || id == null) null
+        else state.tracks.indexOfFirst { it.id == id }.let { if (it >= 0) it + 4 else -1 }
+    }
+    LazyColumn(modifier.fillMaxSize().then(scroll), state = list,
+        contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + bottom)) {
         item(key = "top") {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 BrandedIconButton(actions.back, Modifier.size(48.dp), contentDescription = "Все плейлисты") { AnimatedIcon(AppIcons.Back, null) }
-                Text(if (state.smart) "Умный плейлист" else "Плейлист", Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
                 BrandedIconButton(actions.more, Modifier.size(48.dp), contentDescription = "Действия с плейлистом") { AnimatedIcon(AppIcons.More, null) }
             }
         }
@@ -350,22 +428,8 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 cover(state.coverUrl, Modifier.size(76.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(state.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Text(trackCountLabel(state.tracks.size), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (duration > 0) {
-                        val minutes = duration / 60_000 % 60
-                        val hours = duration / 3_600_000
-                        val time = when {
-                            hours > 0 -> "$hours ч $minutes мин"
-                            minutes > 0 -> "$minutes мин"
-                            else -> "${duration / 1000} с"
-                        }
-                        Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                PlaylistHeading(if (state.smart) "Умный плейлист" else "Плейлист", state.name,
+                    playlistSummary(state.tracks), Modifier.weight(1f))
             }
         }
         item(key = "controls") {

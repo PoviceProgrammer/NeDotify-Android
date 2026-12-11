@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -32,10 +33,33 @@ import ru.nedotify.app.data.AudioSettings
 import ru.nedotify.app.data.AudioSettingsStore
 import ru.nedotify.app.data.PreferenceResets
 import ru.nedotify.app.player.AudioRuntimeStatus
+import ru.nedotify.app.ui.style.UiStyle
 import kotlin.math.roundToInt
 
 class AudioSettingsControlsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun brandedBandsUseTheDeviceRangeAndSupportTouchAndAccessibility() {
+        val settings = mutableStateOf(AudioSettings(eqEnabled = true))
+        compose.setContent {
+            NeDotifyTheme(true, uiStyle = UiStyle.Branded) {
+                Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                    AudioControls(settings.value, { transform -> settings.value = transform(settings.value).normalized() },
+                        AudioRuntimeStatus(eqSupported = true, bandMinDb = -6f, bandMaxDb = 8f),
+                        failure = null, section = ProfileSection.AUDIO)
+                }
+            }
+        }
+        val band = compose.onNodeWithContentDescription("Полоса эквалайзера 60 герц").performScrollTo().assertIsDisplayed()
+        assertEquals(-6f..8f, band.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].range)
+        band.performSemanticsAction(SemanticsActions.SetProgress) { change -> assertTrue(change(5f)) }
+        compose.runOnIdle { assertEquals(5f, settings.value.bandGainsDb[0], .01f) }
+
+        band.performTouchInput { swipe(center, bottomCenter) }
+        compose.runOnIdle { assertTrue(settings.value.bandGainsDb[0] < 5f) }
+        compose.onNodeWithText("Вокал").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(-2f, 0f, 4f, 3f, 0f), settings.value.bandGainsDb) }
+    }
 
     @Test fun allSlidersAndPlaybackControlsUpdateSettingsBeforePlayback() {
         val settings = mutableStateOf(AudioSettings())

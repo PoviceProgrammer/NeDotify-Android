@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.*
+import java.time.YearMonth
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
@@ -17,6 +18,16 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     private val _reportPeriod=MutableStateFlow(runCatching {ReportPeriod.valueOf(savedState.get<String>("report_period")?:"WEEK")}.getOrDefault(ReportPeriod.WEEK))
     val reportPeriod=_reportPeriod.asStateFlow()
     private val reportRetry=MutableStateFlow(0)
+    private val annualYear = savedState.getStateFlow<Int?>("annual_report_year", null)
+    private val annualRetry = MutableStateFlow(0)
+    private val recapMonth = savedState.getStateFlow<String?>("recap_month", null)
+    private val recapRetry = MutableStateFlow(0)
+    private val summaryRetry = MutableStateFlow(0)
+    val listeningSummary = summaryRetry.flatMapLatest {
+        ListeningReports(repository.dao).observeSummary()
+            .map { Result.success(it) }
+            .catch { emit(Result.failure(it)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     private val reportClock=flow {
         while(currentCoroutineContext().isActive) {
             val zone=java.time.ZoneId.systemDefault()
@@ -32,6 +43,24 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
             .onStart {emit(ReportState())}
     }
         .flowOn(Dispatchers.IO).stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),ReportState())
+    internal val annualReport = combine(annualYear, annualRetry) { year, _ -> year }
+        .flatMapLatest { year ->
+            reportClock.flatMapLatest { (_, zone) ->
+                ListeningReports(repository.dao).observeYear(year, zone, System::currentTimeMillis)
+                    .map { AnnualReportState(year, report = it) }
+                    .catch { emit(AnnualReportState(year, failed = true)) }
+            }.onStart { emit(AnnualReportState(year)) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), AnnualReportState())
+    internal val monthlyReport = combine(recapMonth, recapRetry) { saved, _ ->
+        saved?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+    }.flatMapLatest { month ->
+        reportClock.flatMapLatest { (_, zone) ->
+            ListeningReports(repository.dao).observeMonth(month, zone, System::currentTimeMillis)
+                .map { MonthlyReportState(month, report = it) }
+                .catch { emit(MonthlyReportState(month, failed = true)) }
+        }.onStart { emit(MonthlyReportState(month)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), MonthlyReportState())
+
     fun updateProfile(name:String,bio:String) {
         if(_profileSave.value.busy)return
         val revision=_profileSave.value.revision
@@ -61,4 +90,9 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     }
     fun selectReportPeriod(period:ReportPeriod) {savedState["report_period"]=period.name;_reportPeriod.value=period}
     fun retryReport() {reportRetry.value++}
+    fun retryListeningSummary() { summaryRetry.value++ }
+    internal fun selectAnnualYear(year: Int) { savedState["annual_report_year"] = year }
+    internal fun retryAnnualReport() { annualRetry.value++ }
+    internal fun selectRecapMonth(month: YearMonth) { savedState["recap_month"] = month.toString() }
+    internal fun retryMonthlyReport() { recapRetry.value++ }
 }

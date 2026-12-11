@@ -1,11 +1,21 @@
 package ru.nedotify.app.ui
 
 import android.app.ActivityManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -14,34 +24,55 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.getSystemService
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.brandedContourColor
+import ru.nedotify.app.ui.style.controls.BrandedIconButton
+import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val LocalChromeInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
+internal val LocalScrollChromeProgress = staticCompositionLocalOf<State<Float>?> { null }
 
 /** Clearance after the last scroll item, while the scroll viewport extends behind the panels. */
 @Composable
@@ -67,62 +98,122 @@ fun LiquidAppChrome(
     insets: WindowInsets = WindowInsets.safeDrawing,
     profileName: String = "",
     performanceMode: Boolean = false,
+    onSearch: (() -> Unit)? = null,
+    searchActive: Boolean = false,
+    searchContentDescription: String = "Поиск по библиотеке",
+    compactHeader: Boolean = false,
+    homeHeader: Boolean = false,
+    header: (@Composable (WindowInsets) -> Unit)? = null,
+    switchingTabs: Boolean = false,
+    collapseOnScroll: Boolean = false,
+    scrollCollapseKey: Any? = selectedTab,
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
-    val gutter = DesignTokens.Spacing.lg.dp
     val keyboardVisible = WindowInsets.isImeVisible
+    val reduced = LocalReduceMotion.current
+    val collapseEnabled = collapseOnScroll && !keyboardVisible
+    val glassEnabled = LocalGlass.current && !performanceMode && !switchingTabs && !keyboardVisible && !LocalPowerSave.current
+    var collapsed by remember(scrollCollapseKey, collapseEnabled) { mutableStateOf(false) }
+    val collapseProgress = animateFloatAsState(
+        if (collapsed) 1f else 0f,
+        if (reduced) snap() else spring(dampingRatio = 1f, stiffness = 460f, visibilityThreshold = .01f),
+        label = "bottom-chrome-collapse",
+    )
+    val navigationHidden by remember { derivedStateOf { collapseProgress.value >= 1f } }
+    val scrollThreshold = with(LocalDensity.current) { 24.dp.toPx() }
+    val scroll = remember(scrollCollapseKey, collapseEnabled, scrollThreshold) {
+        object : NestedScrollConnection {
+            private var travel = 0f
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                travel = 0f
+                return Velocity.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val distance = if (collapsed && consumed.y == 0f) available.y.coerceAtLeast(0f) else consumed.y
+                if (distance == 0f) return Offset.Zero
+                if ((distance < 0f) == collapsed) {
+                    travel = 0f
+                } else {
+                    travel += abs(distance)
+                    if (travel >= scrollThreshold) {
+                        collapsed = !collapsed
+                        travel = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val ime = WindowInsets.ime
     val context = LocalContext.current
     val lowRam = remember(context) { context.getSystemService<ActivityManager>()?.isLowRamDevice == true }
     val hazeState = remember { HazeState() }
-    val backdrop = if (LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current) {
+    val backdrop = if (glassEnabled) {
         remember(hazeState, lowRam) { ChromeBackdrop(hazeState, lowRam) }
     } else null
     Scaffold(
         modifier.fillMaxSize(),
         containerColor = Color.Transparent,
         contentColor = palette.onBackground,
-        contentWindowInsets = insets.union(WindowInsets.ime),
+        contentWindowInsets = insets.union(ime),
         snackbarHost = snackbar,
         topBar = {
-            LiquidReveal(showHeader) {
-                Row(
-                    Modifier.testTag("liquid-header").fillMaxWidth()
-                        .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .heightIn(min = 56.dp).padding(horizontal = gutter),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (canGoBack) IconButton(onBack) { AnimatedIcon(AppIcons.Back, "Назад") }
-                    else if (title == "NeDotify") AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
-                    LiquidSwap(title, Modifier.weight(1f).padding(start = if (title == "NeDotify") 8.dp else 0.dp),
-                        label = "header-title") { label ->
-                        Text(label, style = if (label == "NeDotify") MaterialTheme.typography.titleLarge
-                            else MaterialTheme.typography.headlineMedium, color = palette.onBackground)
-                    }
-                    if (showProfile) IconButton(onProfile, Modifier.size(48.dp)
-                        .semantics { contentDescription = "Профиль" }) {
-                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(palette.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center) {
-                            val initial = profileName.trim().firstOrNull()?.uppercase()
-                            if (initial != null) Text(initial, style = MaterialTheme.typography.titleSmall, color = palette.onSurface)
-                            else AnimatedIcon(AppIcons.Person, null, tint = palette.onSurface)
-                        }
-                    }
-                }
+            if (header != null) header(insets)
+            else LiquidReveal(showHeader) {
+                LiquidChromeHeader(title, insets, canGoBack, onBack, showProfile, onProfile, profileName,
+                    onSearch, searchActive, searchContentDescription, compactHeader, homeHeader)
             }
         },
         bottomBar = {
-            if (!keyboardVisible) Box(
-                Modifier.fillMaxWidth()
-                    .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
+            AnimatedVisibility(
+                visible = !keyboardVisible,
+                enter = if (reduced) EnterTransition.None else
+                    fadeIn(tween(190, easing = LiquidEase)) + slideInVertically(tween(190, easing = LiquidEase)) { it / 5 },
+                exit = if (reduced) ExitTransition.None else
+                    fadeOut(tween(110)) + slideOutVertically(tween(150, easing = LiquidEase)) { it / 5 },
             ) {
-                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CompositionLocalProvider(LocalChromeBackdrop provides backdrop) {
-                        miniPlayer()
-                        LiquidBottomNavigation(selectedTab, settingsSelected, onTab, onSettings)
+                Box(
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .then(if (keyboardVisible) Modifier.semantics { hideFromAccessibility() } else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bottomEdge = insets.asPaddingValues().calculateBottomPadding() + 6.dp
+                    Layout(
+                        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                        content = {
+                            CompositionLocalProvider(LocalChromeBackdrop provides backdrop) {
+                                Box {
+                                    CompositionLocalProvider(LocalScrollChromeProgress provides collapseProgress) {
+                                        miniPlayer()
+                                    }
+                                }
+                                val navigationModifier = if (navigationHidden) Modifier.semantics { hideFromAccessibility() } else Modifier
+                                Box(navigationModifier) {
+                                    LiquidBottomNavigation(selectedTab, settingsSelected, onTab, onSettings)
+                                }
+                            }
+                        },
+                    ) { children, constraints ->
+                        val loose = constraints.copy(minHeight = 0)
+                        val player = children[0].measure(loose)
+                        val navigation = children[1].measure(loose)
+                        val gap = if (player.height > 0) 6.dp.roundToPx() else 0
+                        val navigationTravel = navigation.height + gap
+                        // Keep the list's bottom clearance stable while both surfaces move.
+                        layout(constraints.maxWidth, player.height + navigationTravel) {
+                            val progress = collapseProgress.value.coerceIn(0f, 1f)
+                            player.placeRelative(0, (navigationTravel * progress).roundToInt())
+                            val exit = ((navigationTravel + bottomEdge.roundToPx()) * progress).roundToInt()
+                            if (progress < 1f) navigation.placeRelativeWithLayer(0, player.height + gap + exit) {
+                                alpha = 1f - progress
+                            }
+                        }
                     }
                 }
             }
@@ -133,14 +224,141 @@ fun LiquidAppChrome(
             start = padding.calculateStartPadding(layoutDirection),
             top = padding.calculateTopPadding(),
             end = padding.calculateEndPadding(layoutDirection),
-            bottom = if (keyboardVisible) padding.calculateBottomPadding() else 0.dp,
         )
         Box(Modifier.fillMaxSize()
             .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
             .background(palette.background)) {
-            Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges).consumeWindowInsets(padding)) {
+            Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
+                .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
+                .consumeWindowInsets(if (keyboardVisible) edges else padding)
+                .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
                 CompositionLocalProvider(LocalChromeInsets provides if (keyboardVisible) PaddingValues(0.dp) else padding) {
                     content()
+                }
+            }
+        }
+    }
+}
+
+/** A header for one destination. Its parent supplies the route transition. */
+@Composable
+internal fun LiquidChromeHeader(
+    title: String,
+    insets: WindowInsets,
+    canGoBack: Boolean,
+    onBack: () -> Unit,
+    showProfile: Boolean = false,
+    onProfile: () -> Unit = {},
+    profileName: String = "",
+    onSearch: (() -> Unit)? = null,
+    searchActive: Boolean = false,
+    searchContentDescription: String = "Поиск по библиотеке",
+    compactHeader: Boolean = false,
+    homeHeader: Boolean = false,
+) {
+    val palette = MaterialTheme.colorScheme
+    val branded = LocalUiStyle.current == UiStyle.Branded
+    val gutter = if (branded) DesignTokens.Spacing.xl.dp else DesignTokens.Spacing.lg.dp
+    if (branded) {
+        val headerTitle = if (homeHeader) "Soneth" else title
+        Row(
+            Modifier.testTag("liquid-header").fillMaxWidth()
+                .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .heightIn(min = if (compactHeader) 56.dp else 66.dp)
+                .then(if (homeHeader) Modifier.homeHeaderWave(palette.primary) else Modifier)
+                .padding(horizontal = if (compactHeader) 16.dp else gutter, vertical = if (compactHeader) 4.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (canGoBack) {
+                BrandedIconButton(onBack, contentDescription = "Назад") {
+                    AnimatedIcon(LiquidIcons.Back, null, Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+            } else if (title == "NeDotify" || homeHeader) {
+                AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
+            }
+            Text(
+                headerTitle,
+                modifier = Modifier.weight(1f).padding(start = if (title == "NeDotify" || homeHeader) 10.dp else 0.dp),
+                style = when {
+                    compactHeader -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                    headerTitle == "NeDotify" || headerTitle == "Soneth" ->
+                        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    else -> MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                    )
+                },
+                color = palette.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onSearch != null || showProfile) Spacer(Modifier.width(12.dp))
+            if (onSearch != null) {
+                BrandedIconButton(onSearch, contentDescription = searchContentDescription) {
+                    AnimatedIcon(
+                        LiquidIcons.Search,
+                        null,
+                        Modifier.size(23.dp),
+                        tint = if (searchActive) palette.primary else palette.onSurface,
+                    )
+                }
+                if (showProfile) Spacer(Modifier.width(4.dp))
+            }
+            if (showProfile) {
+                val profileContour = brandedContourColor()
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = rememberBrandedIndication(),
+                            role = Role.Button,
+                            onClick = onProfile,
+                        )
+                        .semantics { contentDescription = "Профиль" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .background(palette.surfaceContainerHigh)
+                            .border(1.dp, profileContour, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val initial = profileName.trim().firstOrNull()?.uppercase()
+                        if (initial != null) {
+                            Text(
+                                initial,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.onSurface,
+                            )
+                        } else {
+                            AnimatedIcon(LiquidIcons.Person, null, Modifier.size(20.dp), tint = palette.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            Modifier.testTag("liquid-header").fillMaxWidth()
+                .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .heightIn(min = 56.dp).padding(horizontal = gutter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (canGoBack) IconButton(onBack) { AnimatedIcon(AppIcons.Back, "Назад") }
+            else if (title == "NeDotify") AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
+            Text(title, Modifier.weight(1f).padding(start = if (title == "NeDotify") 8.dp else 0.dp),
+                style = if (title == "NeDotify") MaterialTheme.typography.titleLarge
+                    else MaterialTheme.typography.headlineMedium, color = palette.onBackground)
+            if (showProfile) IconButton(onProfile, Modifier.size(48.dp)
+                .semantics { contentDescription = "Профиль" }) {
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(palette.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center) {
+                    val initial = profileName.trim().firstOrNull()?.uppercase()
+                    if (initial != null) Text(initial, style = MaterialTheme.typography.titleSmall, color = palette.onSurface)
+                    else AnimatedIcon(AppIcons.Person, null, tint = palette.onSurface)
                 }
             }
         }
@@ -154,11 +372,21 @@ private val liquidTabs = listOf(
     Triple(null, "Настройки", AppIcons.Settings),
 )
 
+private val brandedTabs = listOf(
+    Triple(RootTab.HOME, "Главная", LiquidIcons.Home),
+    Triple(RootTab.SEARCH, "Поиск", LiquidIcons.Search),
+    Triple(RootTab.LIBRARY, "Библиотека", LiquidIcons.Library),
+    Triple(null, "Профиль", LiquidIcons.Person),
+)
+
 @Composable
 private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean, onSelect: (RootTab) -> Unit, onSettings: () -> Unit) {
+    val branded = LocalUiStyle.current == UiStyle.Branded
+    val tabs = if (branded) brandedTabs else liquidTabs
     val palette = MaterialTheme.colorScheme
+    val dark = palette.background.luminance() < .4f
     val active = if (settingsSelected) null else selected
-    val target = liquidTabs.indexOfFirst { it.first == active }.toFloat()
+    val target = tabs.indexOfFirst { it.first == active }.toFloat()
     val reducedMotion = LocalReduceMotion.current
     val front = animateFloatAsState(target,
         if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f),
@@ -166,6 +394,48 @@ private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean,
     val rear = animateFloatAsState(target,
         if (reducedMotion) snap() else spring(dampingRatio = .95f, stiffness = 315f),
         label = "chrome-selection-rear")
+    if (branded) {
+        val pillColor = palette.primary.copy(alpha = if (dark) .24f else .15f)
+        val pillBorder = palette.primary.copy(alpha = if (dark) .28f else .22f)
+        val activeTint = if (dark) lerp(palette.onSurface, palette.primary, .24f) else palette.primary
+        val inactiveTint = palette.onSurfaceVariant
+        ChromeGlass(30.dp, Modifier.testTag("liquid-navigation").fillMaxWidth().height(62.dp)) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp)) {
+                val slot = maxWidth / tabs.size
+                val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+                Box(Modifier.fillMaxHeight().width(slot).padding(horizontal = 2.dp, vertical = 2.dp)
+                    .graphicsLayer {
+                        val first = front.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                        val last = rear.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                        val stretch = (abs(first - last) * .8f).coerceAtMost(.4f)
+                        translationX = slot.toPx() * ((first + last) / 2f) * direction
+                        scaleX = 1f + stretch
+                        scaleY = 1f - stretch * .32f
+                    }
+                    .background(pillColor, CircleShape)
+                    .border(1.dp, pillBorder, CircleShape))
+                Row(Modifier.fillMaxSize().selectableGroup()) {
+                    tabs.forEachIndexed { index, (tab, label, icon) ->
+                        val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                        val tint = lerp(inactiveTint, activeTint, selection)
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                            .selectable(
+                                selected = active == tab,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { if (tab == null) onSettings() else onSelect(tab) },
+                            )
+                            .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center) {
+                            AnimatedIcon(icon, null, Modifier.size(24.dp), tint = tint, selected = active == tab)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val rim = remember(palette.primary) {
         Brush.verticalGradient(listOf(palette.primary.copy(alpha = .65f), palette.primary.copy(alpha = .12f)))
     }

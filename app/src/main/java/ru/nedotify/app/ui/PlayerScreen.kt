@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -24,7 +25,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.state.*
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -32,25 +32,83 @@ import androidx.compose.ui.platform.testTag
 
 @Composable
 fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsModel:LyricsViewModel,settings:SettingsViewModel,
-    tab:Int,onTab:(Int)->Unit,onClose:()->Unit={},handleBack:Boolean=true) {
+    tab:Int,onTab:(Int)->Unit,onClose:()->Unit={},handleBack:Boolean=true,
+    findArtist: suspend (String, String) -> CatalogKey?, onOpenArtist: (CatalogKey) -> Unit) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val trackIndex by library.trackIndex.collectAsStateWithLifecycle()
     val lyrics by lyricsModel.lyricsState.collectAsStateWithLifecycle()
     val appearance by settings.appearance.collectAsStateWithLifecycle()
+    val waveActive by playback.waveActive.collectAsStateWithLifecycle()
+    var showWaveDetails by rememberSaveable { mutableStateOf(false) }
     val current=trackIndex[now.id]
-    val queueKeys=remember(now.queue){queueItemKeys(now.queue)}
+    val names = remember(now.artist) {
+        playerArtistSeparator.split(now.artist)
+            .map(RiffTrackIdentity::stripYoutubeTopic)
+            .filter { MusicCatalogRepository.normalizeTagKey(it) !in unknownPlayerArtists }
+            .distinctBy { MusicCatalogRepository.normalizeTagKey(it) }
+    }
+    var artistDialog by remember(now.id, now.artist, tab, handleBack) { mutableStateOf(false) }
+    var selectedArtist by remember(now.id, now.artist, tab, handleBack) { mutableStateOf<String?>(null) }
+    var artistMissing by remember(selectedArtist) { mutableStateOf(false) }
+    fun dismissArtistDialog() {
+        artistDialog = false
+        selectedArtist = null
+    }
+    if (artistDialog && handleBack && tab == 0) {
+        val name = selectedArtist
+        if (name != null) {
+            LaunchedEffect(now.id, now.artist, name) {
+                val key = findArtist(now.id, name)
+                val playing = playback.playback.value
+                if (playing.id != now.id || playing.artist != now.artist) return@LaunchedEffect
+                if (key == null) artistMissing = true
+                else {
+                    dismissArtistDialog()
+                    onOpenArtist(key)
+                }
+            }
+        }
+        LiquidAlertDialog(
+            onDismissRequest = ::dismissArtistDialog,
+            title = { Text(name ?: "Выберите исполнителя") },
+            text = {
+                when {
+                    name == null -> Column {
+                        names.forEach { artist ->
+                            TextButton(onClick = { selectedArtist = artist }, modifier = Modifier.fillMaxWidth()) {
+                                Text(artist)
+                            }
+                        }
+                    }
+                    artistMissing -> Text("Профиль исполнителя не найден")
+                    else -> Text("Загружаем профиль…")
+                }
+            },
+            confirmButton = {
+                WindowAction(::dismissArtistDialog, closeOnClick = true) {
+                    Text(if (artistMissing) "Закрыть" else "Отмена")
+                }
+            },
+        )
+    }
     val tabState=rememberSaveableStateHolder()
     LaunchedEffect(now.id,tab){if(tab==2 && now.id.isNotBlank())lyricsModel.loadLyrics()}
-    BackHandler(handleBack && tab!=0){onTab(0)}
-    LiquidSwap(tab,Modifier.fillMaxSize(),label="player-section",direction={from,to->if(to>from)1 else -1}) { page ->
+    val motion = rememberLiquidBackTransition(tab, 0, handleBack, "player-section", onBack = { onTab(0) })
+    motion.LiquidSwap(tab, Modifier.fillMaxSize(), direction = { from, to -> to.compareTo(from) }) { page ->
         tabState.SaveableStateProvider(page) {
             if(page==0) {
                 LiquidPlayerContent(now, current?.favorite, current?.let { track -> { library.favorite(track) } },
                     playback::shuffle,playback::previous,playback::toggle,playback::next,playback::repeat,
                     onQueue={onTab(1)},onLyrics={onTab(2)},onClose=onClose,
-                    timeline={PlayerTimeline(playback,now.id,now.duration)},sourceLabel=current?.source?.let {source->
-                        when(source){"local"->"На устройстве";"soundcloud"->"SoundCloud";"youtube"->"YouTube Music · экспериментально";else->source}
-                    }, onSwipePrevious=playback::previousTrack)
+                    timeline={PlayerTimeline(playback,now.id,now.duration,now.playing && !now.buffering)},
+                    sourceLabel=playerSourceLabel(current?.source, now.id, LocalPlayerFrost.current != null),
+                    onSwipePrevious=playback::previousTrack,
+                    onArtistClick = if (handleBack && now.id.isNotBlank() && names.isNotEmpty()) {
+                        {
+                            selectedArtist = names.singleOrNull()
+                            artistDialog = true
+                        }
+                    } else null)
             } else if(page==2) {
                 val position=playback.positionMs.collectAsStateWithLifecycle()
                 val atmosphere=rememberCoverAtmosphere(now.artwork,appearance.offline)
@@ -61,20 +119,26 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
             } else Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
                 Row(Modifier.fillMaxWidth().heightIn(min=62.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
                     PlayerIconButton({onTab(0)}){AnimatedIcon(AppIcons.Back,"К плееру")}
-                    Text("Очередь",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+                    Text(if (waveActive) "Моя волна" else "Очередь",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                     PlayerIconButton({onTab(2)},enabled=now.id.isNotBlank()) {
                         AnimatedIcon(AppIcons.Lyrics,"Открыть текст")
                     }
                     PlayerIconButton(onClose){AnimatedIcon(AppIcons.Close,"Свернуть плеер")}
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    if(now.queue.isEmpty())item {EmptyState("Очередь пуста","Выберите трек в библиотеке или поиске")}
-                    if(now.queue.size>1)item(key="clear-queue") {TextButton(playback::clearQueue){Text("Очистить очередь, оставив текущий трек")}}
-                    itemsIndexed(now.queue,key={index,_->queueKeys[index]}) {index,item->
+                if (waveActive || now.queue.any { it.waveTrace != null }) Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Почему выбран трек", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(showWaveDetails, { showWaveDetails = it }, Modifier.semantics { contentDescription = "Отладка волны" })
+                }
+                PlaybackQueueList(now, Modifier.weight(1f), handleBack && tab == page,
+                    playback::snapshotForScroll, playback::clearQueue) { index, item, itemKey ->
                         val active=index==now.activeIndex
                         var menu by remember {mutableStateOf(false)}
-                        val highlight by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha=if(active).09f else 0f),tween(260,easing=LiquidEase),label="queue-highlight")
-                        Row(Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).fillMaxWidth().heightIn(min=76.dp).semantics {selected=active}
+                        val reduced = LocalReduceMotion.current
+                        val highlight by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha=if(active).09f else 0f),
+                            if (reduced) snap() else tween(260, easing = LiquidEase), label = "queue-highlight")
+                        Row(liquidItemMotion().fillMaxWidth().heightIn(min=76.dp).semantics {selected=active}
                             .background(highlight,
                                 androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).clickable(onClickLabel="Слушать "+item.title){playback.queueIndex(index)}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -90,20 +154,39 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                                     (item.durationMs.takeIf {it>0}?:trackIndex[item.id]?.durationMs)?.takeIf {it>0}?.let {
                                         Text(clock(it),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    if (showWaveDetails) item.waveTrace?.let { trace ->
+                                        Text(trace, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                             Box {
                                 IconButton({menu=true},Modifier.size(48.dp)){AnimatedIcon(AppIcons.More,"Действия в очереди: "+item.title)}
+                                fun currentQueueIndex() = queueItemKeys(playback.playback.value.queue).indexOf(itemKey)
                                 LiquidMenu(menu,{menu=false}) {
                                     LiquidMenuHeader(item.title, item.artist, artwork = item.artwork)
-                                    LiquidMenuAction("Выше", {menu=false;playback.moveQueueItem(index,index-1)}, AppIcons.ArrowUp, enabled = index>0)
-                                    LiquidMenuAction("Ниже", {menu=false;playback.moveQueueItem(index,index+1)}, AppIcons.ArrowDown, enabled = index<now.queue.lastIndex)
+                                    if (waveActive) trackIndex[item.id]?.let { track ->
+                                        LiquidMenuAction("Не рекомендовать в волне", { menu = false; library.dislikeForWave(track) },
+                                            AppIcons.Remove, closeOnClick = true)
+                                    }
+                                    LiquidMenuAction("Выше", {
+                                        val from = currentQueueIndex()
+                                        menu = false
+                                        playback.moveQueueItem(from, from - 1)
+                                    }, AppIcons.ArrowUp, enabled = index > 0, closeOnClick = true)
+                                    LiquidMenuAction("Ниже", {
+                                        val from = currentQueueIndex()
+                                        menu = false
+                                        playback.moveQueueItem(from, from + 1)
+                                    }, AppIcons.ArrowDown, enabled = index < now.queue.lastIndex, closeOnClick = true)
                                     LiquidMenuDivider()
-                                    LiquidMenuAction("Убрать из очереди", {menu=false;playback.removeQueueItem(index)}, AppIcons.Remove, destructive = true)
+                                    LiquidMenuAction("Убрать из очереди", {
+                                        menu = false
+                                        playback.removeQueueItem(currentQueueIndex())
+                                    }, AppIcons.Remove, destructive = true, closeOnClick = true)
                                 }
                             }
                         }
-                    }
                 }
                 LiquidReveal(now.error!=null) {Text(now.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite}.padding(vertical=6.dp))}
@@ -111,6 +194,46 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
             }
         }
     }
+}
+
+@Composable
+internal fun PlaybackQueueList(
+    now: NowPlaying,
+    modifier: Modifier,
+    restoreScroll: Boolean,
+    latestPlayback: () -> NowPlaying?,
+    onClear: () -> Unit,
+    trackRow: @Composable LazyItemScope.(index: Int, item: QueueRow, key: String) -> Unit,
+) {
+    val list = rememberLazyListState()
+    val keys = remember(now.queue) { queueItemKeys(now.queue) }
+    val scroll = Modifier.restorePlayingRow(list, restoreScroll, 76.dp) {
+        latestPlayback()?.takeIf { it.queue === now.queue }?.let { latest ->
+            if (latest.activeIndex in latest.queue.indices) {
+                latest.activeIndex + if (latest.queue.size > 1) 1 else 0
+            } else -1
+        }
+    }
+    LazyColumn(modifier.fillMaxWidth().then(scroll), state = list,
+        contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (now.queue.isEmpty()) item { EmptyState("Очередь пуста", "Выберите трек в библиотеке или поиске") }
+        if (now.queue.size > 1) item(key = "clear-queue") {
+            TextButton(onClear) { Text("Очистить очередь, оставив текущий трек") }
+        }
+        itemsIndexed(now.queue, key = { index, _ -> keys[index] }) { index, item ->
+            trackRow(index, item, keys[index])
+        }
+    }
+}
+
+private val playerArtistSeparator = Regex("(?i)[,;]|\\s+(?:feat(?:uring)?\\.?|ft\\.?)\\s+")
+private val unknownPlayerArtists = setOf("", "неизвестный исполнитель", "unknown artist", "<unknown>")
+
+private fun playerSourceLabel(source: String?, id: String, frosted: Boolean): String? {
+    val provider = source ?: id.substringBefore(':').takeIf { frosted && ':' in id } ?: return null
+    val resolvedId = id.substringAfter(':', "")
+    val label = CommonSourceUtils.sourceLabel(provider, resolvedId)
+    return if (provider == "youtube") "$label · экспериментально" else label
 }
 
 @Composable
@@ -165,15 +288,22 @@ internal fun rememberReducedMotion():Boolean {
 
 /** Only the timeline subscribes to the position poll, so a tick never rebuilds artwork/queue. */
 @Composable
-private fun PlayerTimeline(model:PlaybackConnection,trackId:String,durationMs:Long) {
+private fun PlayerTimeline(model:PlaybackConnection,trackId:String,durationMs:Long,playing:Boolean) {
     val position by model.positionMs.collectAsStateWithLifecycle()
-    PlayerTimelineContent(trackId,position,durationMs,model::seek,flatTrack = true)
+    PlayerTimelineContent(trackId,position,durationMs,model::seek,flatTrack = true,playing = playing)
 }
 
 /** Thin visible track, broad native Slider hit target, and acknowledgement-safe scrub state. */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun PlayerTimelineContent(trackId:String,position:Long,durationMs:Long,onSeek:(Long)->Unit,flatTrack:Boolean=false) {
+internal fun PlayerTimelineContent(
+    trackId: String,
+    position: Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    flatTrack: Boolean = false,
+    playing: Boolean = false,
+) {
     val duration=durationMs.coerceAtLeast(0)
     var scrub by rememberSaveable(trackId) {mutableStateOf<Float?>(null)}
     var pending by rememberSaveable(trackId) {mutableStateOf<Long?>(null)}
@@ -195,6 +325,25 @@ internal fun PlayerTimelineContent(trackId:String,position:Long,durationMs:Long,
     }
     val sliderModifier = Modifier.fillMaxWidth().height(48.dp)
         .semantics { contentDescription = "Позиция воспроизведения" }
+    val frost = LocalPlayerFrost.current
+    if (flatTrack && frost != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val timeStyle = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+            Text(clock(shown), style = timeStyle, color = frost.ink, maxLines = 1)
+            key(trackId) {
+                val smooth = playing && scrub == null && pending == null &&
+                    !LocalReduceMotion.current && !frost.lightweight
+                val animated = rememberAnimatedPosition(trackId, shown, smooth)
+                FullPlayerSlider(shown.toFloat(), { scrub = it }, range,
+                    Modifier.weight(1f).height(48.dp).semantics { contentDescription = "Позиция воспроизведения" },
+                    enabled = duration > 0, onValueChangeFinished = seek,
+                    visualValue = { if (smooth) animated.value else shown.toFloat() })
+            }
+            Text(if (duration > 0) clock(duration) else "—:—", style = timeStyle, color = frost.ink, maxLines = 1)
+        }
+        return
+    }
     // Keep the seek touch target tall while placing the time labels next to the visible track.
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (flatTrack) (-12).dp else 0.dp)) {
         if (flatTrack) {

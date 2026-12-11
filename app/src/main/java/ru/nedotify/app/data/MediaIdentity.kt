@@ -22,13 +22,20 @@ import java.util.Locale
  *    different recording can never be served from another track's bytes.
  */
 private val authQueryKeys = setOf(
-    "expires", "expire", "policy", "signature", "key-pair-id", "sig", "lsig", "spc", "sparams", "lsparams"
+    "expires", "expire", "policy", "signature", "key-pair-id", "sig", "lsig", "spc", "sparams", "lsparams",
+    "extra", "hash", "s", "token", "hdnts", "hmac", "verify", "md5", "token_hash"
+)
+
+/** Stable resource identity query parameters retained for googlevideo.com URLs. */
+private val googleVideoIdentityKeys = setOf(
+    "id", "itag", "mime", "lmt", "clen", "source", "sq", "range"
 )
 
 /** The hosts whose authentication parameters are dropped from the identity. */
 private val signedQueryHosts = listOf("sndcdn.com", "*.sndcdn.com", "scdn.co", "*.scdn.co",
     "soundcloud.cloud", "*.soundcloud.cloud", "media-streaming.soundcloud.cloud",
-    "*.media-streaming.soundcloud.cloud", "googlevideo.com", "*.googlevideo.com")
+    "*.media-streaming.soundcloud.cloud", "googlevideo.com", "*.googlevideo.com",
+    "vkuseraudio.net", "*.vkuseraudio.net")
 
 /** The Yandex CDN signs the *path*: `/get-mp3/<signature>/<timestamp>/<file>`. */
 private val signedPath = Regex("^(/get-mp3/)([^/]+)/(\\d+)(/.*)?$")
@@ -51,16 +58,29 @@ private fun matchesAnyRule(host: String, rules: List<String>) = rules.any { rule
 fun mediaIdentity(url: String, normaliseSignedPath: Boolean = true): String {
     val uri = runCatching { URI(url) }.getOrNull() ?: return url
     val host = uri.host.orEmpty().lowercase(Locale.ROOT)
+    val isGoogleVideo = MediaUrlPolicy.hostAllowed(host, "youtube")
     val known = matchesAnyRule(host, signedQueryHosts)
-    val query = uri.rawQuery?.split('&')
-        ?.filterNot { known && it.substringBefore('=').lowercase(Locale.ROOT) in authQueryKeys }
-        ?.joinToString("&").orEmpty()
+    val rawParams = uri.rawQuery?.split('&')?.filter(String::isNotEmpty).orEmpty()
+    val query = when {
+        isGoogleVideo -> rawParams
+            .filter { it.substringBefore('=').lowercase(Locale.ROOT) in googleVideoIdentityKeys }
+            .sortedWith(compareBy({ it.substringBefore('=').lowercase(Locale.ROOT) }, { it }))
+            .joinToString("&")
+        known -> rawParams
+            .filterNot { it.substringBefore('=').lowercase(Locale.ROOT) in authQueryKeys }
+            .joinToString("&")
+        else -> uri.rawQuery.orEmpty()
+    }
     val path = uri.rawPath.orEmpty()
     val normalised = if (normaliseSignedPath && MediaUrlPolicy.hostAllowed(host, "yandex"))
         signedPath.matchEntire(path)?.let {
             it.groupValues[1] + "{signature}/{timestamp}" + it.groupValues[4]
         } ?: path else path
-    val authority = uri.rawAuthority.orEmpty().substringAfterLast('@')
+    val authority = if (isGoogleVideo) {
+        if (uri.port != -1) "googlevideo.com:${uri.port}" else "googlevideo.com"
+    } else {
+        uri.rawAuthority.orEmpty().substringAfterLast('@')
+    }
     val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
     return scheme + "://" + authority + normalised + (if (query.isBlank()) "" else "?$query")
 }

@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Instant
+import java.time.YearMonth
 import java.time.ZoneId
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
@@ -28,6 +29,116 @@ class ListeningReportsDaoTest {
             InstrumentationRegistry.getInstrumentation().targetContext, LibraryDatabase::class.java).build()
     }
     @After fun close() { database.close() }
+
+    @Test fun annualTotalsUseMeasuredSessionsAndUpdateAfterRestoreOrDeletion() = runBlocking {
+        val dao = database.library()
+        val track = Track("soundcloud:1", "Трек", artist = "Артист", source = "soundcloud", sourceId = "1",
+            importedPlayCount = 500)
+        val other = track.copy(id = "soundcloud:2", sourceId = "2", artist = " артист ")
+        val yearStart = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()
+        val session = ListeningSession("same", track.id, yearStart, 60_000, false)
+        val backup = LibraryBackup("annual-local", now, listOf(track, other), emptyList(), listOf(session, session.copy(
+            id = "other", trackId = other.id, listenedMs = 30_000)))
+        dao.restoreBackup(backup, "annual-local")
+        dao.restoreBackup(backup, "annual-local")
+        dao.putSession(session.copy(listenedMs = 90_000, completed = true))
+        dao.putSession(ListeningSession("orphan", "missing", yearStart + 1, 10_000, false))
+        dao.putSession(ListeningSession("prev", track.id, yearStart - 1, 40_000, false))
+        dao.putSession(ListeningSession("zero", track.id, yearStart, 0, true))
+        dao.putSession(ListeningSession("future", track.id, now + 1, 900_000, true))
+
+        val reports = ListeningReports(dao)
+        val report = reports.observeYear(2025, zone) { now }.first()
+        assertEquals(2024..2026, report.availableYears)
+        assertEquals(ReportTotals(130_000, 3, 1, 3), report.totals)
+        assertEquals(130_000L, report.months.first().listenedMs)
+        assertEquals(130_000L, report.months.sumOf { it.listenedMs })
+        assertEquals(1, report.activeDays)
+        assertEquals(1, report.longestStreak?.days)
+        assertEquals(listOf(RankedArtist("Артист", 120_000L, 2)), report.topArtists)
+        assertEquals(listOf(track.id, other.id), report.topTracks.map { it.track.id })
+        assertEquals(0L, dao.annualReport(null, now, zone).totals.totalMs)
+        dao.deleteTrack(track.id)
+        assertEquals(40_000L, dao.annualReport(2025, now, zone).totals.totalMs)
+        assertEquals(2025..2026, dao.annualReport(2025, now, zone).availableYears)
+    }
+
+    @Test fun annualLeapYearKeepsMonthBucketsConsistentOnLargeHistory() = runBlocking {
+        val dao = database.library()
+        val track = Track("large", "Трек", source = "local")
+        dao.put(track)
+        val first = Instant.parse("2024-01-01T00:00:00Z").toEpochMilli()
+        dao.putSessions(List(20_000) { index ->
+            ListeningSession("large-$index", track.id, first + (index % 366) * 86_400_000L, 1_000, false)
+        })
+        val report = dao.annualReport(2024, now, zone)
+        assertEquals(366, report.activeDays)
+        assertEquals(366, report.longestStreak?.days)
+        assertEquals(report.totals.totalMs, report.months.sumOf { it.listenedMs })
+        assertEquals(20_000, report.totals.sessions)
+        assertTrue(report.months.all { it.status == MonthStatus.COMPLETE })
+    }
+
+    @Test fun monthlyRecapUsesLocalCalendarBoundariesAndKeepsEmptyMonthsEmpty() = runBlocking {
+        val dao = database.library()
+        val first = Track("month-first", "Первый", artist = "Один", source = "local", importedPlayCount = 100)
+        val second = Track("month-second", "Второй", artist = "Другой", source = "local")
+        dao.putAll(listOf(first, second))
+        val localZone = ZoneId.of("Europe/Moscow")
+        val february = YearMonth.of(2024, 2)
+        val start = february.atDay(1).atStartOfDay(localZone).toInstant().toEpochMilli()
+        val end = february.plusMonths(1).atDay(1).atStartOfDay(localZone).toInstant().toEpochMilli()
+        val evaluationTime = end + 86_400_000
+        dao.putSessions(listOf(
+            ListeningSession("previous-month", first.id, start - 1, 200_000, true),
+            ListeningSession("first-day", first.id, start, 21_000, false),
+            ListeningSession("leap-day", second.id, end - 1, 45_000, true),
+            ListeningSession("next-month", first.id, end, 100_000, true),
+            ListeningSession("silent", second.id, start, 0, true),
+            ListeningSession("future", second.id, evaluationTime + 1, 900_000, true),
+        ))
+
+        val reports = ListeningReports(dao)
+        val report = reports.observeMonth(null, localZone) { evaluationTime }.first()
+        assertEquals(february, report.month)
+        assertEquals(february.minusMonths(1), report.firstAvailableMonth)
+        assertEquals(ReportTotals(66_000, 2, 1, 2), report.totals)
+        assertEquals(29, report.daily.size)
+        assertEquals(45_000L, report.daily.last().listenedMs)
+        assertEquals(2, report.activeDays)
+        assertEquals(listOf(second.id, first.id), report.topTracks.map { it.track.id })
+        assertEquals(listOf("Другой", "Один"), report.topArtists.map { it.name })
+
+        val current = dao.monthlyReport(february.plusMonths(1), evaluationTime, localZone)
+        assertEquals(100_000L, current.totals.totalMs)
+        assertEquals(2, current.daily.size)
+        val emptyApril = february.plusMonths(2)
+        val may = emptyApril.plusMonths(1).atDay(1).atStartOfDay(localZone).toInstant().toEpochMilli()
+        val empty = dao.monthlyReport(null, may, localZone)
+        assertEquals(emptyApril, empty.month)
+        assertEquals(0L, empty.totals.totalMs)
+        assertTrue(empty.topTracks.isEmpty())
+    }
+
+    @Test fun compactSummaryCountsActualListeningAndNormalizesKnownArtists() = runBlocking {
+        val dao = database.library()
+        val a = Track("artist-a", "Один", artist = "Артист", source = "local")
+        val same = a.copy(id = "same-artist", artist = " артист ")
+        val other = a.copy(id = "other", artist = "Другой")
+        val unknown = a.copy(id = "unknown", artist = "Неизвестный исполнитель")
+        dao.putAll(listOf(a, same, other, unknown))
+        listOf(
+            ListeningSession("first", a.id, now - 1, 1000, true),
+            ListeningSession("repeat", a.id, now - 1, 2000, false),
+            ListeningSession("same", same.id, now, 3000, false),
+            ListeningSession("other", other.id, now, 4000, false),
+            ListeningSession("unknown", unknown.id, now, 5000, false),
+            ListeningSession("future", a.id, now + 1, 6000, true),
+            ListeningSession("zero", "silent", now, 0, true),
+        ).forEach { dao.putSession(it) }
+
+        assertEquals(ListeningSummary(15_000, 4, 2), dao.listeningSummary(now))
+    }
 
     @Test fun liveReportIncludesNewSessionsWithoutMinuteResubscriptionButStillExcludesFutureRows()=runBlocking<Unit> {
         val dao=database.library();val track=Track("live-report","Live",source="local")

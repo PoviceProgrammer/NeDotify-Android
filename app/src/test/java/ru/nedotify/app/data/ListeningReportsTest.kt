@@ -10,6 +10,37 @@ class ListeningReportsTest {
     private val utc = ZoneId.of("UTC")
     private fun time(value: String) = Instant.parse(value).toEpochMilli()
     private val now = time("2026-10-18T12:00:00Z")
+
+    @Test fun annualWindowIncludesLeapDayAndEndsAtNextLocalNewYear() {
+        val zone = ZoneId.of("Europe/Berlin")
+        val window = ReportCalendar.yearWindow(2024, now, zone)
+        assertEquals(time("2023-12-31T23:00:00Z"), window.startInclusive)
+        assertEquals(time("2024-12-31T23:00:00Z") - 1, window.endInclusive)
+        assertEquals(366, window.days.size)
+        assertTrue(window.days.any { it.date == LocalDate.of(2024, 2, 29) })
+        val spring = window.days.indexOfFirst { it.date == LocalDate.of(2024, 3, 31) }
+        assertEquals(23 * 3_600_000L, window.days[spring + 1].startInclusive - window.days[spring].startInclusive)
+    }
+
+    @Test fun annualChartMarksFutureMonthsAndKeepsEarliestTiedPeakAndStreak() {
+        val current = time("2026-04-04T10:00:00Z")
+        val window = ReportCalendar.yearWindow(2026, current, utc)
+        val january = LocalDate.of(2026, 1, 1)
+        val days = listOf(january, january.plusDays(1), january.plusMonths(2), january.plusMonths(2).plusDays(1))
+            .map { ReportDaySum(it.toEpochDay(), 10_000) }
+        val report = annualListeningReport(2024..2026, window, ReportTotals(40_000, 4, 1, 2),
+            days, emptyList(), emptyList())
+        assertEquals(current, window.endInclusive)
+        assertEquals(12, report.months.size)
+        assertEquals(4, report.activeDays)
+        assertEquals(report.totals.totalMs, report.months.sumOf { it.listenedMs })
+        assertEquals(java.time.Month.JANUARY, report.peakMonth?.month)
+        assertEquals(ListeningStreak(january, january.plusDays(1)), report.longestStreak)
+        assertEquals(MonthStatus.COMPLETE, report.months[1].status)
+        assertEquals(0L, report.months[1].listenedMs)
+        assertEquals(MonthStatus.IN_PROGRESS, report.months[3].status)
+        assertEquals(MonthStatus.FUTURE, report.months[4].status)
+    }
     private fun snapshot(
         total: Long = 0,
         previous: Long? = null,

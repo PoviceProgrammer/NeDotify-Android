@@ -210,7 +210,7 @@ class SecureProviderStore internal constructor(
 ):ProviderSecretStore {
     constructor(context:Context,alias:String="nedotify.provider-secrets.v1"):
         this(File(context.noBackupFilesDir,"provider-secrets"),ProviderSecretCipher(AndroidProviderKeyStore(),alias))
-    private val allowed=setOf("spotify_config","spotify_token","spotify_pending","yandex_token","yandex_user")
+    private val allowed=setOf("spotify_config","spotify_token","spotify_pending","yandex_token","yandex_user","lastfm_key")
     private fun file(key:String):SecretRecordFile {
         require(key in allowed)
         if(!directory.isDirectory && !directory.mkdirs())throw SourceFailure("Не удалось открыть защищённое хранилище")

@@ -4,13 +4,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.CatalogPlaylist
@@ -28,25 +32,56 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
     onPauseImport:()->Unit = {},onResumeImport:()->Unit = {},onDiscardImport:()->Unit = {}) {
     if(state.provider.isBlank())return
     val working=state.busy || state.importing
+    val focus = LocalFocusManager.current
+    val isVk = state.provider == "vk"
+    val providerLabel = when (state.provider) {
+        "spotify" -> "Spotify"
+        "yandex" -> "Яндекс Музыка"
+        "vk" -> "VK Музыка"
+        else -> state.provider
+    }
     NeDotifyDialog(onDismiss) {
         WindowPanel(Modifier.widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(.94f)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     BrandedIconButton(onDismiss,contentDescription="Закрыть коллекцию"){AnimatedIcon(AppIcons.Back,null)}
                     Column(Modifier.weight(1f)) {
-                        Text(if(state.provider=="spotify")"Spotify" else "Яндекс Музыка",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                        Text(providerLabel,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                         LiquidSwap(state.title,label="catalog-title") { title ->
                     WindowTitle { Text(title,maxLines=1,overflow=TextOverflow.Ellipsis) }
                         }
                     }
                 }
-                BrandedField(state.query,onQuery,enabled=!working,singleLine=true,label={Text("Трек или исполнитель")},
-                    trailingIcon={BrandedIconButton(onSearch,enabled=!working && state.query.isNotBlank(),contentDescription="Искать в сервисе"){AnimatedIcon(AppIcons.Search,null)}},modifier=Modifier.fillMaxWidth())
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    BrandedOutlinedButton(onPlaylists,enabled=!working){Text("Плейлисты")}
-                    BrandedOutlinedButton(onLiked,enabled=!working){Text("Избранное")}
+                BrandedField(
+                    state.query,
+                    onQuery,
+                    enabled = !working,
+                    singleLine = true,
+                    label = { Text(if (isVk) "Ссылка на плейлист или профиль VK" else "Трек или исполнитель") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        if (!working && state.query.isNotBlank()) {
+                            focus.clearFocus()
+                            onSearch()
+                        }
+                    }),
+                    trailingIcon = {
+                        BrandedIconButton(
+                            { focus.clearFocus(); onSearch() },
+                            enabled = !working && state.query.isNotBlank(),
+                            contentDescription = if (isVk) "Загрузить по ссылке VK" else "Искать в сервисе",
+                        ) { AnimatedIcon(AppIcons.Search, null) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!isVk) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        BrandedOutlinedButton(onPlaylists,enabled=!working){Text("Плейлисты")}
+                        BrandedOutlinedButton(onLiked,enabled=!working){Text("Избранное")}
+                    }
                 }
                 if(state.provider=="spotify")Text("При запуске будет найдено совпадение в SoundCloud или YouTube. Версия записи может отличаться; неточные совпадения не добавляются.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(isVk)Text("Публичные плейлисты и аудио без входа в аккаунт. При воспроизведении используется доступный поток VK или совпадение в SoundCloud / YouTube / LMusic.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 LiquidReveal(working) {BrandedLinearProgress(null,Modifier.fillMaxWidth())}
                 LiquidReveal(state.progress.isNotBlank()) {Text(state.progress,style=MaterialTheme.typography.bodySmall,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
@@ -63,18 +98,27 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
                 }}
                 LiquidReveal(state.error!=null) {Text(state.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
-                if(state.tracks.isNotEmpty())WindowAction(onImport,enabled=!working && !state.importPaused,primary=true){Text("Импортировать список · ${state.tracks.size}")}
+                LiquidSwap(state.tracks.size, label = "catalog-import-action",
+                    contentKey = { it > 0 }, motion = { _, _ -> LiquidTransition.Fade }, resize = true) { count ->
+                    if (count > 0) WindowAction(onImport, enabled = state.tracks.isNotEmpty() && !working && !state.importPaused,
+                        primary = true) { Text("Импортировать список · $count") }
+                }
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(state.playlists.distinctBy {it.key},key={"playlist:${it.key}"}) {playlist->
                         ListItem(headlineContent={Text(playlist.title,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text("${playlist.count} треков")},
-                            modifier=Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut).clickable(enabled=!working){onPlaylist(playlist)})
+                            modifier=liquidItemMotion().clickable(enabled=!working){onPlaylist(playlist)})
                     }
                     items(state.tracks.distinctBy {it.key},key={"track:${it.key}"}) {track->
                         ListItem(headlineContent={Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                            trailingContent={BrandedIconButton({onPlay(track)},enabled=!working,contentDescription=if(state.provider=="spotify")"Найти и воспроизвести" else "Воспроизвести"){AnimatedIcon(AppIcons.Play,null)}},modifier=Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut))
+                            trailingContent={BrandedIconButton({onPlay(track)},enabled=!working,contentDescription=if(state.provider=="spotify")"Найти и воспроизвести" else "Воспроизвести"){AnimatedIcon(AppIcons.Play,null)}},modifier=liquidItemMotion())
                     }
                     if(!working && state.tracks.isEmpty() && state.playlists.isEmpty() && state.error==null)item {
-                        Text(if(state.hasSearched)"В этом списке треки не найдены. Попробуйте поиск или откройте другой список." else "Откройте плейлисты, избранное или найдите музыку.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(16.dp))
+                        val emptyHint = when {
+                            isVk -> "Вставьте публичную ссылку на плейлист, альбом или аудио профиля VK."
+                            state.hasSearched -> "В этом списке треки не найдены. Попробуйте поиск или откройте другой список."
+                            else -> "Откройте плейлисты, избранное или найдите музыку."
+                        }
+                        Text(emptyHint,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(16.dp))
                     }
                 }
             }

@@ -1,5 +1,14 @@
 package ru.nedotify.app.data
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -98,5 +107,176 @@ class CatalogProvidersTest {
         assertEquals(candidate, ResolutionIdentity.admitted(source, listOf(candidate)))
         assertNull(ResolutionIdentity.admitted(source, listOf(candidate.copy(artist = "Charlie"))))
         assertNull(ResolutionIdentity.admitted(source, listOf(candidate.copy(title = "Sky High (Live)"))))
+    }
+
+    @Test fun `AUD-017 yandex playlist and favorites skip podcasts and empty-artist items but still fail on missing api rows`(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store = object : ProviderSecretStore {
+                private val values = mutableMapOf("yandex_token" to YandexCredential("ya-secret", "123", "User").json())
+                override fun read(key: String) = values[key]
+                override fun write(key: String, value: String) { values[key] = value }
+                override fun remove(key: String) { values.remove(key) }
+            }
+            val endpoints = ProviderEndpoints(
+                server.url("/spotify/"), server.url("/token"), server.url("/authorize"), server.url("/yandex/"),
+            )
+            val connections = ProviderConnections(store, OkHttpClient(), endpoints)
+
+            // 1. Playlist with embedded podcast, unembedded empty-artist track fetched via POST tracks, and valid music tracks.
+            val playlistBody = JSONObject().put("result", JSONObject()
+                .put("title", "Mix")
+                .put("trackCount", 4)
+                .put("tracks", JSONArray()
+                    .put(JSONObject().put("id", "101").put("track", JSONObject()
+                        .put("id", 101).put("title", "Song One").put("durationMs", 180000)
+                        .put("artists", JSONArray().put(JSONObject().put("name", "Artist A")))))
+                    .put(JSONObject().put("id", "102").put("track", JSONObject()
+                        .put("id", 102).put("type", "podcast-episode").put("title", "Episode 1")))
+                    .put(JSONObject().put("id", "103"))
+                    .put(JSONObject().put("id", "104"))
+                ))
+            server.enqueue(MockResponse().setBody(playlistBody.toString()))
+            val fetchedTracks = JSONObject().put("result", JSONArray()
+                .put(JSONObject().put("id", 103).put("title", "No Artist Track").put("artists", JSONArray()))
+                .put(JSONObject().put("id", 104).put("title", "Song Two").put("durationMs", 200000)
+                    .put("artists", JSONArray().put(JSONObject().put("name", "Artist B")))))
+            server.enqueue(MockResponse().setBody(fetchedTracks.toString()))
+
+            val playlist = connections.yandex.playlistTracks("123:77")
+            assertEquals(listOf("101", "104"), playlist.map { it.id })
+
+            // 2. Liked tracks with a podcast-episode returned in POST tracks succeeds while dropping only the podcast.
+            val likedRoot = JSONObject().put("result", JSONObject().put("library", JSONObject()
+                .put("tracks", JSONArray()
+                    .put(JSONObject().put("id", "201"))
+                    .put(JSONObject().put("id", "202")))))
+            server.enqueue(MockResponse().setBody(likedRoot.toString()))
+            val likedDetails = JSONObject().put("result", JSONArray()
+                .put(JSONObject().put("id", 201).put("type", "podcast").put("title", "Podcast Show"))
+                .put(JSONObject().put("id", 202).put("title", "Liked Song").put("durationMs", 190000)
+                    .put("artists", JSONArray().put(JSONObject().put("name", "Artist C")))))
+            server.enqueue(MockResponse().setBody(likedDetails.toString()))
+
+            val liked = connections.yandex.likedTracks()
+            assertEquals(listOf("202"), liked.map { it.id })
+
+            // 3. Genuine missing ID from API (neither embedded unsupported nor present in POST result) still throws.
+            server.enqueue(MockResponse().setBody(likedRoot.toString()))
+            val incompleteDetails = JSONObject().put("result", JSONArray()
+                .put(JSONObject().put("id", 202).put("title", "Liked Song").put("durationMs", 190000)
+                    .put("artists", JSONArray().put(JSONObject().put("name", "Artist C")))))
+            server.enqueue(MockResponse().setBody(incompleteDetails.toString()))
+
+            assertThrows(SourceFailure::class.java) { runBlocking { connections.yandex.likedTracks() } }
+        }
+    }
+
+    @Test fun `AUD-062 allowPartial caps large Spotify and Yandex collections at 1000 items with truncated flag`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store = object : ProviderSecretStore {
+                private val values = mutableMapOf(
+                    "spotify_config" to "a".repeat(32),
+                    "spotify_token" to ProviderToken("sp-access", "sp-refresh", 9_999_999_999_999L).json(),
+                    "yandex_token" to YandexCredential("ya-secret", "123", "User").json(),
+                )
+                override fun read(key: String) = values[key]
+                override fun write(key: String, value: String) { values[key] = value }
+                override fun remove(key: String) { values.remove(key) }
+            }
+            val endpoints = ProviderEndpoints(
+                server.url("/spotify/"), server.url("/token"), server.url("/authorize"), server.url("/yandex/"),
+            )
+            val connections = ProviderConnections(store, OkHttpClient(), endpoints)
+
+            // Enqueue 20 pages of 50 Spotify playlist tracks where page 20 still reports next != null.
+            for (page in 0 until 20) {
+                val items = JSONArray()
+                repeat(50) { idx ->
+                    val global = page * 50 + idx
+                    val id = global.toString().padStart(22, 'a')
+                    items.put(JSONObject().put("track", JSONObject()
+                        .put("id", id)
+                        .put("name", "Track $global")
+                        .put("type", "track")
+                        .put("duration_ms", 180000)
+                        .put("artists", JSONArray().put(JSONObject().put("name", "Artist")))))
+                }
+                server.enqueue(MockResponse().setBody(JSONObject()
+                    .put("items", items)
+                    .put("total", 1200)
+                    .put("next", "https://api.spotify.com/v1/next").toString()))
+            }
+
+            val spotifyCollection = connections.spotify.playlistTracksCollection("b".repeat(22), allowPartial = true)
+            assertEquals(1000, spotifyCollection.items.size)
+            assertTrue(spotifyCollection.truncated)
+            assertEquals(1200, spotifyCollection.totalCount)
+
+            // Yandex 1050-track embedded playlist with allowPartial = true keeps first 1000 and marks truncated.
+            val yandexRows = JSONArray()
+            repeat(1050) { idx ->
+                val id = (1000 + idx).toString()
+                yandexRows.put(JSONObject().put("id", id).put("track", JSONObject()
+                    .put("id", 1000 + idx)
+                    .put("title", "YaTrack $idx")
+                    .put("durationMs", 180000)
+                    .put("artists", JSONArray().put(JSONObject().put("name", "YaArtist")))))
+            }
+            val yandexPlaylist = JSONObject().put("result", JSONObject()
+                .put("title", "Huge")
+                .put("trackCount", 1050)
+                .put("tracks", yandexRows))
+            server.enqueue(MockResponse().setBody(yandexPlaylist.toString()))
+            val yandexCollection = connections.yandex.playlistTracksCollection("123:88", allowPartial = true)
+            assertEquals(1000, yandexCollection.items.size)
+            assertTrue(yandexCollection.truncated)
+
+            // Strict call still throws above 1000.
+            server.enqueue(MockResponse().setBody(yandexPlaylist.toString()))
+            assertThrows(SourceFailure::class.java) { runBlocking { connections.yandex.playlistTracks("123:88") } }
+            Unit
+        }
+    }
+
+    @Test fun `AUD-031 guest resolution plan passes signed params and exposes multiple bitrate variants`() = runBlocking {
+        val seenRequests = mutableListOf<okhttp3.Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            seenRequests += request
+            val body = when (request.url.encodedPath) {
+                "/yandex/tracks/42/download-info" -> JSONObject().put("result", JSONArray()
+                    .put(JSONObject().put("codec", "mp3").put("preview", false).put("bitrateInKbps", 320)
+                        .put("downloadInfoUrl", "https://storage.mds.yandex.net/info320"))
+                    .put(JSONObject().put("codec", "mp3").put("preview", false).put("bitrateInKbps", 192)
+                        .put("downloadInfoUrl", "https://storage.mds.yandex.net/info192"))
+                ).toString().toResponseBody("application/json".toMediaType())
+                "/info320", "/info192" -> "<download-info><host>storage.mds.yandex.net</host><path>${request.url.encodedPath}.mp3</path><ts>123</ts><s>salt</s></download-info>"
+                    .toResponseBody("application/xml".toMediaType())
+                else -> "{}".toResponseBody("application/json".toMediaType())
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val endpoints = ProviderEndpoints(yandexApi = okhttp3.HttpUrl.Builder().scheme("https").host("api.music.yandex.net").encodedPath("/yandex/").build())
+        val connections = ProviderConnections(store, client, endpoints)
+        val track = Track("yandex:42", "Track", "Artist", durationMs = 180_000L, source = "yandex", sourceId = "42")
+
+        val plan = connections.yandex.resolutionPlan(track)
+        assertEquals(listOf(320, 192), plan.variants.map { it.bitrate })
+        val infoRequest = seenRequests.single { it.url.encodedPath == "/yandex/tracks/42/download-info" }
+        assertNull(infoRequest.header("Authorization"))
+        assertNotNull(infoRequest.header("X-Yandex-Music-Client"))
+        assertEquals("true", infoRequest.url.queryParameter("can_use_streaming"))
+        assertFalse(infoRequest.url.queryParameter("ts").isNullOrBlank())
+        assertFalse(infoRequest.url.queryParameter("sign").isNullOrBlank())
+
+        val stream = connections.yandex.resolveVariant(plan.variants[1], plan.expectedDurationMs) { 180_000L }
+        assertTrue(stream.url.contains("/info192.mp3"))
     }
 }

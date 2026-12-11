@@ -37,4 +37,43 @@ class ListeningHistoryTest {
         repeat(100){time+=5000;history.checkpoint()}
         assertEquals(writes,records.size);assertTrue(records.last().completed)
     }
+    @Test fun `only audible early manual next publishes a skip and preserves its checkpoint id`() {
+        var time=0L
+        val records=mutableListOf<ListeningSession>()
+        val history=ListeningHistory({time},{1000},records::add)
+        history.transition("auto",false)
+        history.playing(true)
+        time+=4_000
+        history.transition("short-next",true)
+        time+=500
+        history.transition("interrupted",false,userSkippedPrevious=true)
+        time+=4_000
+        history.invalidateEarlySkip()
+        history.transition("user-next",false,userSkippedPrevious=true)
+        time+=4_000
+        history.checkpoint()
+        val id=records.last().id
+        history.transition("following",false,selectedByUser=true,userSkippedPrevious=true)
+        time+=3_000
+        history.checkpoint()
+        assertEquals(listOf(id),records.filter {it.earlySkip}.map {it.id})
+        assertEquals("user-next",records.single {it.earlySkip}.trackId)
+        assertTrue(records.single {it.trackId=="following"}.selectedByUser)
+    }
+    @Test fun `explicit restart starts one new selection and technical replacement keeps it`() {
+        var time=0L
+        val records=mutableListOf<ListeningSession>()
+        val history=ListeningHistory({time},{1000},records::add)
+        history.transition("track",false)
+        history.playing(true)
+        time=5_000
+        assertTrue(history.restartSelectedTrack("track"))
+        history.transition("track",false,forceNewSession=false)
+        time=10_000
+        history.checkpoint()
+        assertEquals(2,records.map {it.id}.distinct().size)
+        assertFalse(records.first().selectedByUser)
+        assertTrue(records.last().selectedByUser)
+        assertEquals(5_000L,records.last().listenedMs)
+    }
 }

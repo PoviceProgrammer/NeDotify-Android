@@ -35,6 +35,8 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
         super.onCreate()
         // Temporary debug-only crash reporter: shows the stack on screen (adb is unreliable here).
         CrashReport.install(this)
+        // Debug-only playback trace: the tester copies it from the diagnostics screen.
+        ru.nedotify.app.player.PlaybackDiagnostics.install(this)
         // Coil's own network fetcher would use a stock client without any
         // timeout and without a bound on the size of the response.
         coil3.SingletonImageLoader.setSafe(this)
@@ -79,7 +81,9 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
     fun saveQueue(snapshot:String) {queueWrites.trySend(snapshot)}
     val repository:LibraryRepository by lazy {
         val database=Room.databaseBuilder(this,LibraryDatabase::class.java,"nedotify-android.db")
-            .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4,LibraryDatabase.MIGRATION_4_5,LibraryDatabase.MIGRATION_5_6).build()
+            .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4,
+                LibraryDatabase.MIGRATION_4_5,LibraryDatabase.MIGRATION_5_6,LibraryDatabase.MIGRATION_6_7,
+                LibraryDatabase.MIGRATION_7_8).build()
         LibraryRepository(this,database.library(),Preferences(this),MusicNetwork())
     }
 }

@@ -31,4 +31,15 @@ class DownloadKeysTest {
         assertFalse(downloadCanRetry(1,403))
         assertFalse(downloadCanRetry(3,403));assertFalse(downloadCanRetry(0,404));assertFalse(downloadCanRetry(0,400))
     }
+
+    @Test fun `precomputed prefix cache key matches per-track key computation`() {
+        val prefix = downloadPrefix("soundcloud:42")
+        for (url in listOf(
+            "https://playback.media-streaming.soundcloud.cloud/asset/data001.m4s?Policy=a&Signature=b",
+            "https://rr1.googlevideo.com/videoplayback?id=a&itag=140&expire=100&sig=z",
+            "https://storage.mds.yandex.net/get-mp3/sig/1700000000/track.mp3",
+        )) {
+            assertEquals(downloadCacheKey("soundcloud:42", url), downloadCacheKeyWithPrefix(prefix, url))
+        }
+    }
 }

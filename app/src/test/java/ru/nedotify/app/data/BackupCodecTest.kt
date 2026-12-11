@@ -340,6 +340,39 @@ class BackupCodecTest {
      * history is the only part of the document that grows, and the sizes of its prefixes must
      * agree with the size of the whole document.
      */
+    @Test fun `vk tracks roundtrip cleanly while signed vk covers and invalid vk ids are blocked`() {
+        val vkTrack = Track(
+            id = "vk:-12_101",
+            title = "Ночная дорога",
+            artist = "Артист VK",
+            album = "Альбом",
+            durationMs = 195_000,
+            source = "vk",
+            sourceId = "-12_101",
+            sourceUrl = "https://vk.com/audio-12_101",
+            coverUrl = "https://sun9-1.userapi.com/c850000/cover.jpg",
+            addedAt = 789,
+        )
+        val backup = LibraryBackup(libraryId, 1_792_300_000_000, listOf(vkTrack), emptyList(), emptyList())
+        val restored = BackupCodec.decode(BackupCodec.encode(backup))
+        assertEquals(vkTrack, restored.tracks.single())
+
+        val signedCoverTrack = vkTrack.copy(coverUrl = "https://sun9-1.userapi.com/c850000/cover.jpg?sign=secret&extra=tok&hash=h&cs=1")
+        val portableSigned = BackupCodec.portable(backup.copy(tracks = listOf(signedCoverTrack)))
+        assertEquals("", portableSigned.tracks.single().coverUrl)
+
+        val encoded = json()
+        val tracks = encoded.getJSONArray("tracks")
+        tracks.put(JSONObject(String(BackupCodec.encode(backup), StandardCharsets.UTF_8)).getJSONArray("tracks").getJSONObject(0).apply {
+            put("coverUrl", "https://sun9-1.userapi.com/c850000/cover.jpg?sign=secret&extra=tok&hash=h&cs=1")
+        })
+        rejects(encoded)
+
+        assertThrows(SourceFailure::class.java) {
+            BackupCodec.encode(backup.copy(tracks = listOf(vkTrack.copy(id = "vk:bad", sourceId = "bad"))))
+        }
+    }
+
     @Test fun `the measured sizes of the history agree with the size of the document`() {
         val backup=fixture()
         val portable=BackupCodec.portable(backup)

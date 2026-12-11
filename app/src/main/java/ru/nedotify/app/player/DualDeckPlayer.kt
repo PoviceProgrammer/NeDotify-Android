@@ -64,11 +64,14 @@ internal class DualDeckPlayer(
     var onHandover:(String)->Unit={}
     /** A real user action: it supersedes the running restore/autoplay/refresh requests. */
     var onUserInteraction:()->Unit={}
+    var onStandbyError:(MediaItem)->Unit={}
     /** The playback environment changed or another controller paused: a queued play must not resume. */
     var onPlaybackInterrupted:(explicitPause:Boolean)->Unit={}
     /** The gate refused the play: the controller must be able to tell "refused" from "succeeded". */
     var onPlaybackRefused:(String)->Unit={}
-    var onQueueSet:(String,Int)->Unit={_,_->}
+    var onQueueSet:(String,Int,Long)->Unit={_,_,_->}
+    var onSeekCommand:(Int,Int)->Unit={_,_->}
+    var onRepeatModeCommand:(Int)->Unit={}
     var onQueueInstalled:(List<MediaItem>)->Unit={}
     var onQueueMediaSelected:()->Unit={}
     var onQueueMutation:()->Unit={}
@@ -118,7 +121,10 @@ internal class DualDeckPlayer(
                         finishIfEnded()
                 }
                 override fun onPlayerError(error:PlaybackException) {
-                    if(slot!=activeSlot)blockedFor=currentKey()
+                    if(slot!=activeSlot) {
+                        blockedFor=currentKey()
+                        deck.currentMediaItem?.let(onStandbyError)
+                    }
                     cancelTransition()
                 }
                 override fun onTimelineChanged(timeline:Timeline,reason:Int) {
@@ -163,6 +169,17 @@ internal class DualDeckPlayer(
                 if(synchronized)standby.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(traversal,0L))
             }
         } finally {preservingAppend=false}
+    }
+
+    fun trimWaveHistory(keep: Int) {
+        val count = active.currentMediaItemIndex - keep
+        if (count <= 0 || targetIndex != C.INDEX_UNSET || isHandover) return
+        preservingAppend = true
+        try {
+            val synchronized = standbyCarriesSameQueue(active)
+            active.removeMediaItems(0, count)
+            if (synchronized) standby.removeMediaItems(0, count)
+        } finally { preservingAppend = false }
     }
 
     /** Insert at the live cursor and keep the pending shuffle traversal in playback order. */
@@ -259,7 +276,10 @@ internal class DualDeckPlayer(
     /** Also used before a service-owned offline replacement or autoplay queue append. */
     fun cancelTransition(resumeBoundary:Boolean=true) {
         if(closed)return
+        val boundary=transitionRecovery.boundaryPaused
         val resume=transitionRecovery.cancel(focusState.canPlay && resumeBoundary)
+        PlaybackDiagnostics.record("cancelTransition","resume" to resume,"boundary" to boundary,
+            "target" to targetId,"activePwr" to active.playWhenReady,"canPlay" to focusState.canPlay)
         fadeDuration=0;fadeStarted=0;targetIndex=C.INDEX_UNSET;targetId=null;preparedFor=null
         outgoingGain=1f;incomingGain=0f
         active.pauseAtEndOfMediaItems=false
@@ -382,6 +402,8 @@ internal class DualDeckPlayer(
         }
         val outgoing=active
         isHandover=true
+        PlaybackDiagnostics.record("handover","id" to incoming.currentMediaItem?.mediaId,
+            "outGain" to outgoingGain,"inGain" to incomingGain,"slot" to activeSlot)
         try {
             // Exactly one history session boundary; overlap is attributed to the displayed
             // outgoing item until here, never to both decoders simultaneously.
@@ -412,7 +434,8 @@ internal class DualDeckPlayer(
 
     override fun getState():State = super.getState().buildUpon()
         .setPlayerError(if(suppressError)null else active.playerError?.let {error->
-            if(active.currentMediaItem?.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset)
+            if(active.currentMediaItem?.localConfiguration?.tag is ru.nedotify.app.downloads.OfflineAsset &&
+                offlinePackageReadFailed(error.errorCode))
                 PlaybackException("Не удалось прочитать скачанный трек. Загрузите его повторно",error,error.errorCode)
             else error
         })
@@ -426,6 +449,7 @@ internal class DualDeckPlayer(
         if(refusal!=null) {
             // The gate is closed. The controller must be able to tell a refusal from a
             // success, so the command fails and the session reports the reason.
+            PlaybackDiagnostics.record("playRequest","value" to playWhenReady,"refused" to refusal)
             invalidateState()
             onPlaybackRefused(refusal)
             return Futures.immediateFailedFuture<Any>(PlaybackRefusedException(refusal))
@@ -446,11 +470,14 @@ internal class DualDeckPlayer(
             }
             active.playWhenReady=focusState.canPlay
         } else {active.pause();abandonFocus()}
+        PlaybackDiagnostics.record("playRequest","value" to playWhenReady,"granted" to focusState.hasFocus,
+            "canPlay" to focusState.canPlay,"activePwr" to active.playWhenReady,"count" to active.mediaItemCount)
         invalidateState();return Futures.immediateVoidFuture()
     }
 
     private fun audioFocusChanged(change:Int) {
         if(closed)return
+        PlaybackDiagnostics.record("focus","change" to change,"canPlay" to focusState.canPlay)
         when(change) {
             AudioManager.AUDIOFOCUS_GAIN->{focusState.gain();ducked=false;active.playWhenReady=focusState.canPlay;applyVolumes()}
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK->{ducked=true;applyVolumes()}
@@ -494,6 +521,7 @@ internal class DualDeckPlayer(
         command(resumeBoundary=false);onPlaybackInterrupted(false);abandonFocus();return super.handleStop()
     }
     override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*> = runCommandResumingBoundary {
+        onSeekCommand(mediaItemIndex,seekCommand)
         if(mediaItemIndex in 0 until active.mediaItemCount &&
             seekCommand in setOf(Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,Player.COMMAND_SEEK_TO_PREVIOUS))
@@ -501,7 +529,7 @@ internal class DualDeckPlayer(
         super.handleSeek(mediaItemIndex,positionMs,seekCommand)
     }
     override fun handleSetMediaItems(mediaItems:List<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*> {
-        command(resumeBoundary=false);onQueueSet(mediaItems.getOrNull(startIndex)?.mediaId.orEmpty(),startIndex)
+        command(resumeBoundary=false);onQueueSet(mediaItems.getOrNull(startIndex)?.mediaId.orEmpty(),startIndex,startPositionMs)
         // A closed gate means the play was refused: the queue is installed, but paused.
         if(installPaused(focusState.requested || active.playWhenReady,canStartPlayback(mediaItems))) {
             focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
@@ -522,7 +550,10 @@ internal class DualDeckPlayer(
     override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*> =
         runCommandResumingBoundary {onQueueMutation();super.handleRemoveMediaItems(fromIndex,toIndex)}
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*> =
-        runCommandResumingBoundary {super.handleSetRepeatMode(repeatMode)}
+        runCommandResumingBoundary {
+            onRepeatModeCommand(repeatMode)
+            super.handleSetRepeatMode(repeatMode)
+        }
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled:Boolean):ListenableFuture<*> =
         runCommandResumingBoundary {super.handleSetShuffleModeEnabled(shuffleModeEnabled)}
     override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*> =

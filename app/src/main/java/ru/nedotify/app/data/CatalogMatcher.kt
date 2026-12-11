@@ -17,7 +17,8 @@ object CatalogMatcher {
     private val technicalSuffix=Regex("(?i)(?:\\s*[-|–—]\\s*|\\s+)$VIDEO_SUFFIX")
     private val explicitTechnicalSuffix=Regex("(?i)\\s*[-|–—]\\s*$VIDEO_SUFFIX")
     private val embeddedArtistSeparator = Regex("""\s+[-–—|]\s+|\s*:\s+""")
-    private val embeddedArtistCollaborators = Regex("(?i)\\s*(?:,|;|&|\\bfeat\\.?\\s+|\\bft\\.?\\s+)\\s*")
+    private val embeddedArtistCollaborators = Regex("(?i)\\s*(?:,|;|&|\\bfeat(?:uring)?\\.?\\s+|\\bft\\.?\\s+)\\s*")
+    private val guestCredit = Regex("""(?i)\s*(?:\((?:feat(?:uring)?|ft)\.?\s+([^()]+)\)|\[(?:feat(?:uring)?|ft)\.?\s+([^\[\]]+)])\s*$""")
     private val remix = listOf("remix", "ремикс")
     private val versionSuffix = Regex("""\s*(?:\(([^()]+)\)|\[([^\[\]]+)]|\s+[-–—|]\s+([^()\[\]]+))\s*$""")
     private val versions=listOf(remix,listOf("live","концерт","концертн*"),
@@ -25,7 +26,24 @@ object CatalogMatcher {
         listOf("karaoke","караоке"),listOf("cover","кавер"),listOf("sped up","speed up","ускоренн*"),
         listOf("slowed","замедленн*"),listOf("remaster","remastered"),listOf("nightcore"),listOf("vip"),
         listOf("bootleg"),listOf("reverb"),listOf("8d"),listOf("bass boosted"),listOf("mashup"),
-        listOf("edit"),listOf("acapella","a cappella","acappella"))
+        listOf("edit"),listOf("acapella","a cappella","acappella"),
+        listOf("demo","демо"),listOf("extended","расширен*"),listOf("lofi","lo fi"),
+        listOf("unplugged"),listOf("rework"))
+    private val shortLengthMarkers = listOf(
+        "intro", "interlude", "outro", "skit", "snippet", "jingle",
+        "интро", "интерлюдия", "аутро", "скит",
+    )
+    private val longLengthMarkers = listOf(
+        "mix", "megamix", "set", "dj set", "live set", "continuous", "compilation", "podcast", "hour",
+        "часовой", "микс", "сет", "подкаст", "подборка",
+    )
+    private val partLabels = setOf(
+        "part", "pt", "vol", "volume", "chapter", "episode", "ep", "act", "disc", "cd",
+        "часть", "том", "глава",
+    )
+
+    internal fun cleanRecordingTitle(raw: String): String =
+        withoutDecoration(releaseCredit.replace(raw, "")).trim()
     private fun normalize(raw:String):String=Normalizer.normalize(raw,Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё','е')
         .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
     private fun withoutDecoration(raw: String, suffix: Regex = technicalSuffix): String {
@@ -50,7 +68,40 @@ object CatalogMatcher {
         }
     }
     private fun artistNames(credits: List<String>): List<String> = credits
-        .flatMap { listOf(it) + it.split(", ") }.map(::normalize).filter(String::isNotBlank).distinct()
+        .flatMap { listOf(it) + embeddedArtistCollaborators.split(it) }
+        .map(::normalize)
+        .filter(String::isNotBlank)
+        .distinct()
+
+    private fun orderedSequenceIncompatible(a: String, b: String): Boolean {
+        val aWords = a.split(' ').filter(String::isNotEmpty)
+        val bWords = b.split(' ').filter(String::isNotEmpty)
+        val aNums = aWords.filter { token -> token.any(Char::isDigit) }
+        val bNums = bWords.filter { token -> token.any(Char::isDigit) }
+        if (aNums != bNums) return true
+        if (aWords.size == bWords.size && aWords.size >= 2 &&
+            aWords.dropLast(1) == bWords.dropLast(1) && aWords.last() != bWords.last()) {
+            return true
+        }
+        val aParts = partValues(aWords)
+        val bParts = partValues(bWords)
+        if (aParts.isNotEmpty() && bParts.isNotEmpty() && aParts != bParts) return true
+        return false
+    }
+
+    private fun partValues(words: List<String>): List<Pair<String, String>> = buildList {
+        for (index in 0 until words.lastIndex) {
+            if (words[index] in partLabels) add(words[index] to words[index + 1])
+        }
+    }
+
+    private fun withoutVerifiedGuestCredit(title: String, otherArtists: List<String>): String {
+        val suffix = guestCredit.find(title) ?: return title
+        val credit = suffix.groupValues[1].ifBlank { suffix.groupValues[2] }
+        val names = embeddedArtistCollaborators.split(credit).map(::normalize)
+        val credited = otherArtists.flatMap { listOf(it) + embeddedArtistCollaborators.split(it) }.map(::normalize).toSet()
+        return if (names.all { it.isNotBlank() && it in credited }) title.substring(0, suffix.range.first) else title
+    }
 
     private fun tokens(value:String):Set<String> = value.split(' ').filter(String::isNotEmpty).toSet()
     private fun similarity(a:String,b:String):Double {
@@ -97,7 +148,7 @@ object CatalogMatcher {
         val undecoratedTitle = withoutDecoration(releaseCredit.replace(metadata.title, ""), explicitTechnicalSuffix)
         val normalizedUndecoratedTitle = normalize(undecoratedTitle)
         val artist = artistNames(metadata.artists).sortedByDescending(String::length)
-        return candidates.asSequence().filter {it.source in setOf("soundcloud","youtube") && it.id=="${it.source}:${it.sourceId}"}.mapNotNull {track->
+        return candidates.asSequence().filter {it.source in setOf("soundcloud","youtube","lmusic") && it.id=="${it.source}:${it.sourceId}"}.mapNotNull {track->
             val rawCandidate = releaseCredit.replace(track.title, "")
             val undecoratedCandidate = withoutDecoration(rawCandidate)
             // YouTube commonly includes the artist in the title; never use the uploader alone as identity.
@@ -105,10 +156,28 @@ object CatalogMatcher {
             val baseAuthor = artist.maxOfOrNull { credit ->
                 candidateArtists.maxOfOrNull { similarity(credit, it) } ?: 0.0
             } ?: 0.0
-            val knownDuration=metadata.durationMs>0 && track.durationMs>0
-            val difference=abs(metadata.durationMs-track.durationMs)
-            if(knownDuration && difference>maxOf(8_000L,(metadata.durationMs*.04).toLong()))return@mapNotNull null
-            val duration=if(!knownDuration).5 else (1.0-difference.toDouble()/maxOf(8_000L,(metadata.durationMs*.04).toLong())).coerceIn(0.0,1.0)
+            val knownDuration = metadata.durationMs > 0 && track.durationMs > 0
+            val duration = if (knownDuration) {
+                val lowerAllowance = maxOf(5_000L, metadata.durationMs / 20)
+                val upperAllowance = maxOf(8_000L, (metadata.durationMs * .04).toLong())
+                if (track.durationMs < metadata.durationMs - lowerAllowance ||
+                    track.durationMs > metadata.durationMs + upperAllowance) {
+                    return@mapNotNull null
+                }
+                val difference = abs(metadata.durationMs - track.durationMs)
+                val allowance = if (track.durationMs < metadata.durationMs) lowerAllowance else upperAllowance
+                (1.0 - difference.toDouble() / allowance).coerceIn(0.0, 1.0)
+            } else {
+                if (metadata.durationMs <= 0 && track.durationMs > 0) {
+                    if (track.durationMs < 15_000L && !hasVersion(normalizedUndecoratedTitle, shortLengthMarkers)) {
+                        return@mapNotNull null
+                    }
+                    if (track.durationMs > 3_600_000L && !hasVersion(normalizedUndecoratedTitle, longLengthMarkers)) {
+                        return@mapNotNull null
+                    }
+                }
+                0.5
+            }
             fun score(title: String, candidate: CandidateTitle, exactRaw: Boolean): CatalogMatch? {
                 if (exactRaw && candidate.normalized != fullTitle) return null
                 val author = if (candidate.embeddedArtistMatched) 1.0 else baseAuthor
@@ -116,7 +185,8 @@ object CatalogMatcher {
                 val differentVersion = versions.any { tags -> hasVersion(title, tags) != hasVersion(candidate.normalized, tags) }
                 val differentRemix = !exactRaw && hasVersion(title, remix) && title != candidate.normalized &&
                     remixCredit(undecoratedTitle).let { credit -> credit == null || credit != remixCredit(undecoratedCandidate) }
-                if (author < .70 || name < .86 || differentVersion || differentRemix) return null
+                val differentSequence = !exactRaw && orderedSequenceIncompatible(title, candidate.normalized)
+                if (author < .70 || name < .86 || differentVersion || differentRemix || differentSequence) return null
                 val confidence = name * .60 + author * .30 + duration * .10
                 return if (confidence < .87) null else CatalogMatch(track, confidence)
             }
@@ -127,6 +197,13 @@ object CatalogMatcher {
             candidateTitles(undecoratedCandidate, normalizedUndecoratedTitle, artist)
                 .mapNotNull { score(normalizedUndecoratedTitle, it, exactRaw = false) }
                 .maxByOrNull(CatalogMatch::confidence)
+                ?.let { return@mapNotNull it }
+            val baseTitle = normalize(withoutVerifiedGuestCredit(undecoratedTitle, listOf(track.artist)))
+            val baseCandidate = withoutVerifiedGuestCredit(undecoratedCandidate, metadata.artists)
+            if (baseTitle == normalizedUndecoratedTitle && baseCandidate == undecoratedCandidate) return@mapNotNull null
+            candidateTitles(baseCandidate, baseTitle, artist)
+                .mapNotNull { score(baseTitle, it, exactRaw = false) }
+                .maxByOrNull(CatalogMatch::confidence)
         }
     }
     suspend fun resolve(metadata:CatalogTrack,searchers:List<suspend (String)->List<Track>>,
@@ -134,6 +211,7 @@ object CatalogMatcher {
         val query="${metadata.artist} ${metadata.title}".take(200)
         var available=false
         var classified:SourceFailure?=null
+        var blocked:SourceFailure?=null
         for(search in searchers) {
             coroutineContext.ensureActive()
             try {
@@ -148,20 +226,28 @@ object CatalogMatcher {
                             coverUrl=metadata.coverUrl.ifBlank {matched.track.coverUrl})
                     } catch(cancelled:CancellationException){throw cancelled}
                     catch(error:SourceFailure) {
-                        if(error.httpCode in setOf(401,403,429))throw error
-                        classified=classified?:error
+                        if(error.httpCode in setOf(401,403,429) && blocked==null)blocked=error
+                        if(classified==null)classified=error
+                        if(error.httpCode==429)break
                     }
                     catch(_:Exception){ /* A different matching candidate can still be playable. */ }
                 }
             }
             catch(cancelled:CancellationException){throw cancelled}
-            catch(error:SourceFailure){if(error.httpCode in setOf(401,403,429))throw error;classified=classified?:error}
+            catch(error:SourceFailure) {
+                if(error.httpCode in setOf(401,403,429) && blocked==null)blocked=error
+                if(classified==null)classified=error
+            }
             catch(_:Exception){ /* Try the next explicitly supplied playback provider, never a preview URL. */ }
         }
-        // No provider answered at all: the request is blocked, not a missing recording.
-        // A provider that answered but has no usable recording is a per-item failure.
-        if(!available)throw classified?.let {CatalogImportBlocked(it.message?:"Источники воспроизведения недоступны. Повторите позже",it.httpCode)}
-            ?:CatalogImportBlocked("Источники воспроизведения недоступны. Повторите позже")
+        // No provider answered at all, or at least one provider was blocked/rate-limited
+        // while no alternative succeeded: pause/report blockage instead of marking missing.
+        if(!available || blocked!=null) {
+            val failure = blocked ?: classified
+            throw failure?.let {
+                CatalogImportBlocked(it.message ?: "Источники воспроизведения недоступны. Повторите позже", it.httpCode)
+            } ?: CatalogImportBlocked("Источники воспроизведения недоступны. Повторите позже")
+        }
         throw classified ?: SourceFailure("Не найдено достаточно точное совпадение. Найдите нужную версию вручную")
     }
 }

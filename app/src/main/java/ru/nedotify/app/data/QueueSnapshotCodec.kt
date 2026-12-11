@@ -16,7 +16,10 @@ data class QueueSnapshot(
     val shuffle:Boolean,
     val shuffleOrder:List<Int>,
     val positionMs:Long,
+    val wave: WaveQueueCheckpoint? = null,
 )
+
+data class WaveQueueCheckpoint(val startedAt: Long, val explanations: Map<String, String> = emptyMap())
 
 /**
  * The queue snapshot codec.
@@ -36,7 +39,10 @@ object QueueSnapshotCodec {
         val queue=JSONObject().put("ids",JSONArray(snapshot.ids)).put("index",snapshot.index)
             .put("currentId",snapshot.currentId).put("repeat",snapshot.repeat)
             .put("shuffle",snapshot.shuffle).put("shuffleOrder",JSONArray(snapshot.shuffleOrder))
-        return JSONObject().put("version",VERSION).put("queue",queue).put("position",snapshot.positionMs).toString()
+        val result = JSONObject().put("version",VERSION).put("queue",queue).put("position",snapshot.positionMs)
+        snapshot.wave?.let { wave -> result.put("wave", JSONObject().put("startedAt", wave.startedAt)
+            .put("explanations", JSONObject(wave.explanations))) }
+        return result.toString()
     }
 
     /** The queue identity: everything but the position. */
@@ -44,6 +50,7 @@ object QueueSnapshotCodec {
         append(JSONArray(snapshot.ids)).append('|').append(snapshot.index).append('|')
         append(snapshot.currentId).append('|').append(snapshot.repeat).append('|')
         append(snapshot.shuffle).append('|').append(JSONArray(snapshot.shuffleOrder))
+        append('|').append(snapshot.wave?.startedAt ?: 0L)
     }
 
     /** @return the snapshot, or null when the payload is blank, malformed or of an unknown version. */
@@ -64,7 +71,13 @@ object QueueSnapshotCodec {
         val currentId=queue.optString("currentId")
         return snapshot(list,indexOf(queue,list,currentId),currentId,
             queue.optInt("repeat",0),queue.optBoolean("shuffle",false),intList(queue.optJSONArray("shuffleOrder")),
-            json.optLong("position",0))
+            json.optLong("position",0)).copy(wave = json.optJSONObject("wave")?.let { wave ->
+                val started = wave.optLong("startedAt")
+                val explanations = wave.optJSONObject("explanations")
+                if (started <= 0) null else WaveQueueCheckpoint(started, list.distinct().takeLast(105).mapNotNull { id ->
+                    explanations?.optString(id)?.takeIf(String::isNotBlank)?.let { id to it.take(512) }
+                }.toMap())
+            })
     }
 
     private fun decodeLegacy(json:JSONObject):QueueSnapshot? {

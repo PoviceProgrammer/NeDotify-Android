@@ -57,4 +57,22 @@ class DownloadCancellationTest {
             assertTrue(exited.get());assertTrue(cancelled.get());assertTrue(job.isCancelled)
         }
     }
+
+    @Test fun `reference counted command locks serialize per track and allow tryWithLock`() = kotlinx.coroutines.test.runTest {
+        val locks = DownloadCommandLocks()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val holder = async {
+            locks.withLock("a") {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+        assertNull(locks.tryWithLock("a") { "blocked" })
+        assertEquals("free", locks.tryWithLock("b") { "free" })
+        release.complete(Unit)
+        holder.await()
+        assertEquals("reacquired", locks.tryWithLock("a") { "reacquired" })
+    }
 }

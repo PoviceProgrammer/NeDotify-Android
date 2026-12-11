@@ -15,6 +15,15 @@ class PlaylistLinkImporterTest {
     @Test fun vkAndYandexLinksAcceptKnownFormsOnly() {
         assertEquals(PlaylistPlatform.VK, PlaylistLink.parse("https://vk.com/music/playlist/-12_34_abcd").platform)
         assertEquals("/music/playlist/-12_34_abcd", (PlaylistLink.parse("https://vk.com/audio?z=audio_playlist-12_34_abcd") as PlaylistLink.Vk).url.encodedPath)
+        assertEquals("/music/playlist/-12_34_hash99", (PlaylistLink.parse("https://vk.com/audio?z=audio_playlist-12_34/hash99") as PlaylistLink.Vk).url.encodedPath)
+        assertEquals("/music/playlist/-12_34_abc", (PlaylistLink.parse("https://vk.com/audio?act=audio_playlist-12_34&access_hash=abc") as PlaylistLink.Vk).url.encodedPath)
+        assertEquals("/music/album/-12_34_abc", (PlaylistLink.parse("https://vk.com/music/album/-12_34_abc") as PlaylistLink.Vk).url.encodedPath)
+        assertEquals("/audios-12", (PlaylistLink.parse("https://vk.com/audios-12") as PlaylistLink.Vk).url.encodedPath)
+        val shortVk = PlaylistLink.parse("https://vk.cc/cAb12") as PlaylistLink.Vk
+        assertEquals("vk.cc", shortVk.url.host)
+        assertEquals("/cAb12", shortVk.url.encodedPath)
+        assertThrows(SourceFailure::class.java) { PlaylistLink.parse("https://vk.com.evil.test/music/playlist/-12_34") }
+        assertThrows(SourceFailure::class.java) { PlaylistLink.parse("http://vk.com/music/playlist/-12_34") }
         assertEquals(PlaylistLink.Yandex("users/test.user/playlists/103"), PlaylistLink.parse("https://music.yandex.ru/users/test.user/playlists/103"))
         assertEquals(PlaylistLink.Yandex("playlist/b0a55e85-65c6-ce15-1478-6c693d6c525c"),
             PlaylistLink.parse("https://music.yandex.ru/playlists/b0a55e85-65c6-ce15-1478-6c693d6c525c"))
@@ -48,16 +57,22 @@ class PlaylistLinkImporterTest {
         assertEquals(PlaylistLink.YouTube("PL12345"), PlaylistLink.parse("https://youtu.be/$id?list=PL12345&si=shared"))
         assertEquals(link, PlaylistLink.parse("https://www.youtube.com/watch?v=$id"))
         val client = InnerTubeClient(network { request ->
-            assertEquals("www.youtube.com", request.url.host)
-            assertEquals("/oembed", request.url.encodedPath)
-            assertEquals("https://www.youtube.com/watch?v=$id", request.url.queryParameter("url"))
-            """{"title":"Shared video","author_name":"Artist - Topic"}"""
+            when (request.url.encodedPath) {
+                "/oembed" -> {
+                    assertEquals("www.youtube.com", request.url.host)
+                    assertEquals("https://www.youtube.com/watch?v=$id", request.url.queryParameter("url"))
+                    """{"title":"Shared video","author_name":"Artist - Topic"}"""
+                }
+                "/youtubei/v1/player" -> """{"videoDetails":{"lengthSeconds":"215"}}"""
+                else -> error("Unexpected request: ${request.url}")
+            }
         })
         val preview = client.singleVideoPlaylist(link.id)
         val track = preview.tracks.single().directPlaylistTrack()
         assertEquals("Shared video", preview.title)
         assertEquals("youtube:$id", track.id)
         assertEquals("Artist", track.artist)
+        assertEquals(215_000L, track.durationMs)
     }
 
     @Test fun acceptsKnownPlaylistUrlsAndRejectsForeignOrigins() {

@@ -18,6 +18,9 @@ class WelcomeAndLyricsStateTest {
         assertFalse(withLink.copy(linkError = "Проверьте подключение").canFinish)
         assertTrue(withLink.copy(preview = ParsedPlaylistPreview("youtube", "Playlist", emptyList())).canFinish)
         assertTrue(withLink.copy(link = "").canFinish)
+        assertFalse(draft.copy(fileName = "playlist.m3u").canFinish)
+        assertFalse(draft.copy(fileName = "playlist.m3u", checkingLink = true).canFinish)
+        assertTrue(draft.copy(fileName = "playlist.m3u", preview = ParsedPlaylistPreview("vk", "VK Mix", emptyList())).canFinish)
     }
 
     @Test fun failedRefreshRetainsVisibleLyricsForTheCurrentTrack() {

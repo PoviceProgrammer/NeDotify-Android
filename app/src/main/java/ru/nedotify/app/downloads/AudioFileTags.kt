@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 internal fun writeAudioFileTags(file: File, title: String, artist: String, album: String, jpeg: ByteArray?) {
     val items = mutableListOf<ByteArray>()
     fun text(key: String, value: String) {
-        if (value.isNotBlank()) items += box(key, box("data", ints(1, 0), value.take(4096).toByteArray()))
+        if (value.isNotBlank()) items += box(key, box("data", ints(1, 0), truncateUtf16Safe(value, 4096).toByteArray()))
     }
     text("©nam", title)
     text("©ART", artist)
@@ -57,12 +57,21 @@ private fun box(kind: String, vararg fields: ByteArray): ByteArray =
         fields.forEach { put(it) }
     }.array()
 
+internal fun truncateUtf16Safe(value: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (value.length <= maxChars) return value
+    val end = if (Character.isHighSurrogate(value[maxChars - 1])) maxChars - 1 else maxChars
+    return value.substring(0, end)
+}
+
 internal fun audioExportName(artist: String, title: String): String {
-    fun clean(value: String, fallback: String): String = value
-        .replace(Regex("""[\p{C}<>:"/\\|?*]"""), " ")
-        .replace(Regex("""\s+"""), " ")
-        .trim(' ', '.')
-        .take(38)
+    fun clean(value: String, fallback: String): String = truncateUtf16Safe(
+        value
+            .replace(Regex("""[\p{C}<>:"/\\|?*]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '.'),
+        38,
+    )
         .trimEnd(' ', '.')
         .ifBlank { fallback }
     return "${clean(artist, "Неизвестный исполнитель")} - ${clean(title, "Без названия")}.m4a"

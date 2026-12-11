@@ -61,6 +61,93 @@ class SmartSearchRankerTest {
             ranked.filterIsInstance<MusicSearchHit.Recording>().map { it.track.id }.toSet())
     }
 
+    @Test fun repeatedCatalogueListingsCollapseToTheVerifiedRecording() {
+        fun toxic(id: String, source: String, album: String, duration: Long) =
+            recording(id, "Toxic", "Britney Spears", source).let {
+                it.copy(track = it.track.copy(album = album, durationMs = duration), temporaryUnverified = true)
+            }
+        val original = toxic("1", "deezer", "In the Zone", 199_000)
+        val reissue = toxic("2", "deezer", "The Singles Collection", 199_000)
+        val alternate = toxic("3", "spotify", "Toxic - Single", 201_000)
+        val playable = toxic("4", "soundcloud", "", 200_000).copy(temporaryUnverified = false)
+        val remix = playable.copy(track = playable.track.copy(id = "soundcloud:remix", sourceId = "remix", title = "Toxic (Remix)"))
+        val ranked = rankMusicSearch("toxic britney spears", listOf(original, reissue, alternate, remix, playable))
+        assertEquals(listOf(playable, remix), ranked)
+    }
+
+    @Test fun unverifiedDuplicatesPreferAnAudioSourceOverAMetadataListing() {
+        val catalogue = recording("1", "Toxic", "Britney Spears", "deezer").copy(temporaryUnverified = true)
+        val audio = recording("2", "Toxic", "Britney Spears", "youtube").copy(temporaryUnverified = true)
+        assertEquals(listOf(audio), rankMusicSearch("toxic britney spears", listOf(catalogue, audio)))
+    }
+
+    @Test fun ambiguousCatalogueListingDoesNotJoinEitherAudioEdition() {
+        val first = recording("one", "Song", "Artist")
+        val second = first.copy(track = first.track.copy(id = "soundcloud:two", sourceId = "two", album = "Live EP"))
+        val listing = recording("listing", "Song", "Artist", "deezer").let {
+            it.copy(track = it.track.copy(album = ""), temporaryUnverified = true)
+        }
+        val expected = setOf(first, second, listing)
+        for (hits in listOf(listOf(listing, first, second), listOf(second, listing, first))) {
+            assertEquals(expected, rankMusicSearch("Song", hits).toSet())
+        }
+    }
+
+    @Test fun distinctRecordingsAtTheSameSourceDoNotCollapseByDuration() {
+        val studio = recording("studio", "Огонь", "Ёлка")
+        val live = recording("live", "Огонь", "Ёлка").let { it.copy(track = it.track.copy(album = "Вживую")) }
+        assertEquals(setOf(studio, live), rankMusicSearch("елка огонь", listOf(studio, live)).toSet())
+        assertEquals(true, matchesLocalSearch("елка огонь", "Огонь", "Ёлка", "Вживую"))
+    }
+
+    @Test fun aud018MultiWordTypoMatchesSuffixedTitleAndCleanedBaseLabel() {
+        val track = recording("kino", "Группа крови (Remastered 2012)", "Кино")
+        val ranker = SmartSearchRanker("Кино Группа крвои")
+        assertTrue(ranker.isRelevant(track))
+        assertEquals(listOf(track), ranker.rank(listOf(track)))
+        assertTrue(SmartSearchRanker("Kino Gruppa krovi").isRelevant(track))
+    }
+
+    @Test fun aud028VerifiedExactCatalogArtistOutranksHomonymRecordings() {
+        val verifiedArtist = MusicSearchHit.Catalog(
+            CatalogArtist(CatalogKey("youtube", "UCexact1"), "Zivert", verified = true),
+        )
+        val playableSc = recording("sc1", "Zivert", "Someone Else", source = "soundcloud")
+            .copy(cataloguePlayable = true, popularity = 50_000)
+        val localRecording = recording("loc1", "Zivert", "Cover Artist", source = "local")
+        val ranked = rankMusicSearch("Zivert", listOf(localRecording, playableSc, verifiedArtist))
+        assertEquals(verifiedArtist, ranked.first())
+    }
+
+    @Test fun aud034DeduplicatesTopicAndArtistPrefixedHitsWithMissingDurationWhilePreservingVariants() {
+        val ytTopic = MusicSearchHit.Recording(Track(
+            "youtube:yt123456789", "Кино - Группа крови", "Кино - Topic",
+            album = "Группа крови", durationMs = 285_000L, source = "youtube", sourceId = "yt123456789",
+        ), cataloguePlayable = true)
+        val missingDurDup = MusicSearchHit.Recording(Track(
+            "soundcloud:sc99", "Группа крови", "Кино",
+            album = "Группа крови", durationMs = 0L, source = "soundcloud", sourceId = "sc99",
+        ))
+        val acoustic = MusicSearchHit.Recording(Track(
+            "soundcloud:sc100", "Группа крови (Acoustic)", "Кино",
+            album = "Группа крови (Acoustic)", durationMs = 250_000L, source = "soundcloud", sourceId = "sc100",
+        ), cataloguePlayable = true)
+
+        val deduped = rankMusicSearch("Группа крови", listOf(missingDurDup, ytTopic, acoustic))
+        assertEquals(2, deduped.size)
+        assertTrue(deduped.any { (it as? MusicSearchHit.Recording)?.track?.id == ytTopic.track.id })
+        assertTrue(deduped.any { (it as? MusicSearchHit.Recording)?.track?.id == acoustic.track.id })
+    }
+
+    @Test fun aud048PunctuationQueryStillRanksMatchingSymbolTracks() {
+        val exact = recording("bang", "!!!", "Artist")
+        val other = recording("plain", "Normal Title", "Artist")
+        val ranker = SmartSearchRanker("!!!")
+        assertTrue(ranker.isRelevant(exact))
+        assertFalse(ranker.isRelevant(other))
+        assertEquals(listOf(exact), ranker.rank(listOf(other, exact)).filter(ranker::isRelevant))
+    }
+
     private fun recording(id: String, title: String, artist: String, source: String = "soundcloud") =
         MusicSearchHit.Recording(Track("$source:$id", title, artist, album = "First Release", durationMs = 221_000,
             source = source, sourceId = id))

@@ -5,23 +5,38 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.CatalogKey
+import ru.nedotify.app.data.SearchSection
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class SearchViewModel(application: Application, savedState: SavedStateHandle) : FeatureViewModel(application, savedState) {
     private val requests = SearchRequestController(viewModelScope, savedState,
         { query, offline, originalOnly -> repository.searchEverywhere(query, offline, originalOnly) { app.downloads.storage.bytes(it) } },
-        repository.preferences.appearance.map { it.offline }, libraryChanges = repository.observeSearchLibrary())
+        repository.preferences.appearance.map { it.offline }, libraryChanges = repository.observeSearchLibrary(),
+        fetchMore = { query, offline, originalOnly, cursors ->
+            repository.searchEverywhere(query, offline, originalOnly, cursors) { app.downloads.storage.bytes(it) }
+        },
+        fetchLocal = { query, originalOnly, offline ->
+            repository.searchLocalResults(query, originalOnly, offline) { app.downloads.storage.bytes(it) }
+        },
+        fetchLyrics = { query, offline ->
+            repository.searchEverywhere(query, offline, originalOnly = false, lyricsOnly = true) { app.downloads.storage.bytes(it) }
+        })
     val query = requests.query
+    val lyricsOnly = requests.lyricsOnly
     val search = requests.state
     val offline = repository.preferences.appearance.map { it.offline }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val searchHistory = repository.preferences.searchHistory.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun onActive(value: Boolean) = requests.onActive(value)
     fun setQuery(value: String) = requests.setQuery(value)
+    fun setLyricsOnly(value: Boolean) = requests.setLyricsOnly(value)
     fun search(query: String) = requests.submit(query)
     fun retrySearch() = requests.retry()
     fun searchOriginal() = requests.searchOriginal()
+    fun loadMore(section: SearchSection) = requests.loadMore(section)
     suspend fun artist(key: CatalogKey) = repository.musicCatalog.artist(key)
+    internal suspend fun artistKeyForTrack(trackId: String, name: String) =
+        repository.musicCatalog.artistKeyForTrack(trackId, name)
     suspend fun artistReleases(key: CatalogKey) = repository.musicCatalog.artistReleases(key)
     suspend fun album(key: CatalogKey) = repository.musicCatalog.album(key)
     fun rememberSearch(query: String) = task { repository.preferences.rememberSearch(query) }

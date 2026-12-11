@@ -108,6 +108,7 @@ class SmartSearchQualityTest {
             val (title, artist, source) = when (hit) {
                 is MusicSearchHit.Recording -> Triple(hit.track.title, hit.track.artist, hit.track.source)
                 is MusicSearchHit.Catalog -> Triple(hit.entry.title, (hit.entry as? CatalogAlbum)?.artistLabel.orEmpty(), hit.entry.key.source)
+                is MusicSearchHit.Playlist -> Triple(hit.title, hit.owner, hit.source)
             }
             val name = legacyText(title)
             val author = legacyText(artist)
@@ -144,6 +145,7 @@ class SmartSearchQualityTest {
     private fun MusicSearchHit.fixtureId(): String = when (this) {
         is MusicSearchHit.Recording -> track.id
         is MusicSearchHit.Catalog -> entry.key.id
+        is MusicSearchHit.Playlist -> id
     }
 
     private data class Case(val query: String, val expected: String)

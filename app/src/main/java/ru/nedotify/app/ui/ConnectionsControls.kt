@@ -31,6 +31,7 @@ import ru.nedotify.app.ui.style.controls.*
  */
 internal fun credentialSaveSettled(service:String,entered:String,status:ProviderConnectionStatus,revisionAtSave:Long):Boolean=when(service) {
     "yandex"->status.yandexConnected && status.yandexRevision!=revisionAtSave
+    "lastfm"->status.lastFmConfigured && status.lastFmRevision!=revisionAtSave
     "spotify"->status.spotifyConfigured && status.spotifyRevision!=revisionAtSave && status.spotifyClientId.equals(entered.trim(),ignoreCase=true)
     else->false
 }
@@ -44,7 +45,8 @@ class CredentialDraft {
 @Composable
 fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(String)->Unit,
     onBeginSpotify:()->Unit,onSaveYandex:(String)->Unit,onLogout:(String)->Unit,onOpenCatalog:(String)->Unit,
-    draft:CredentialDraft=remember {CredentialDraft()}) {
+    onConfigureLastFm:(String)->Unit,
+    draft:CredentialDraft=remember {CredentialDraft()}, compact: Boolean = false) {
     // The editor itself survives a configuration change: the panel must not
     // close under the user because the screen was turned.
     var editor by rememberSaveable {mutableStateOf("")}
@@ -61,8 +63,8 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
     LaunchedEffect(settled) {
         if(settled){editor="";value="";saving=false;revealed=false}
     }
-    Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("Музыкальные сервисы",style=MaterialTheme.typography.titleMedium)
+    SettingsControlGroup(compact, 10.dp) {
+        if (!compact) Text("Музыкальные сервисы",style=MaterialTheme.typography.titleMedium)
         Text("Spotify — поиск и перенос коллекции. Для воспроизведения подбирается версия в доступном источнике. Яндекс Музыка использует ваш аккаунт и доступные ему полные записи.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val spotifyState=when {status.spotifyConnected->"подключён";status.spotifyPending->"ожидает входа";status.spotifyConfigured->"готов к входу";else->"не настроен"}
@@ -90,12 +92,25 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                 BrandedTextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
             } else BrandedOutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
         }
+        HorizontalDivider()
+        Text(if(status.lastFmConfigured) "Last.fm · ключ сохранён" else "Last.fm · ключ не задан")
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            BrandedOutlinedButton({value="";editor="lastfm";saving=false;revealed=false},enabled=!status.busy) {
+                Text(if(status.lastFmConfigured) "Заменить ключ" else "Добавить ключ")
+            }
+            if(status.lastFmConfigured)BrandedTextButton({onLogout("lastfm")},enabled=!status.busy){Text("Удалить ключ")}
+        }
+        HorizontalDivider()
+        Text("VK Музыка · публичные ссылки (без входа)",style=MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            BrandedOutlinedButton({onOpenCatalog("vk")},enabled=!status.busy){Text("Открыть")}
+        }
         LiquidReveal(status.busy) { BrandedLinearProgress(null, Modifier.fillMaxWidth()) }
         LiquidReveal(status.error!=null) {Text(status.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
     }
     if(editor.isNotEmpty())LiquidAlertDialog(onDismissRequest={editor="";value="";saving=false;revealed=false},
-        title={Text(if(editor=="spotify")"Настройка Spotify" else "Вход в Яндекс Музыку")},
+        title={Text(when(editor) {"spotify"->"Настройка Spotify";"lastfm"->"Настройка Last.fm";else->"Вход в Яндекс Музыку"})},
         text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(editor=="spotify") {
                 Text("Укажите Client ID своего приложения в Spotify Developer Dashboard. В его настройках зарегистрируйте этот адрес возврата:",style=MaterialTheme.typography.bodySmall)
@@ -103,11 +118,15 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
                 Text("Вход откроется в браузере. Client secret не требуется. Доступ зависит от ограничений вашего приложения Spotify.",style=MaterialTheme.typography.bodySmall)
                 BrandedField(value,{value=it.take(64);saving=false},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth())
             } else {
-                Text("Введите собственный OAuth-токен Яндекс Музыки. Пароль от аккаунта вводить не нужно. Доступ к полным записям зависит от аккаунта и подписки.",style=MaterialTheme.typography.bodySmall)
-                BrandedField(value,{value=it.take(8192);saving=false},label={Text("OAuth-токен")},singleLine=true,
+                val lastFm=editor=="lastfm"
+                Text(if(lastFm) "Введите свой API-ключ Last.fm для подбора похожих треков."
+                    else "Введите собственный OAuth-токен Яндекс Музыки. Пароль от аккаунта вводить не нужно. Доступ к полным записям зависит от аккаунта и подписки.",style=MaterialTheme.typography.bodySmall)
+                BrandedField(value,{value=it.take(8192);saving=false},label={Text(if(lastFm) "API-ключ Last.fm" else "OAuth-токен")},singleLine=true,
                     visualTransformation=if(revealed)VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false),
-                    trailingIcon={BrandedIconButton({revealed=!revealed},contentDescription=if(revealed)"Скрыть токен" else "Показать токен"){AnimatedIcon(if(revealed)AppIcons.Hide else AppIcons.Show,null)}},
+                    trailingIcon={BrandedIconButton({revealed=!revealed},contentDescription=if(lastFm) {
+                        if(revealed)"Скрыть ключ" else "Показать ключ"
+                    } else if(revealed)"Скрыть токен" else "Показать токен"){AnimatedIcon(if(revealed)AppIcons.Hide else AppIcons.Show,null)}},
                     // The field carries a secret: a screen reader must not read it aloud.
                     modifier=Modifier.fillMaxWidth().semantics {password()})
             }
@@ -117,9 +136,9 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         }},confirmButton={WindowAction({
             // The value is kept until the service has accepted it.
             val entered=value.trim();val service=editor
-            revision=if(service=="yandex")status.yandexRevision else status.spotifyRevision
+            revision=when(service) {"lastfm"->status.lastFmRevision;"yandex"->status.yandexRevision;else->status.spotifyRevision}
             saving=true
-            if(service=="spotify")onConfigureSpotify(entered) else onSaveYandex(entered)
+            when(service) {"spotify"->onConfigureSpotify(entered);"lastfm"->onConfigureLastFm(entered);"yandex"->onSaveYandex(entered)}
         },enabled=value.isNotBlank() && !status.busy){Text("Сохранить")}},
         dismissButton={WindowAction({editor="";value="";saving=false;revealed=false}){Text("Отмена")}})
 }

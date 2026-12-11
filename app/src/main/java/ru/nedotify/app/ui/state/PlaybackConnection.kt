@@ -18,6 +18,9 @@ import ru.nedotify.app.player.REMOVE_TRACK_COMMAND
 import ru.nedotify.app.player.PLAY_NEXT_COMMAND
 import ru.nedotify.app.player.QUEUE_RECOVERY_NOTICE
 import ru.nedotify.app.player.withPlaybackStartGeneration
+import ru.nedotify.app.player.START_WAVE_COMMAND
+import ru.nedotify.app.player.WAVE_ACTIVE
+import ru.nedotify.app.player.WAVE_GENERATION
 import ru.nedotify.app.ui.*
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -34,6 +37,8 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private val message get()=app.uiEvents.message
     private val _playback=MutableStateFlow(NowPlaying())
     val playback:StateFlow<NowPlaying> = _playback.asStateFlow()
+    private val _waveActive = MutableStateFlow(false)
+    val waveActive = _waveActive.asStateFlow()
     private val _positionMs=MutableStateFlow(0L)
     val positionMs:StateFlow<Long> = _positionMs.asStateFlow()
     private val _connection=MutableStateFlow(PlaybackConnectionState.CONNECTING)
@@ -53,9 +58,6 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private val playRequests=PlaybackPreparation<PreparedPlayback>(scope)
     private val listener=object:Player.Listener {
         override fun onEvents(player:Player,events:Player.Events)=update(player,events.containsAny(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_MEDIA_METADATA_CHANGED))
-        override fun onPlayerError(error:PlaybackException) {
-            message.value=playbackFailureMessage(error)
-        }
     }
     /**
      * The controller is built from the session token. The future is one-shot: a
@@ -76,8 +78,8 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                     // player as a media error, so the player screen would stay silent.
                     // The refusal becomes player state and is rendered there.
                     playerErrors.onCommandRefused(_playback.value.id,text)
-                    message.value=text
                     publishPlayerError()
+                    message.value=text
                 }
                 override fun onDisconnected(controller:MediaController) {
                     if(cleared || this@PlaybackConnection.controller!==controller)return
@@ -141,7 +143,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                 if(generation!=selectionGeneration)return@collectLatest
                 val id=_playback.value.id
                 val needsNetwork=repository.dao.track(id)?.localUri.isNullOrBlank() && repository.dao.download(id)?.state!="complete"
-                if(needsNetwork && selectionGeneration==generation && _playback.value.id==id)controller?.let(::pause)
+                if(needsNetwork && !_waveActive.value && selectionGeneration==generation && _playback.value.id==id)controller?.let(::pause)
             }
         }}
     }
@@ -154,13 +156,11 @@ class PlaybackConnection(private val app:NeDotifyApp) {
             playerErrors.onTrackChanged(id)
         }
         _positionMs.value=player.currentPosition.coerceAtLeast(0)
-        // The error is part of the player state: the message channel shows it to
-        // the user, and the player screen renders it (area A7).
         val mediaError=player.playerError?.let {playbackFailureMessage(it)}
-        playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
-        shownMediaError=mediaError
         val speed=player.playbackParameters.speed.takeIf {it.isFinite() && it>0f}?:1f
         _playback.value=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError) ?: queueRecoveryNotice,speed)
+        playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
+        shownMediaError=mediaError
     }
     /** Publish the player error without waiting for the next player event. */
     private fun publishPlayerError() {
@@ -169,6 +169,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         if(error!=_playback.value.error)_playback.value=_playback.value.copy(error=error)
     }
     private fun updateQueueRecovery(extras:Bundle) {
+        _waveActive.value = extras.getBoolean(WAVE_ACTIVE)
         val notice=extras.getString(QUEUE_RECOVERY_NOTICE)
         if(notice==queueRecoveryNotice)return
         if(notice==null)playerErrors.onRetry()
@@ -322,7 +323,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         }
     }
     fun previousTrack() = transport {
-        if(it.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) && it.hasPreviousMediaItem()) {
+        if(canSkipToPrevious(it)) {
             it.seekToPreviousMediaItem();prepareAfterNavigation(it)
         }
     }
@@ -367,6 +368,18 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         }
     }
 
+    fun startWave() {
+        commands.run(PlaybackCommand.SELECT) {
+            val generation = playbackStartIntent.generation
+            task {
+                val player = awaitController()
+                if (!playbackStartIntent.permits(generation)) return@task
+                requireSessionCommand(player, START_WAVE_COMMAND, Bundle().apply { putLong(WAVE_GENERATION, generation) },
+                    "Не удалось запустить «Мою волну»")
+            }
+        }
+    }
+
     /** The catalogue supplies only its selected track; preparation retains one shared ordering. */
     fun selectCatalog(owner:Any,load:suspend ()->Track,onFailure:(Exception)->Unit,onComplete:()->Unit) {
         commands.run(PlaybackCommand.SELECT) {
@@ -396,10 +409,16 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     }
     suspend fun prepareForOfflineRemoval(id:String) = withContext(Dispatchers.Main.immediate) {
         cancelPendingPlaybackAndWait()
-        requireTrackCommand(awaitController(),DETACH_OFFLINE_COMMAND,id,"Не удалось закрыть скачанный файл. Повторите удаление")
+        controller?.let { player ->
+            requireTrackCommand(player, DETACH_OFFLINE_COMMAND, id, "Не удалось закрыть скачанный файл. Повторите удаление")
+        }
+        Unit
     }
-    private suspend fun requireTrackCommand(player:MediaController,command:SessionCommand,id:String,errorMessage:String) {
-        val future=player.sendCustomCommand(command,Bundle().apply {putString(OFFLINE_TRACK_ID,id)})
+    private suspend fun requireTrackCommand(player:MediaController,command:SessionCommand,id:String,errorMessage:String) =
+        requireSessionCommand(player, command, Bundle().apply { putString(OFFLINE_TRACK_ID, id) }, errorMessage)
+
+    private suspend fun requireSessionCommand(player:MediaController,command:SessionCommand,args:Bundle,errorMessage:String) {
+        val future=player.sendCustomCommand(command,args)
         val result=suspendCancellableCoroutine<SessionResult> {continuation->
             continuation.invokeOnCancellation {future.cancel(false)}
             future.addListener({if(continuation.isActive) {

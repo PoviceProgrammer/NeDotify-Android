@@ -17,6 +17,7 @@ class UiEvents {
     val requestedRoute = MutableStateFlow<String?>(null)
     val requestNotifications = BufferedUiRequest<Unit>()
     val requestLocalFile = BufferedUiRequest<String>()
+    val requestPlaylistFile = BufferedUiRequest<String>()
     val requestAvatar = BufferedUiRequest<Unit>()
     val openExternalUrl = BufferedUiRequest<String>()
     internal val openYouTubeOriginal = MutableSharedFlow<String>(extraBufferCapacity = 1)

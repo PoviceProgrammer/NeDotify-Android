@@ -21,9 +21,9 @@ fun mediaResponseStatus(error: Throwable): Int? {
 
 // A scheduled retry must survive process death and a WorkManager restart.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): Long? {
+internal fun mediaRetryAfter(error: Throwable, status: Int?): String? {
     if (status !in setOf(429, 503)) return null
-    val value = generateSequence(error) { it.cause }.take(12).firstNotNullOfOrNull { cause ->
+    return generateSequence(error) { it.cause }.take(12).firstNotNullOfOrNull { cause ->
         when (cause) {
             is SourceFailure -> cause.retryAfter.takeIf { cause.httpCode == status }
             is HttpDataSource.InvalidResponseCodeException -> cause.headerFields.entries.firstOrNull {
@@ -31,9 +31,14 @@ internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): 
             }?.value?.firstOrNull().takeIf { cause.responseCode == status }
             else -> null
         }
-    } ?: return null
-    return retryAfterTime(value, now)
+    }
 }
+
+internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): Long? =
+    mediaRetryAfter(error, status)?.let { retryAfterTime(it, now) }
+
+internal fun mediaOriginRequestsDelay(error: Throwable, status: Int? = mediaResponseStatus(error)): Boolean =
+    status == 429 || (status == 503 && mediaRetryAfter(error, status) != null)
 
 internal fun retryAfterTime(value: String, now: Long): Long? {
     val trimmed = value.trim()

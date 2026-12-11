@@ -21,10 +21,24 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     private class Flight(val token:Any,val task:Deferred<ResolvedStream>,var waiters:Int)
     private val inflight=mutableMapOf<String,Flight>()
     init {require(capacity>0);require(expiryMarginMs>=0)}
+    private fun isFresh(stream: ResolvedStream): Boolean =
+        stream.expiresAt > 0 && stream.expiresAt - now() > expiryMarginMs
+
     suspend fun hasFresh(id: String): Boolean = fresh(id) != null
 
     internal suspend fun fresh(id: String): ResolvedStream? = lock.withLock {
-        values[id]?.takeIf { it.expiresAt > 0 && it.expiresAt - now() > expiryMarginMs }
+        val current = values[id] ?: return@withLock null
+        if (isFresh(current)) current
+        else {
+            values.remove(id)
+            null
+        }
+    }
+
+    internal suspend fun invalidateIfUrl(id: String, url: String) {
+        lock.withLock {
+            if (values[id]?.url == url) values.remove(id)
+        }
     }
     suspend fun invalidate(id:String) {
         val old=lock.withLock {values.remove(id);inflight.remove(id)}
@@ -43,7 +57,7 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     }
     suspend fun get(id:String):ResolvedStream {
         val flight=lock.withLock {
-            values.remove(id)?.takeIf {it.expiresAt>0 && it.expiresAt-now()>expiryMarginMs}?.let {values[id]=it;return it}
+            values.remove(id)?.takeIf(::isFresh)?.let {values[id]=it;return it}
             val existing=inflight[id]
             if(existing!=null){existing.waiters++;existing}
             else {
@@ -51,7 +65,7 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
                 val task=scope.async(start=CoroutineStart.LAZY) {
                     try {
                         loader(id).also {stream->lock.withLock {
-                            if(inflight[id]?.token===token) {
+                            if(inflight[id]?.token===token && isFresh(stream)) {
                                 values[id]=stream
                                 while(values.size>capacity)values.remove(values.keys.first())
                             }

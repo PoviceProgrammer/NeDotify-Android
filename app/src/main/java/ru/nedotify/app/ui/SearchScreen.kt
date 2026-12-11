@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.nedotify.app.data.CatalogHit
+import ru.nedotify.app.data.MusicSearchHit
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.data.extraTrackPage
@@ -31,8 +32,10 @@ fun SearchScreen(
     onShowMore: (SearchSection) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpen: (CatalogHit) -> Unit,
+    onOpenPlaylist: (MusicSearchHit.Playlist) -> Unit = {},
 ) {
     val query by model.query.collectAsStateWithLifecycle()
+    val lyricsOnly by model.lyricsOnly.collectAsStateWithLifecycle()
     val result by model.search.collectAsStateWithLifecycle()
     val history by model.searchHistory.collectAsStateWithLifecycle()
     val offline by model.offline.collectAsStateWithLifecycle()
@@ -47,12 +50,13 @@ fun SearchScreen(
             track.localUri.isNotBlank() || downloadStates[track.id] == "complete" || !offline && track.source != "local"
         }.sortedByDescending { it.favorite }.distinctBy { it.id }.take(4).toList()
     }
-    var previousQuery by rememberSaveable { mutableStateOf(query.trim()) }
-    LaunchedEffect(query) {
-        val current = query.trim()
-        if (previousQuery != current) {
-            previousQuery = current
-            listState.scrollToItem(0)
+    val normalizedQuery = query.trim()
+    val reducedMotion = LocalReduceMotion.current
+    var previousQuery by rememberSaveable { mutableStateOf(normalizedQuery) }
+    LaunchedEffect(normalizedQuery) {
+        if (previousQuery != normalizedQuery) {
+            previousQuery = normalizedQuery
+            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
         }
     }
     fun closeKeyboard() {
@@ -65,9 +69,11 @@ fun SearchScreen(
         playback.play(track, queue, verifyBeforeSave)
     }
     LiquidSearchContent(
-        LiquidSearchState(query = query, section = section, result = result, history = history, offline = offline, discoveries = discoveries),
+        LiquidSearchState(query = query, section = section, result = result, history = history, offline = offline,
+            discoveries = discoveries, lyricsOnly = lyricsOnly),
         LiquidSearchActions(
             query = model::setQuery,
+            selectLyrics = model::setLyricsOnly,
             submit = {
                 model.rememberSearch(it)
                 model.search(it)
@@ -86,7 +92,14 @@ fun SearchScreen(
                 model.rememberSearch(query)
                 closeKeyboard()
                 onShowMore(it)
+                model.loadMore(it)
             },
+            openPlaylist = {
+                model.rememberSearch(query)
+                closeKeyboard()
+                onOpenPlaylist(it)
+            },
+            loadMore = model::loadMore,
             openDiscovery = {
                 play(it, discoveries)
                 onOpenPlayer()

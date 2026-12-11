@@ -13,7 +13,7 @@ import org.junit.Test
 class LibraryMigrationJvmTest {
     @Test fun flowDiscoverySamplesBeyondTheFirstFiveThousandRows() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
-            createSchema(db, 6)
+            createSchema(db, 7)
             execute(db,"""WITH RECURSIVE rows(n) AS (
                 SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<10000
             )
@@ -30,16 +30,42 @@ class LibraryMigrationJvmTest {
         }
     }
 
+    @Test fun discoveryAggregatesMeasuredDaysReplaysAndRecentEarlySkips() {
+        val day = 86_400_000L
+        val now = 50 * day
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            createSchema(db, 7)
+            execute(db, """INSERT INTO tracks(id,title,artist,album,durationMs,source,sourceId,sourceUrl,localUri,coverUrl,favorite,addedAt,mimeType)
+                VALUES('track','Title','Artist','Album',180000,'local','','','','',0,0,'audio/mpeg')""")
+            execute(db, """INSERT INTO history VALUES
+                ('first','track',${11 * day},30000,0,1,0),
+                ('auto','track',${11 * day + 100000},40000,1,0,0),
+                ('replay','track',${49 * day},35000,0,1,0),
+                ('early','track',${now - 10000},5000,0,0,1),
+                ('brief','track',${now - 20000},8000,0,0,0),
+                ('expired','track',${19 * day},5000,0,0,1),
+                ('future','track',${now + 1},80000,0,1,0)""")
+            execute(db, "INSERT INTO playlists VALUES('playlist','Title',123)")
+            execute(db, "INSERT INTO playlist_tracks(playlistId,trackId,position) VALUES('playlist','track',0)")
+            val candidates = DISCOVERY_CANDIDATES_SQL.replace(":now", now.toString())
+            assertEquals(listOf("3", "2", "1", (49 * day).toString(), "1", "1", "0", "1"),
+                query(db, """SELECT meaningfulPlays,listeningDays,recentMeaningfulPlays,lastMeaningfulPlay,
+                    manualReplays,recentEarlySkips,playlistSaved,playlistLinked FROM ($candidates)""").single())
+            execute(db, "UPDATE playlist_tracks SET savedByUser=1")
+            assertEquals("1", query(db, "SELECT playlistSaved FROM ($candidates)").single().single())
+        }
+    }
+
     @Test fun everyReleasedSchemaMigratesWithoutLosingLibraryData() {
-        for(version in 1..5) {
+        for(version in 1..7) {
             DriverManager.getConnection("jdbc:sqlite::memory:").use {db->
                 execute(db,"PRAGMA foreign_keys=ON")
                 createSchema(db,version)
                 execute(db,"""INSERT INTO tracks(id,title,artist,album,durationMs,source,sourceId,sourceUrl,localUri,coverUrl,favorite,addedAt,mimeType)
                     VALUES('track','Title','Artist','Album',180000,'local','','','content://retained','',1,123,'audio/mpeg')""")
                 execute(db,"INSERT INTO playlists VALUES('playlist','Retained',123)")
-                execute(db,"INSERT INTO playlist_tracks VALUES('playlist','track',0)")
-                execute(db,"INSERT INTO history VALUES('session','track',123,456,1)")
+                execute(db,"INSERT INTO playlist_tracks(playlistId,trackId,position) VALUES('playlist','track',0)")
+                execute(db,"INSERT INTO history(id,trackId,startedAt,listenedMs,completed) VALUES('session','track',123,456,1)")
                 if(version>=2)execute(db,"INSERT INTO offline_downloads(trackId,generation,state,bytes,total,percent,error,uri,mimeType,updatedAt) VALUES('track','generation','complete',10,20,50.0,'','uri','audio/mpeg',123)")
                 if(version>=3)execute(db,"INSERT INTO smart_playlists VALUES('smart','Мой выбор','{}',123)")
                 val adapter=Proxy.newProxyInstance(SupportSQLiteDatabase::class.java.classLoader,arrayOf(SupportSQLiteDatabase::class.java)) {_,method,args->
@@ -50,16 +76,20 @@ class LibraryMigrationJvmTest {
                 if(version<=2)LibraryDatabase.MIGRATION_2_3.migrate(adapter)
                 if(version<=3)LibraryDatabase.MIGRATION_3_4.migrate(adapter)
                 if(version<=4)LibraryDatabase.MIGRATION_4_5.migrate(adapter)
-                LibraryDatabase.MIGRATION_5_6.migrate(adapter)
+                if(version<=5)LibraryDatabase.MIGRATION_5_6.migrate(adapter)
+                if(version<=6)LibraryDatabase.MIGRATION_6_7.migrate(adapter)
+                LibraryDatabase.MIGRATION_7_8.migrate(adapter)
                 DriverManager.getConnection("jdbc:sqlite::memory:").use {fresh->
-                    createSchema(fresh,6)
-                    assertEquals("schema v$version → v6",signature(fresh),signature(db))
+                    createSchema(fresh,8)
+                    assertEquals("schema v$version → v8",signature(fresh),signature(db))
                 }
                 assertEquals(listOf(listOf("content://retained","1","0","0","0")),
                     query(db,"SELECT localUri,favorite,importedPlayCount,importedLastPlayed,importedDownloaded FROM tracks"))
                 assertEquals("456",query(db,"SELECT listenedMs FROM history").single().single())
+                assertEquals(listOf("0","0"),query(db,"SELECT selectedByUser,earlySkip FROM history").single())
                 assertEquals("the playlist entry of the track survives","playlist",
                     query(db,"SELECT playlistId FROM playlist_tracks").single().single())
+                assertEquals("0",query(db,"SELECT savedByUser FROM playlist_tracks").single().single())
                 if(version>=2)assertEquals("the offline download of the track survives","complete",
                     query(db,"SELECT state FROM offline_downloads").single().single())
                 if(version>=3)assertEquals("the smart playlist survives","Мой выбор",
@@ -88,7 +118,7 @@ class LibraryMigrationJvmTest {
      */
     @Test fun theExportedSchemaDescribesTheEntitiesOfTheModule() {
         val entities=entityColumns(source("ru/nedotify/app/data/Models.kt"))
-        val exported=schema(5).getJSONArray("entities")
+        val exported=schema(8).getJSONArray("entities")
         val tables=mutableSetOf<String>()
         for(index in 0 until exported.length()) {
             val entity=exported.getJSONObject(index)

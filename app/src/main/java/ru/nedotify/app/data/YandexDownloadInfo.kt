@@ -34,14 +34,21 @@ object YandexDownloadInfo {
             throw SourceFailure("Яндекс Музыка вернула неподдерживаемый адрес аудио")
         return url
     }
-    fun select(rows:List<JSONObject>):YandexDownloadVariant {
+    fun select(rows:List<JSONObject>):YandexDownloadVariant = fullVariants(rows).first()
+
+    internal fun matchesTrackDuration(expectedMs: Long, actualMs: Long?): Boolean =
+        matchesRecordingDuration(expectedMs, actualMs)
+
+    internal fun fullVariants(rows:List<JSONObject>):List<YandexDownloadVariant> {
         return rows.asSequence().filter {it.opt("preview")==false && it.optString("codec")=="mp3"}
             .mapNotNull {item->
                 val bitrate=item.optInt("bitrateInKbps")
                 if(bitrate !in 32..512)return@mapNotNull null
                 val url=try {trustedUrl(item.optString("downloadInfoUrl"))}catch(_:SourceFailure){return@mapNotNull null}
                 YandexDownloadVariant(url.toString(),bitrate)
-            }.maxByOrNull {it.bitrate}?:throw SourceFailure("Полная запись недоступна для аккаунта. Проверьте подписку или выберите другой источник")
+            }.sortedByDescending {it.bitrate}.distinctBy {it.url}.toList().ifEmpty {
+                throw SourceFailure("Яндекс Музыка не предоставила полную запись. Проверьте доступ по подписке")
+            }
     }
     fun directLink(xml:String):String {
         if(xml.length>65_536 || xml.contains("<!DOCTYPE",true) || xml.contains("<!ENTITY",true))throw SourceFailure("Яндекс Музыка вернула неверные данные аудио")

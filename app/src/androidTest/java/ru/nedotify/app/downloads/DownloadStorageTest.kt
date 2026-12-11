@@ -5,6 +5,8 @@ import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import androidx.media3.database.DatabaseProvider
 import androidx.core.net.toUri
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.exoplayer.offline.Downloader
@@ -16,6 +18,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.*
 import org.junit.Assert.*
 import ru.nedotify.app.data.*
+import ru.nedotify.app.player.offlinePackageReadFailed
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -37,6 +40,7 @@ class DownloadStorageTest {
     private var redirected=false
     private var validAudio = false
     private var corruptSecond = false
+    private var secondRevision = 1
     private var byteRangeFixture = false
     private var progressiveAudio: ByteArray? = null
     private val hlsMime = "application/x-mpegURL"
@@ -72,9 +76,14 @@ class DownloadStorageTest {
                 path.endsWith("live.m3u8") -> playlist.replace("#EXT-X-ENDLIST", "")
                 byteRangeFixture -> "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:2\n" +
                     "#EXTINF:2,\n#EXT-X-BYTERANGE:20@0\nfile.aac\n#EXTINF:2,\n#EXT-X-BYTERANGE:30@80\nfile.aac\n#EXT-X-ENDLIST\n"
-                validAudio -> "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.aac\n#EXTINF:2,\ntwo.aac\n#EXT-X-ENDLIST\n"
+                validAudio -> "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\none.aac\n#EXTINF:2,\ntwo.aac?revision=$secondRevision\n#EXT-X-ENDLIST\n"
                 redirected->"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\none.aac\n#EXT-X-ENDLIST\n"
-                fragmented->"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:5\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:5,\none.m4s\n#EXT-X-ENDLIST\n"
+                fragmented-> {
+                    val signature = request.url.queryParameter("Signature")?.let { "?Signature=$it" }.orEmpty()
+                    "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:5\n#EXT-X-MAP:URI=\"init.mp4$signature\"\n" +
+                        "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin$signature\",IV=0x00000000000000000000000000000001\n" +
+                        "#EXTINF:5,\none.m4s\n#EXT-X-ENDLIST\n"
+                }
                 hugeManifest->"#EXTM3U\n"+"#padding\n".repeat(270_000)
                 captionsOnly->"#EXTM3U\n#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",INSTREAM-ID=\"CC1\"\n"
                 empty->"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-ENDLIST\n"
@@ -135,6 +144,14 @@ class DownloadStorageTest {
         assertEquals(listOf("${host}redirected/one.aac"),playlist.segments)
     }
 
+    @Test fun signedHlsKeyAndInitializationUrlsDoNotChangeTheRevision() = runBlocking {
+        fragmented = true
+        val old = storage.verifyVod("${host}index.m3u8?Signature=old")
+        val fresh = storage.verifyVod("${host}index.m3u8?Signature=fresh")
+        assertNotEquals(old.segments, fresh.segments)
+        assertEquals(old.revision, fresh.revision)
+    }
+
     @Test fun knownResourceLengthRejectsPartialCachedSpans() {
         val key="partial"
         val hole=storage.cache.startReadWrite(key,0,100)
@@ -158,7 +175,7 @@ class DownloadStorageTest {
         assertEquals(8192L, storage.bytes(saved))
         assertEquals(0L, storage.bytes(orphan))
     }
-    @Test fun hlsCanResumeUnchangedRevisionAndCompletedFilesReadWithoutNetwork()=runBlocking {
+    @Test fun hlsResumesAfterSigningUrlAgainAndCompletedFilesReadWithoutNetwork()=runBlocking {
         val id="test:track";val old="${host}index.m3u8?Signature=old"
         val pack = storage.verifyVod(old)
         storage.prepareHls(id, pack)
@@ -167,9 +184,12 @@ class DownloadStorageTest {
         assertTrue(storage.bytes(id)>0)
         val firstReads=synchronized(hits){hits.count {it.endsWith("one.aac")}}
         rejectSecond=false
-        storage.prepareHls(id, storage.verifyVod(old))
-        downloadHls(id, pack)
-        assertTrue(storage.completeHls(id, pack))
+        val refreshed = storage.verifyVod("${host}index.m3u8?Signature=fresh")
+        assertEquals(pack.revision, refreshed.revision)
+        assertFalse(pack.manifest.contentEquals(refreshed.manifest))
+        storage.prepareHls(id, refreshed)
+        downloadHls(id, refreshed)
+        assertTrue(storage.completeHls(id, refreshed))
         assertEquals(firstReads,synchronized(hits){hits.count {it.endsWith("one.aac")}})
         val networkReads=hits.size
         for(file in listOf("index.m3u8","one.aac","two.aac")) {
@@ -179,6 +199,7 @@ class DownloadStorageTest {
                 val out=ByteArrayOutputStream();val buffer=ByteArray(1024)
                 while(true){val count=source.read(buffer,0,buffer.size);if(count<0)break;out.write(buffer,0,count)}
                 assertTrue(out.size()>0)
+                if (file.endsWith(".m3u8")) assertTrue(out.toString("UTF-8").contains("Signature=fresh"))
             } finally {source.close()}
         }
         assertEquals(networkReads,hits.size)
@@ -197,13 +218,48 @@ class DownloadStorageTest {
         assertTrue(runCatching { storage.verifyAudio(id, old.url, hlsMime, 4_000, old) }.exceptionOrNull() is SourceFailure)
 
         corruptSecond = false
+        secondRevision++
         val fresh = storage.verifyVod("${host}index.m3u8?Signature=fresh")
+        assertNotEquals(old.revision, fresh.revision)
         val reads = hits.count { it.endsWith("two.aac") }
         storage.prepareHls(id, fresh)
         downloadHls(id, fresh)
         assertTrue(hits.count { it.endsWith("two.aac") } > reads)
         assertTrue(storage.completeHls(id, fresh))
         storage.verifyAudio(id, fresh.url, hlsMime, 4_000, fresh)
+    }
+
+    @Test fun olderPartialHlsDownloadsKeepCachedSegmentsAfterUpgrade() = runBlocking {
+        val id = "test:hls-upgrade"
+        val old = storage.verifyVod("${host}index.m3u8?Signature=old")
+        storage.prepareHls(id, old)
+        assertTrue(runCatching { downloadHls(id, old) }.exceptionOrNull() is java.io.IOException)
+        val key = downloadCacheKey(id, old.url)
+        storage.cache.applyContentMetadataMutations(key, ContentMetadataMutations()
+            .set("nedotify.offline.hlsRevision", "legacy-raw-manifest-hash").remove("nedotify.offline.hlsManifestContent"))
+        val reads = hits.count { it.endsWith("one.aac") }
+        assertTrue(reads > 0)
+        rejectSecond = false
+        val fresh = storage.verifyVod("${host}index.m3u8?Signature=fresh")
+        storage.prepareHls(id, fresh)
+        downloadHls(id, fresh)
+        assertTrue(storage.completeHls(id, fresh))
+        assertEquals(reads, hits.count { it.endsWith("one.aac") })
+    }
+
+    @Test fun absentOfflineBytesAreDistinguishedFromAudioOutputFailure() {
+        val source = storage.factory("test:missing", false).createDataSource()
+        try {
+            val error = assertThrows(DataSourceException::class.java) {
+                source.open(DataSpec("${host}missing.aac".toUri()))
+            }
+            assertTrue(offlinePackageReadFailed(error.reason))
+            assertFalse(offlinePackageReadFailed(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED))
+            assertFalse(offlinePackageReadFailed(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
+            assertTrue(hits.isEmpty())
+        } finally {
+            source.close()
+        }
     }
 
     @Test fun healthyAudioVariantIsSelectedEvenIfFirstVariantIsLive() = runBlocking {

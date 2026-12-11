@@ -32,8 +32,46 @@ class SearchRequestControllerTest {
         offline: Flow<Boolean> = flowOf(false),
         debounceMs: Long = 350,
         libraryChanges: Flow<Unit> = emptyFlow(),
+        fetchLocal: (suspend (String, Boolean, Boolean) -> List<MusicSearchHit>)? = null,
+        fetchMore: ((String, Boolean, Boolean, List<SearchCursor>) -> Flow<SearchBatch>)? = null,
+        fetchLyrics: ((String, Boolean) -> Flow<SearchBatch>)? = null,
     ) = SearchRequestController(backgroundScope, savedState, fetch, offline, debounceMs, libraryChanges,
-        rankingDispatcher = StandardTestDispatcher(testScheduler))
+        rankingDispatcher = StandardTestDispatcher(testScheduler), fetchLocal = fetchLocal, fetchMore = fetchMore,
+        fetchLyrics = fetchLyrics)
+
+    @Test fun lyricsCategoryCancelsOldQueriesAndKeepsItsOwnCache() = runTest {
+        val savedState = SavedStateHandle()
+        val late = CompletableDeferred<Unit>()
+        val queries = mutableListOf<String>()
+        val controller = controller(savedState, { query, _, _ ->
+            flowOf(SearchBatch.Results(listOf(recording("metadata", query))))
+        }, fetchLyrics = { query, _ ->
+            flow {
+                queries += query
+                if (query == "first line") late.await()
+                emit(SearchBatch.Results(listOf(recording("lyrics", query).copy(lyricsMatch = true, lyricsConfidence = 100))))
+            }
+        })
+        controller.onActive(true)
+        controller.submit("first line")
+        runCurrent()
+        controller.setLyricsOnly(true)
+        runCurrent()
+        controller.submit("second line")
+        runCurrent()
+        late.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("first line", "second line"), queries)
+        assertEquals("second line", (controller.state.value.hits.single() as MusicSearchHit.Recording).track.title)
+        controller.setLyricsOnly(false)
+        runCurrent()
+        assertFalse((controller.state.value.hits.single() as MusicSearchHit.Recording).lyricsMatch)
+        controller.setLyricsOnly(true)
+        runCurrent()
+        assertEquals(2, queries.size)
+        assertTrue(savedState.get<Boolean>("lyricsOnly") == true)
+        assertTrue((controller.state.value.hits.single() as MusicSearchHit.Recording).lyricsMatch)
+    }
 
     @Test fun fastSourcesPublishBeforeSlowSourcesAndTheirResultsSurviveFailure() = runTest {
         val slow = CompletableDeferred<Unit>()
@@ -152,6 +190,24 @@ class SearchRequestControllerTest {
         assertNull(controller.state.value.warning)
     }
 
+    @Test fun unverifiedTopRecordingIsNotCachedAsACompletedSearch() = runTest {
+        val track = recording("toxic")
+        var requests = 0
+        val controller = controller(SavedStateHandle(), { _, _, _ ->
+            val result = track.copy(temporaryUnverified = ++requests == 1)
+            flowOf(SearchBatch.Results(listOf(result)))
+        }, debounceMs = 0)
+        controller.onActive(true)
+        controller.submit("toxic")
+        runCurrent()
+        assertNull(controller.state.value.warning)
+        controller.onActive(false)
+        controller.onActive(true)
+        runCurrent()
+        assertEquals(2, requests)
+        assertEquals(listOf(track), controller.state.value.hits)
+    }
+
     @Test fun offlineCancelsRemoteWorkAndComingOnlineUsesTheSameQuery() = runTest {
         val offline = MutableStateFlow(false)
         val calls = mutableListOf<Pair<String, Boolean>>()
@@ -175,26 +231,53 @@ class SearchRequestControllerTest {
         val changes = MutableSharedFlow<Unit>()
         val imported = recording("A")
         var results = emptyList<MusicSearchHit>()
+        val remote = recording("R", "Трек").let { it.copy(track = it.track.copy(source = "soundcloud")) }
+        var fetches = 0
         val controller = controller(SavedStateHandle(), { _, _, _ ->
-            flowOf(SearchBatch.Results(results))
-        }, debounceMs = 0, libraryChanges = changes)
+            fetches++
+            flowOf(SearchBatch.Results(listOf(remote)), SearchBatch.Results(results, local = true))
+        }, debounceMs = 0, libraryChanges = changes, fetchLocal = { _, _, _ -> results })
         controller.onActive(true)
         controller.submit("track")
         runCurrent()
-        assertTrue(controller.state.value.hits.isEmpty())
+        assertEquals(listOf(remote), controller.state.value.hits)
 
         controller.onActive(false)
         results = listOf(imported)
         changes.emit(Unit)
         controller.onActive(true)
         runCurrent()
-        assertEquals(listOf(imported), controller.state.value.hits)
+        assertEquals(setOf(imported, remote), controller.state.value.hits.toSet())
 
         results = emptyList()
         changes.emit(Unit)
         runCurrent()
-        assertTrue(controller.state.value.hits.isEmpty())
+        assertEquals(listOf(remote), controller.state.value.hits)
         assertFalse(controller.state.value.busy)
+        assertEquals(2, fetches)
+    }
+
+    @Test fun sectionPaginationKeepsOtherResultsAndConsumesProviderCursors() = runTest {
+        val first = recording("one")
+        val next = recording("two")
+        val cursor = SearchCursor("youtube", "track", null, "continue")
+        val requests = mutableListOf<List<SearchCursor>>()
+        val controller = controller(SavedStateHandle(), { _, _, _ ->
+            flowOf(SearchBatch.Results(listOf(first)), SearchBatch.Continuation(null, cursor))
+        }, debounceMs = 0, fetchMore = { _, _, _, cursors ->
+            requests += cursors
+            flowOf(SearchBatch.Results(listOf(next)), SearchBatch.Continuation(cursor, null))
+        })
+        controller.onActive(true)
+        controller.submit("track")
+        runCurrent()
+        assertEquals(setOf(SearchSection.TRACKS), controller.state.value.moreSections)
+        controller.loadMore(SearchSection.ARTISTS)
+        controller.loadMore(SearchSection.TRACKS)
+        runCurrent()
+        assertEquals(listOf(listOf(cursor)), requests)
+        assertEquals(setOf(first, next), controller.state.value.hits.toSet())
+        assertTrue(controller.state.value.moreSections.isEmpty())
     }
 
     @Test fun failedAndEmptySearchesRemainDistinctAndRetryKeepsTheQuery() = runTest {

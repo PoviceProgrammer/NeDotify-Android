@@ -34,6 +34,7 @@ data class RiffTasteSeed(
     val sourceId: String,
     val weight: Double,
     val favorite: Boolean,
+    val durationMs: Long = 0,
 )
 
 data class RiffTasteProfile(
@@ -155,6 +156,10 @@ internal fun parseYouTubeDurationMs(text: String): Long {
 
 /** Provider abstraction so Riff discovery & Smart Playlist online expansion are fully JVM-testable. */
 interface RiffDiscoveryGateway {
+    suspend fun popular(): List<Track> = emptyList()
+    suspend fun appleChart(): List<Track> = emptyList()
+    suspend fun artistRadio(artist: String): List<Track> = emptyList()
+    suspend fun releaseAndCredits(trackId: String): List<Track> = emptyList()
     suspend fun search(source: String, query: String): List<Track>
     suspend fun relatedSoundCloud(sourceId: String): List<Track>
     suspend fun relatedYouTube(videoId: String): List<Track>
@@ -163,6 +168,21 @@ interface RiffDiscoveryGateway {
 }
 
 class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : RiffDiscoveryGateway {
+    private val catalog = HomeDeezerCatalog(repository.network)
+    override suspend fun popular() = catalog.popular()
+    override suspend fun appleChart(): List<Track> {
+        val url = "https://itunes.apple.com/us/rss/topsongs/limit=25/json"
+        val feed = sourceObject(repository.network.get(url, maxBytes = 512 * 1024)).optJSONObject("feed")
+        return feed?.optJSONArray("entry")?.objects().orEmpty().mapNotNull { song ->
+            val id = song.optJSONObject("id")?.optJSONObject("attributes")?.optText("im:id").orEmpty()
+            val title = song.optJSONObject("im:name")?.optText("label").orEmpty()
+            val artist = song.optJSONObject("im:artist")?.optText("label").orEmpty()
+            val cover = song.optJSONArray("im:image")?.objects()?.lastOrNull()?.optText("label").orEmpty()
+            appleCatalogTrack(id, title, artist, cover)
+        }
+    }
+    override suspend fun artistRadio(artist: String) = catalog.artistRadio(artist)
+    override suspend fun releaseAndCredits(trackId: String) = catalog.releaseAndCredits(trackId)
     override suspend fun search(source: String, query: String): List<Track> = when (source) {
         "soundcloud" -> repository.soundCloud.search(query)
         "youtube" -> repository.youtube.search(query)
@@ -181,11 +201,12 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
         val cleanArtist = RiffTrackIdentity.stripYoutubeTopic(artist).trim()
         val cleanTitle = title.trim()
         if (cleanArtist.isBlank() || cleanTitle.isBlank()) return emptyList()
+        val apiKey = repository.providers.lastFmApiKey() ?: return emptyList()
         val url = "https://ws.audioscrobbler.com/2.0/".toHttpUrl().newBuilder()
             .addQueryParameter("method", "track.getsimilar")
             .addQueryParameter("artist", cleanArtist)
             .addQueryParameter("track", cleanTitle)
-            .addQueryParameter("api_key", LASTFM_PUBLIC_API_KEY)
+            .addQueryParameter("api_key", apiKey)
             .addQueryParameter("format", "json")
             .addQueryParameter("limit", "12")
             .build().toString()
@@ -264,9 +285,6 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
         }
     }
 
-    companion object {
-        private const val LASTFM_PUBLIC_API_KEY = "4cb074e4b8ec4ee9ad3eb37d6f7eb240"
-    }
 }
 
 /**

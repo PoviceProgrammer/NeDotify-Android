@@ -18,6 +18,9 @@ fun downloadPrefix(trackId: String): String = mediaNamespace(trackId)
 /** The cache key of a download package. */
 fun downloadCacheKey(trackId: String, url: String): String = mediaCacheKey(trackId, url)
 
+/** Builds a cache key from a precomputed [downloadPrefix] on hot segment loops. */
+internal fun downloadCacheKeyWithPrefix(prefix: String, url: String): String = prefix + mediaIdentity(url)
+
 /**
  * The key a package had before the signed *path* was normalised.
  *

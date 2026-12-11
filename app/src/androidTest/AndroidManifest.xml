@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="ru.nedotify.app.testing.WaveRestartTestRunner"
+        android:targetPackage="ru.nedotify.app.debug" />
+</manifest>

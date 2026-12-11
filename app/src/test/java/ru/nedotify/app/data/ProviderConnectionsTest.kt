@@ -31,6 +31,29 @@ class ProviderConnectionsTest {
     private fun loggedInStore(expires:Long=9_999_999)=MemoryStore().apply {
         write("spotify_config",clientId);write("spotify_token",ProviderToken("access-secret","refresh-secret",expires).json())
     }
+    @Test fun lastFmKeySurvivesRecreationAndCanBeReplacedAndRemoved()=runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store=MemoryStore()
+            val first=connection(server,store)
+            assertNull(first.lastFmApiKey())
+            val key="ab".repeat(16)
+            first.configureLastFm(key)
+            val restored=connection(server,store)
+            assertEquals(key,restored.lastFmApiKey())
+            assertTrue(restored.status.value.lastFmConfigured)
+            assertFalse(restored.status.value.toString().contains(key))
+            val newer="cd".repeat(16)
+            restored.configureLastFm(newer)
+            try { restored.configureLastFm("invalid");fail() } catch (_:SourceFailure) {}
+            assertEquals(newer,restored.lastFmApiKey())
+            restored.logout("lastfm")
+            assertFalse(restored.status.value.lastFmConfigured)
+            assertNull(connection(server,store).lastFmApiKey())
+            assertEquals(0,server.requestCount)
+        }
+    }
+
     @Test fun sameSpotifyConfigurationPublishesSuccessRevisionAndDirectCancelPublishesPendingFalse()=runBlocking {
         MockWebServer().use {server->
             server.start();val store=MemoryStore();val connection=connection(server,store)
@@ -625,6 +648,26 @@ class ProviderConnectionsTest {
             assertTrue("The second action must not clear the flag of the first one",session.status.value.busy)
             release.countDown();first.await()
             assertFalse("The panel must be free again",session.status.value.busy)
+        }
+    }
+
+    @Test fun `AUD-031 guest yandex track passes query parameters and client header without oauth`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val session = connection(server, MemoryStore())
+            server.enqueue(MockResponse().setBody("""{"result":[]}"""))
+            session.getGuestYandexTrack(
+                "tracks/42/download-info",
+                mapOf("can_use_streaming" to "true", "ts" to "1700000000", "sign" to "signed-token"),
+            )
+            val recorded = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertNull(recorded.getHeader("Authorization"))
+            assertNotNull(recorded.getHeader("X-Yandex-Music-Client"))
+            val url = recorded.requestUrl!!
+            assertEquals("/yandex/tracks/42/download-info", url.encodedPath)
+            assertEquals("true", url.queryParameter("can_use_streaming"))
+            assertEquals("1700000000", url.queryParameter("ts"))
+            assertEquals("signed-token", url.queryParameter("sign"))
         }
     }
 }

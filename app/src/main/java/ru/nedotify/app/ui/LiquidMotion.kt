@@ -1,12 +1,16 @@
 package ru.nedotify.app.ui
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,8 +46,14 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalLayoutDirection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 internal val LiquidEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
@@ -51,13 +61,22 @@ internal val LiquidPlacement = spring<IntOffset>(dampingRatio = .88f, stiffness 
 internal val LiquidItemIn = tween<Float>(220, easing = LiquidEase)
 internal val LiquidItemOut = tween<Float>(130)
 
+internal enum class LiquidTransition { Slide, Fade, Page, Tab }
+
+internal fun chromeNavigationMotion(from: AppNavigationState, to: AppNavigationState): LiquidTransition =
+    if (from.chromeSectionIndex != to.chromeSectionIndex) LiquidTransition.Tab else LiquidTransition.Page
+
+internal fun chromeNavigationDirection(from: AppNavigationState, to: AppNavigationState): Int =
+    if (from.chromeSectionIndex != to.chromeSectionIndex) to.chromeSectionIndex.compareTo(from.chromeSectionIndex)
+    else navigationDirection(from, to)
+
 internal class PlayerSharedMotion(val layout: SharedTransitionScope, val visibility: AnimatedVisibilityScope)
 internal val LocalPlayerSharedMotion = compositionLocalOf<PlayerSharedMotion?> { null }
 
 @Composable
 internal fun Modifier.sharedPlayerArtwork(trackId: String): Modifier {
     val motion = LocalPlayerSharedMotion.current ?: return this
-    if (trackId.isBlank()) return this
+    if (trackId.isBlank() || LocalReduceMotion.current) return this
     return with(motion.layout) {
         this@sharedPlayerArtwork.sharedElement(rememberSharedContentState("player-artwork:$trackId"), motion.visibility,
             boundsTransform = { _, _ -> tween(450, easing = LiquidEase) })
@@ -67,7 +86,7 @@ internal fun Modifier.sharedPlayerArtwork(trackId: String): Modifier {
 @Composable
 internal fun Modifier.sharedPlayerTitle(trackId: String): Modifier {
     val motion = LocalPlayerSharedMotion.current ?: return this
-    if (trackId.isBlank()) return this
+    if (trackId.isBlank() || LocalReduceMotion.current) return this
     return with(motion.layout) {
         this@sharedPlayerTitle.sharedBounds(rememberSharedContentState("player-title:$trackId"), motion.visibility,
             boundsTransform = { _, _ -> tween(450, easing = LiquidEase) })
@@ -76,7 +95,12 @@ internal fun Modifier.sharedPlayerTitle(trackId: String): Modifier {
 
 @Composable
 internal fun LazyItemScope.LiquidListItem(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut)) { content() }
+    Column(liquidItemMotion().fillMaxWidth()) { content() }
+}
+
+@Composable
+internal fun LazyItemScope.liquidItemMotion(): Modifier {
+    return if (LocalReduceMotion.current) Modifier else Modifier.animateItem(LiquidItemIn, LiquidPlacement, LiquidItemOut)
 }
 
 /** Small asymmetric moves keep the outgoing view from competing with its replacement. */
@@ -87,22 +111,105 @@ internal fun <T> LiquidSwap(
     label: String,
     direction: (T, T) -> Int = { _, _ -> 1 },
     contentKey: (T) -> Any? = { it },
+    motion: (T, T) -> LiquidTransition = { _, _ -> LiquidTransition.Slide },
+    resize: Boolean = false,
+    content: @Composable (T) -> Unit,
+) = updateTransition(state, label).LiquidSwap(state, modifier, direction, contentKey, motion, resize, content)
+
+@Composable
+internal fun <T> Transition<T>.LiquidSwap(
+    activeState: T,
+    modifier: Modifier = Modifier,
+    direction: (T, T) -> Int = { _, _ -> 1 },
+    contentKey: (T) -> Any? = { it },
+    motion: (T, T) -> LiquidTransition = { _, _ -> LiquidTransition.Slide },
+    resize: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
     val distance = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val layoutDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val reduced = LocalReduceMotion.current
-    AnimatedContent(state, modifier.clipToBounds(), label = label, contentKey = contentKey, transitionSpec = {
+    val tabDirection = if (!reduced && motion(segment.initialState, segment.targetState) == LiquidTransition.Tab)
+        direction(segment.initialState, segment.targetState) * layoutDirection else 0
+    AnimatedContent(modifier.clipToBounds(), contentKey = contentKey, transitionSpec = {
         if (reduced) return@AnimatedContent (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
-        val offset = distance * direction(initialState, targetState)
+        val size = if (resize) SizeTransform(clip = false) { _, _ -> tween(245, easing = LiquidEase) } else null
+        val kind = motion(initialState, targetState)
+        if (kind == LiquidTransition.Fade) return@AnimatedContent (
+            fadeIn(tween(180, easing = LiquidEase)) togetherWith fadeOut(tween(120))
+        ).using(size)
+        if (kind == LiquidTransition.Tab)
+            return@AnimatedContent (EnterTransition.None togetherWith ExitTransition.None).using(size)
+        val offset = distance * direction(initialState, targetState) * layoutDirection
+        if (kind == LiquidTransition.Page) return@AnimatedContent (
+            (fadeIn(tween(220, easing = LiquidEase)) + slideIn(tween(300, easing = LiquidEase)) { IntOffset(offset * 2, 0) }) togetherWith
+                (fadeOut(tween(170)) + slideOut(tween(245, easing = LiquidEase)) { IntOffset(-offset, 0) })
+        ).using(size)
         val enter = fadeIn(tween(225, 45, LiquidEase)) +
             slideIn(tween(340, easing = LiquidEase)) { IntOffset(offset, 0) } +
             scaleIn(tween(340, easing = LiquidEase), initialScale = .985f)
         val exit = fadeOut(tween(150)) + slideOut(tween(210, easing = LiquidEase)) { IntOffset(-offset / 2, 0) }
         (enter togetherWith exit).using(null)
     }) { item ->
-        val accessibility = if (contentKey(item) == contentKey(state)) Modifier else Modifier.semantics { hideFromAccessibility() }
-        Box(accessibility) { content(item) }
+        val accessibility = if (contentKey(item) == contentKey(activeState)) Modifier else Modifier.semantics { hideFromAccessibility() }
+        val slide = if (tabDirection != 0) tabSlide(tabDirection) else Modifier
+        Box(accessibility.then(slide)) { content(item) }
     }
+}
+
+@Composable
+private fun AnimatedVisibilityScope.tabSlide(direction: Int): Modifier {
+    val offset = transition.animateFloat(transitionSpec = { tween(225, easing = LiquidEase) }, label = "tab-offset") {
+        when (it) {
+            EnterExitState.PreEnter -> direction.toFloat()
+            EnterExitState.Visible -> 0f
+            EnterExitState.PostExit -> -direction.toFloat()
+        }
+    }
+    // Move the existing scene layer so the lazy list does not lay out again at each offset.
+    return Modifier.graphicsLayer { translationX = size.width * offset.value }
+}
+
+/** Seek the same transition that will finish once navigation is committed. */
+@Composable
+internal fun <T> rememberLiquidBackTransition(
+    committed: T,
+    previous: T,
+    enabled: Boolean,
+    label: String,
+    state: SeekableTransitionState<T> = remember { SeekableTransitionState(committed) },
+    onBack: () -> Unit,
+): Transition<T> {
+    val reduced = LocalReduceMotion.current
+    val transition = rememberTransition(state, label)
+    val latestCommitted by rememberUpdatedState(committed)
+    val scope = rememberCoroutineScope()
+    var settle by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(committed, reduced) {
+        settle?.cancel()
+        if (reduced) state.snapTo(committed) else state.animateTo(committed)
+    }
+    PredictiveBackHandler(enabled && committed != previous) { events ->
+        settle?.cancel()
+        var preview = false
+        try {
+            events.collect { event ->
+                if (!reduced && latestCommitted == committed) {
+                    if (!preview && state.currentState != committed) state.snapTo(committed)
+                    preview = true
+                    state.seekTo(event.progress.coerceIn(0f, 1f), previous)
+                }
+            }
+            if (latestCommitted == committed) onBack()
+        } catch (cancelled: CancellationException) {
+            if (preview) settle = scope.launch {
+                if (latestCommitted == committed) state.animateTo(committed, tween(170, easing = LiquidEase))
+            }
+            throw cancelled
+        }
+    }
+    return transition
 }
 
 @Composable
@@ -126,8 +233,9 @@ internal fun LiquidAlertDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
+    dismissEnabled: Boolean = true,
 ) {
-    NeDotifyDialog(onDismissRequest) {
+    NeDotifyDialog(onDismissRequest, dismissEnabled = dismissEnabled) {
         WindowPanel(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -140,7 +248,9 @@ internal fun LiquidAlertDialog(
             }
             FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                dismissButton?.invoke()
+                if (dismissButton != null) {
+                    CompositionLocalProvider(LocalDismissWindowAction provides true, content = dismissButton)
+                }
                 CompositionLocalProvider(LocalPrimaryWindowAction provides (dismissButton != null), content = confirmButton)
             }
         }
@@ -159,34 +269,39 @@ private object WindowMenuPosition : PopupPositionProvider {
 
 @Composable
 internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    // The Branded voice scales the sheet out of its anchor corner; Classic keeps the instant popup.
-    // The popup stays composed through the exit animation, then reports back to the caller.
     val animated = LocalUiStyle.current == UiStyle.Branded && !LocalReduceMotion.current
-    var leaving by remember { mutableStateOf(false) }
-    fun close() {
-        if (!animated) { onDismissRequest(); return }
-        if (leaving) return
-        leaving = true
+    var exitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val state = remember(animated) { MutableTransitionState(!animated && expanded) }
+    state.targetState = expanded && exitAction == null
+    LaunchedEffect(exitAction, animated) {
+        val action = exitAction ?: return@LaunchedEffect
+        if (animated) snapshotFlow { state.isIdle && !state.currentState }.first { it }
+        action()
+        exitAction = null
     }
-    LaunchedEffect(leaving) {
-        if (leaving) {
-            kotlinx.coroutines.delay(DesignTokens.MotionBranded.menu.toLong() + 30)
-            onDismissRequest()
-        }
+    fun close(action: () -> Unit) {
+        if (!animated) action()
+        else if (exitAction == null) exitAction = action
     }
-    if (expanded) Popup(WindowMenuPosition, { close() }, PopupProperties(focusable = true)) {
-        WindowTheme {
-            val state = remember { MutableTransitionState(!animated).apply { targetState = true } }
-            if (leaving) state.targetState = false
-            AnimatedVisibility(visibleState = state,
-                enter = fadeIn(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)) +
-                    scaleIn(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase), initialScale = .96f,
-                        transformOrigin = TransformOrigin(.85f, .05f)),
-                exit = fadeOut(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)) +
-                    scaleOut(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase), targetScale = .96f,
-                        transformOrigin = TransformOrigin(.85f, .05f))) {
-                WindowPanel(Modifier.width(280.dp)) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), content = content)
+    if (expanded || animated && (!state.isIdle || state.currentState)) {
+        val properties = PopupProperties(focusable = expanded && exitAction == null)
+        Popup(WindowMenuPosition, { close(onDismissRequest) }, properties) {
+            WindowTheme {
+                val duration = DesignTokens.MotionBranded.menu
+                val origin = TransformOrigin(.85f, .05f)
+                AnimatedVisibility(visibleState = state,
+                    enter = if (!animated) EnterTransition.None else fadeIn(tween(duration, easing = LiquidEase)) +
+                        scaleIn(tween(duration, easing = LiquidEase), initialScale = .96f, transformOrigin = origin),
+                    exit = if (!animated) ExitTransition.None else fadeOut(tween(duration, easing = LiquidEase)) +
+                        scaleOut(tween(duration, easing = LiquidEase), targetScale = .96f, transformOrigin = origin)) {
+                    CompositionLocalProvider(
+                        LocalWindowExit provides ::close,
+                        LocalWindowClosing provides (!expanded || exitAction != null),
+                    ) {
+                        WindowPanel(Modifier.width(280.dp)) {
+                            Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp), content = content)
+                        }
+                    }
                 }
             }
         }
@@ -219,6 +334,7 @@ internal fun LiquidMenuHeader(
 internal fun LiquidMenuAction(
     label: String, onClick: () -> Unit, icon: ImageVector? = null,
     enabled: Boolean = true, destructive: Boolean = false, selected: Boolean = false,
+    closeOnClick: Boolean = false,
 ) {
     val palette = MaterialTheme.colorScheme
     val tint = when {
@@ -227,9 +343,11 @@ internal fun LiquidMenuAction(
         selected -> palette.primary
         else -> palette.onSurface
     }
+    val exit = LocalWindowExit.current
+    val click = if (closeOnClick && exit != null) ({ exit(onClick) }) else onClick
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
         .background(if (selected) palette.surfaceContainer else Color.Transparent)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .clickable(enabled = enabled && !LocalWindowClosing.current, role = Role.Button, onClick = click)
         .semantics { if (selected) this.selected = true }
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -262,7 +380,8 @@ internal fun Modifier.liquidEntrance(origin: TransformOrigin = TransformOrigin.C
 
 @Composable
 internal fun animatedProgress(value: Float): State<Float> = animateFloatAsState(
-    value.coerceIn(0f, 1f), tween(420, easing = LinearEasing), label = "progress")
+    value.coerceIn(0f, 1f),
+    if (LocalReduceMotion.current) snap() else tween(420, easing = LinearEasing), label = "progress")
 
 @Composable
 internal fun TransportGlyph(
@@ -293,12 +412,14 @@ internal fun FavoriteButton(
     unselectedTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     unselectedIcon: ImageVector = AppIcons.Favorite,
     selectedIcon: ImageVector = AppIcons.FavoriteFilled,
+    selectedTint: Color = MaterialTheme.colorScheme.primary,
+    gentle: Boolean = false,
 ) {
     val reduced = LocalReduceMotion.current
     val pulse = remember { Animatable(1f) }
     var previous by remember { mutableStateOf(selected) }
     val tint by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary else unselectedTint,
+        if (selected) selectedTint else unselectedTint,
         if (reduced) snap() else tween(220, easing = LiquidEase), label = "favorite-tint")
     LaunchedEffect(selected, reduced) {
         if (reduced) {
@@ -306,15 +427,38 @@ internal fun FavoriteButton(
             pulse.snapTo(1f)
         } else if (previous != selected) {
             previous = selected
-            pulse.snapTo(if (selected) .82f else 1.12f)
-            pulse.animateTo(1f, spring(dampingRatio = .42f, stiffness = 440f))
+            pulse.snapTo(if (gentle) .92f else if (selected) .82f else 1.12f)
+            pulse.animateTo(1f, if (gentle) tween(180, easing = LiquidEase)
+                else spring(dampingRatio = .42f, stiffness = 440f))
         }
     }
-    IconToggleButton(selected, { onToggle() }, modifier.size(48.dp), enabled = enabled) {
-        AnimatedIcon(if (selected) selectedIcon else unselectedIcon,
-            if (selected) "Убрать из избранного" else "В избранное",
-            Modifier.size(23.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
-            tint = if (enabled) tint else tint.copy(alpha = .38f))
+    val iconTint = if (enabled) tint else tint.copy(alpha = .38f)
+    if (LocalUiStyle.current == UiStyle.Branded) {
+        Box(
+            modifier.size(48.dp).clip(CircleShape).toggleable(
+                value = selected,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = rememberBrandedIndication(),
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = { onToggle() },
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedIcon(
+                if (selected) selectedIcon else unselectedIcon,
+                if (selected) "Убрать из избранного" else "В избранное",
+                Modifier.size(22.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
+                tint = iconTint,
+            )
+        }
+    } else {
+        IconToggleButton(selected, { onToggle() }, modifier.size(48.dp), enabled = enabled) {
+            AnimatedIcon(if (selected) selectedIcon else unselectedIcon,
+                if (selected) "Убрать из избранного" else "В избранное",
+                Modifier.size(23.dp).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
+                tint = iconTint)
+        }
     }
 }
 

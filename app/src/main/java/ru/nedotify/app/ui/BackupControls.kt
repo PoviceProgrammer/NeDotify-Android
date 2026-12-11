@@ -13,8 +13,8 @@ import ru.nedotify.app.data.BackupSummary
 import ru.nedotify.app.ui.style.controls.*
 
 @Composable
-fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,onExport:()->Unit,onImport:()->Unit) {
-    Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,onExport:()->Unit,onImport:()->Unit, compact: Boolean = false) {
+    SettingsControlGroup(compact, 10.dp) {
         Text("Резервная копия библиотеки",style=MaterialTheme.typography.titleMedium)
         Text("Сохраните треки, избранное, плейлисты и историю прослушивания в JSON.",
             style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -43,7 +43,7 @@ fun BackupControls(busy:Boolean,status:String,error:String?,pickerOpen:Boolean,o
 
 @Composable
 fun BackupImportDialog(summary:BackupSummary,busy:Boolean,status:String,error:String?,onConfirm:()->Unit,onDismiss:()->Unit,notice:String="") {
-    LiquidAlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Восстановить библиотеку?")},
+    LiquidAlertDialog(onDismissRequest=onDismiss,dismissEnabled=!busy,title={Text("Восстановить библиотеку?")},
         text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("Данные копии будут объединены с библиотекой. Ваши треки и плейлисты сохранятся.")
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {

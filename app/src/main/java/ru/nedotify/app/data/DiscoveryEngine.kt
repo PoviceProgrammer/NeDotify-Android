@@ -17,12 +17,28 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
+// A seek changes playhead position only. The history clock records actual time played.
+internal const val MEANINGFUL_LISTEN_DURATION_SQL = """h.listenedMs>=CASE
+    WHEN t.durationMs>0 THEN MIN(30000, MAX(3000, t.durationMs/2)) ELSE 30000 END"""
+private const val MEANINGFUL_LISTEN = "h.startedAt<=:now AND " + MEANINGFUL_LISTEN_DURATION_SQL
 private const val DISCOVERY_CANDIDATES_SELECT = """SELECT t.*,
     COALESCE(SUM(CASE WHEN h.startedAt<=:now AND h.listenedMs>0 THEN h.listenedMs ELSE 0 END),0) AS listenedMs,
     (MAX(t.importedPlayCount, SUM(CASE WHEN h.startedAt<=:now AND h.id LIKE 'desktop:%' THEN 1 ELSE 0 END)) +
         SUM(CASE WHEN h.startedAt<=:now AND h.id NOT LIKE 'desktop:%' AND h.listenedMs>0 THEN 1 ELSE 0 END)) AS playCount,
     MAX(t.importedLastPlayed, MAX(CASE WHEN h.startedAt<=:now AND h.listenedMs>0 THEN h.startedAt ELSE 0 END)) AS lastPlayed,
-    EXISTS(SELECT 1 FROM offline_downloads d WHERE d.trackId=t.id AND d.state='complete') AS downloaded
+    EXISTS(SELECT 1 FROM offline_downloads d WHERE d.trackId=t.id AND d.state='complete') AS downloaded,
+    COUNT(CASE WHEN """ + MEANINGFUL_LISTEN + """ THEN 1 END) AS meaningfulPlays,
+    COUNT(DISTINCT CASE WHEN """ + MEANINGFUL_LISTEN + """ THEN date(h.startedAt/1000,'unixepoch','localtime') END) AS listeningDays,
+    COUNT(CASE WHEN """ + MEANINGFUL_LISTEN + """ AND h.startedAt>=:now-604800000 THEN 1 END) AS recentMeaningfulPlays,
+    MAX(CASE WHEN """ + MEANINGFUL_LISTEN + """ THEN h.startedAt ELSE 0 END) AS lastMeaningfulPlay,
+    COUNT(CASE WHEN """ + MEANINGFUL_LISTEN + """ AND h.selectedByUser=1 THEN 1 END) -
+        CASE WHEN MIN(CASE WHEN """ + MEANINGFUL_LISTEN + """ THEN h.startedAt END) =
+            MIN(CASE WHEN """ + MEANINGFUL_LISTEN + """ AND h.selectedByUser=1 THEN h.startedAt END)
+            THEN 1 ELSE 0 END AS manualReplays,
+    COUNT(CASE WHEN h.earlySkip=1 AND h.startedAt BETWEEN :now-2592000000 AND :now
+        AND NOT (""" + MEANINGFUL_LISTEN + """) THEN 1 END) AS recentEarlySkips,
+    EXISTS(SELECT 1 FROM playlist_tracks pt WHERE pt.trackId=t.id AND pt.savedByUser=1) AS playlistSaved,
+    EXISTS(SELECT 1 FROM playlist_tracks pt WHERE pt.trackId=t.id) AS playlistLinked
     FROM tracks t LEFT JOIN history h ON h.trackId=t.id"""
 private const val DISCOVERY_CANDIDATES_ORDER = " GROUP BY t.id ORDER BY t.favorite DESC, t.addedAt DESC, t.id"
 const val DISCOVERY_CANDIDATES_SQL = DISCOVERY_CANDIDATES_SELECT + DISCOVERY_CANDIDATES_ORDER
@@ -41,6 +57,14 @@ data class DiscoveryCandidate(
     val playCount: Int = 0,
     val lastPlayed: Long = 0,
     val downloaded: Boolean = false,
+    val meaningfulPlays: Int = 0,
+    val listeningDays: Int = 0,
+    val recentMeaningfulPlays: Int = 0,
+    val lastMeaningfulPlay: Long = 0,
+    val manualReplays: Int = 0,
+    val recentEarlySkips: Int = 0,
+    val playlistSaved: Boolean = false,
+    val playlistLinked: Boolean = false,
 )
 
 /** Deterministic personal mix from measured history, favorites and new additions, with artist diversity. */
@@ -82,6 +106,8 @@ class DiscoveryEngine internal constructor(
     private val clockNow: () -> Long = System::currentTimeMillis,
     private val todayKey: () -> String = { LocalDate.now().toString() },
     private val favoriteArtists: suspend () -> List<String> = { emptyList() },
+    private val shelfCache: HomeShelfCache? = null,
+    private val hasTaste: suspend () -> Boolean? = { null },
 ) {
     constructor(repository: LibraryRepository) : this(
         loadCandidates = { now -> repository.dao.allDiscoveryCandidates(now) },
@@ -89,13 +115,14 @@ class DiscoveryEngine internal constructor(
         isOffline = { repository.preferences.appearance.first().offline },
         gateway = RepositoryDiscoveryGateway(repository),
         favoriteArtists = { repository.preferences.favoriteArtists.first() },
+        shelfCache = HomeShelfCache(java.io.File(repository.context.cacheDir, "home-recommendations-v1.json")),
+        hasTaste = { repository.dao.observeHomeTasteAvailable().first() },
     )
 
     private val riff = RiffDiscoveryEngine(gateway)
     private val homeCacheLock = Mutex()
     private val smartCacheLock = Mutex()
-    private var cachedHomeKey: String? = null
-    private var cachedHomeState: DiscoveryState? = null
+    private var shelf: HomeShelf? = null
     private val smartOnlineCache = LinkedHashMap<String, List<DiscoveryCandidate>>(16, 0.75f, true)
     private val starterLock = Mutex()
     private var starterCache: Triple<String, List<String>, List<Track>>? = null
@@ -130,12 +157,13 @@ class DiscoveryEngine internal constructor(
                                     }.take(6)
                                 }
                             }
-                        }.awaitAll().flatten().distinctBy { RiffTrackIdentity.normalizedKey(it.artist, it.title) }
+                        }.awaitAll().flatten()
                     }
                 }.awaitAll()
             }
-            val tracks = (0 until 8).flatMap { rank -> groups.mapNotNull { it.getOrNull(rank) } }
-                .distinctBy { it.id }.take(24)
+            val seen = HomeRecordingIndex()
+            val tracks = (0 until 12).flatMap { rank -> groups.mapNotNull { it.getOrNull(rank) } }
+                .filter(seen::add).take(24)
             if (tracks.isNotEmpty()) starterCache = Triple(today, names, tracks)
             tracks
         }
@@ -153,94 +181,128 @@ class DiscoveryEngine internal constructor(
         starterTracks(artists).filterNot { it.id in excluding || known.contains(it) }.take(limit)
     }
 
-    /**
-     * Port of Riff's "For you" + Daily Mixes pipeline:
-     * builds a weighted taste profile, excludes already-heard tracks and variants,
-     * discovers fresh tracks across providers, and organizes up to 5 non-overlapping Daily Mixes.
-     */
+    internal suspend fun cachedRecommendations(): DiscoveryState? = withContext(Dispatchers.IO) {
+        homeCacheLock.withLock { readShelf()?.state }
+    }
+
+    private fun readShelf(): HomeShelf? = shelf ?: shelfCache?.read()?.also { shelf = it }
+
     suspend fun recommendations(forceRefresh: Boolean = false): DiscoveryState = withContext(Dispatchers.IO) {
-        val now = clockNow()
-        val offline = isOffline()
-        val candidates = loadCandidates(now)
-        val known = KnownRecordings(candidates)
-        fun localDiscoveries(): List<Track> {
-            val excluded = candidates.asSequence().map { it.track }.filter(known::contains).map { it.id }.toSet()
-            return DiscoveryRanking.select(candidates, excluded, 20, now, offline)
-        }
-        if (offline) {
-            val local = localDiscoveries()
-            return@withContext DiscoveryState(
-                tracks = local,
-                description = if (local.isEmpty()) "Офлайн сейчас нет непрослушанных треков." else "Непрослушанные треки, доступные офлайн",
+        homeCacheLock.withLock {
+            val previous = readShelf()
+            val offline = isOffline()
+            if (offline && previous != null) return@withLock previous.state.copy(
+                description = "Сохранённая подборка. Для треков без загрузки нужен интернет.",
             )
-        }
-        val artists = favoriteArtists()
-        val measured = riff.computeTasteProfile(candidates, now, maxSeeds = 40)
-        val profile = measured.copy(topArtists = (measured.topArtists + artists).distinctBy(::artistKey))
-        if (profile.seeds.isEmpty() && artists.isEmpty()) {
-            return@withContext DiscoveryState(
-                tracks = localDiscoveries(),
-                description = "Добавьте музыку и отмечайте любимые треки — подборка станет точнее",
-            )
-        }
-        val dayKey = todayKey()
-        val cacheKey = "$dayKey|${candidates.size}|${profile.seeds.firstOrNull()?.trackId.orEmpty()}|${artists.joinToString("\n")}"
-        if (!forceRefresh) {
-            homeCacheLock.withLock {
-                if (cachedHomeKey == cacheKey) cachedHomeState?.let { cached ->
-                    if (cached.tracks.none(known::contains) && cached.dailyMixes.none { mix -> mix.tracks.any(known::contains) })
-                        return@withContext cached
+            val day = todayKey()
+            val artists = favoriteArtists()
+            if (!offline && !forceRefresh && previous?.day == day && previous.artistSettings == artists) {
+                val tasteAvailable = hasTaste()
+                if (tasteAvailable == null || tasteAvailable == (previous.state.basis == RecommendationBasis.LISTENING))
+                    return@withLock previous.state
+            }
+
+            val now = clockNow()
+            val rows = loadCandidates(now)
+            val heard = rows.filter { it.track.favorite || it.meaningfulPlays > 0 || it.track.importedPlayCount > 0 }.map { it.track }
+            val skipped = rows.filter { it.recentEarlySkips >= 2 }.map { it.track }
+            fun local(): DiscoveryState {
+                val excluded = HomeRecordingIndex(heard + skipped)
+                val eligible = rows.filterNot { excluded.contains(it.track) }
+                val tracks = DiscoveryRanking.select(eligible, emptySet(), 40, now, offline).filter { track ->
+                    excluded.add(track)
+                }.take(20)
+                return DiscoveryState(tracks, basis = RecommendationBasis.LIBRARY, description = when {
+                    tracks.isNotEmpty() -> "Непрослушанные треки"
+                    offline -> "Пока нет сохранённой подборки. Добавьте музыку для офлайн-прослушивания."
+                    else -> "Найдите музыку или попробуйте обновить подборку позже."
+                }, error = if (tracks.isEmpty() && !offline) "Не удалось загрузить рекомендации" else null)
+            }
+            if (offline) return@withLock local()
+
+            val blocked = heard + rows.filter { it.playlistLinked || it.downloaded || it.track.localUri.isNotBlank() }.map { it.track }
+            val shown = previous?.state?.tracks.orEmpty()
+            val earlier = previous?.earlierWave.orEmpty()
+            val edition = previous?.let { it.edition + 1 } ?: 0L
+            val profile = homeTaste(rows, now)
+            val seeds = profile.seeds
+            val state = if (seeds.isEmpty() && artists.isEmpty()) {
+                val deezer = homeSourceCall { gateway.popular() }
+                val chart = deezer.ifEmpty { homeSourceCall { gateway.appleChart() } }
+                val origin = RiffTasteSeed("chart", "", "", "", "", 1.0, false)
+                val ranked = HomeRanking.select(chart.mapIndexed { i, t -> HomeCandidate(t, origin, i, HomeRelation.RADIO) },
+                    blocked, shown, skipped, earlierShown = earlier)
+                DiscoveryState(ranked, basis = RecommendationBasis.CHART, description =
+                    if (deezer.isEmpty()) "Треки из чарта iTunes (США)" else "Треки из чарта Deezer")
+            } else {
+                val starters = if (seeds.isEmpty()) starterTracks(artists, forceRefresh) else emptyList()
+                val represented = seeds.take(4).mapTo(HashSet()) { artistKey(it.artist) }
+                val chosen = artists.filter { artistKey(it) !in represented }.take(if (seeds.isEmpty()) 6 else 2).map { name ->
+                    val anchor = starters.firstOrNull { it.sourceId.isNotBlank() &&
+                        RiffTrackIdentity.normalizedPrimaryArtist(it.artist) == RiffTrackIdentity.normalizedPrimaryArtist(name) }
+                    RiffTasteSeed(anchor?.id ?: "artist:$name", anchor?.title.orEmpty(), name, anchor?.source.orEmpty(),
+                        anchor?.sourceId.orEmpty(), weight = 2.5, favorite = true, durationMs = anchor?.durationMs ?: 0)
                 }
+                val anchors = homeAnchors(seeds, chosen, edition)
+                personalizedShelf(anchors, starters, blocked, skipped, shown, earlier, day, seeds.isEmpty())
+            }
+            if (state.tracks.isEmpty()) return@withLock previous?.state?.copy(
+                error = "Не удалось обновить подборку. Показана сохранённая версия.",
+            ) ?: local()
+            val next = HomeShelf(day, artists, state, earlierWave = shown, edition = edition)
+            shelf = next
+            try { shelfCache?.write(next) } catch (_: java.io.IOException) { /* Memory still holds the successful shelf. */ }
+            state
+        }
+    }
+
+    private suspend fun personalizedShelf(
+        seeds: List<RiffTasteSeed>, starters: List<Track>, blocked: List<Track>, skipped: List<Track>,
+        shown: List<Track>, earlier: List<Track>, day: String, chosenArtistsOnly: Boolean,
+    ): DiscoveryState {
+        val known = HomeRecordingIndex(blocked)
+        val rejected = HomeRecordingIndex(skipped)
+        val pool = collectHomeCandidates(gateway, seeds).filterNot { known.contains(it.track) }.toMutableList()
+        val origins = seeds.distinctBy { artistKey(it.artist) }
+        val basis = if (chosenArtistsOnly) RecommendationBasis.CHOSEN_ARTISTS else RecommendationBasis.LISTENING
+        val description = if (chosenArtistsOnly) "По выбранным артистам" else "По вашим прослушиваниям и сохранённой музыке"
+        if (chosenArtistsOnly && pool.isEmpty() && starters.isNotEmpty()) {
+            val recent = HomeRecordingIndex(shown)
+            return DiscoveryState(starters.filterNot { known.contains(it) || rejected.contains(it) }
+                .sortedBy(recent::contains).take(20), description = description, basis = basis)
+        }
+        // Keep verified artist results as a fallback for an interest whose radio returned very little.
+        val sparse = origins.filter { seed ->
+            pool.asSequence().filter { artistKey(it.seed.artist) == artistKey(seed.artist) && !rejected.contains(it.track) }
+                .map { it.track.id }.distinct().take(3).count() < 3
+        }
+        val artistHits = when {
+            starters.isNotEmpty() || chosenArtistsOnly -> starters
+            sparse.isEmpty() -> emptyList()
+            else -> starterTracks(sparse.map { it.artist })
+        }
+        val byArtist = origins.associateBy { RiffTrackIdentity.normalizedPrimaryArtist(it.artist) }
+        artistHits.filterNot(known::contains).forEachIndexed { index, track ->
+            byArtist[RiffTrackIdentity.normalizedPrimaryArtist(track.artist)]?.let { seed ->
+                pool += HomeCandidate(track, seed, index, HomeRelation.ARTIST)
             }
         }
-
-        if (profile.seeds.isEmpty()) {
-            val starter = starterTracks(artists, forceRefresh).filterNot(known::contains).take(16)
-            val local = if (starter.isEmpty()) localDiscoveries() else emptyList()
-            return@withContext DiscoveryState(
-                tracks = starter.ifEmpty { local },
-                description = if (starter.isNotEmpty()) "Треки выбранных артистов" else "",
-                error = if (starter.isEmpty() && local.isEmpty()) "Не удалось загрузить треки выбранных артистов. Попробуйте обновить подборку." else null,
-            )
+        val wave = HomeRanking.select(pool, emptyList(), shown, skipped, earlierShown = earlier)
+        val used = ArrayList(wave)
+        val mixes = mutableListOf<DailyMix>()
+        fun addMix(candidates: List<HomeCandidate>, artists: List<String>) {
+            val tracks = HomeRanking.select(candidates, used, shown, skipped, limit = 16)
+            if (tracks.size < 3) return
+            used += tracks
+            val index = mixes.size + 1
+            mixes += DailyMix("daily-mix-$day-$index", "Микс дня $index", riff.formatMixArtistSubtitle(tracks, artists),
+                artists, tracks, mixCovers(tracks))
         }
-        val chosenWaveSeeds = riff.pickWeightedSeeds(profile.seeds, 4)
-        val discovered = try {
-            riff.recommendVibeTracks(candidates, profile, chosenWaveSeeds, limit = 16)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            emptyList()
+        for (origin in origins.take(5)) {
+            addMix(pool.filter { artistKey(it.seed.artist) == artistKey(origin.artist) }, listOf(origin.artist))
         }
-
-        if (discovered.isEmpty()) {
-            val local = localDiscoveries()
-            val fallback = DiscoveryState(
-                tracks = local,
-                error = if (local.isEmpty()) "Не удалось обновить подборку из сети. Проверьте подключение." else null,
-                description = if (local.isNotEmpty()) "Непрослушанные треки из вашей коллекции" else "",
-            )
-            return@withContext fallback
-        }
-
-        val wave = discovered
-        val mixes = try {
-            riff.generateDailyMixes(candidates, profile, wave, dayKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        val state = DiscoveryState(
-            tracks = wave,
-            description = "Новые треки и миксы дня на основе вашего вкуса",
-            dailyMixes = mixes,
-        )
-        homeCacheLock.withLock {
-            cachedHomeKey = cacheKey
-            cachedHomeState = state
-        }
-        state
+        if (mixes.isEmpty() && origins.size > 1) addMix(pool, origins.map { it.artist })
+        return DiscoveryState(wave, description = description, basis = basis, dailyMixes = mixes)
     }
 
     /** Combine library candidates with new online discoveries matching [rules], avoiding heard duplicates. */

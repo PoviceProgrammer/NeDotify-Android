@@ -6,43 +6,83 @@ import ru.nedotify.app.ui.tokens.DesignTokens
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.style.controls.*
 import java.util.Locale
 
 @Composable
-fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>) {
+fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>,
+    number: Int? = null, active: Boolean = false, playing: Boolean = false) {
     val item=row.download;val track=row.track
     val exporting by model.exporting.collectAsStateWithLifecycle()
     val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
     var confirmRemove by remember {mutableStateOf(false)}
+    var now by remember(item.trackId, item.retryNotBefore) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(item.state, item.retryNotBefore) {
+        if (item.state == "queued" && item.retryNotBefore > System.currentTimeMillis()) {
+            while (true) {
+                val remaining = item.retryNotBefore - System.currentTimeMillis()
+                now = System.currentTimeMillis()
+                if (remaining <= 0L) break
+                delay(minOf(remaining, 1_000L))
+            }
+        }
+    }
     val resize = if (LocalReduceMotion.current) Modifier
         else Modifier.animateContentSize(tween(DesignTokens.Motion.normal, easing = LiquidEase))
     val playNext: (() -> Unit)? = if (item.state == "complete") ({ playback.playNext(track) }) else null
+    val colors = MaterialTheme.colorScheme
+    val surface = when {
+        number == null -> Modifier.glass()
+        active -> Modifier.clip(RoundedCornerShape(6.dp)).background(colors.onSurface.copy(alpha = .065f))
+            .semantics { selected = true }
+        else -> Modifier
+    }
     SwipeToPlayNext(playNext) {
-        Column(Modifier.fillMaxWidth().glass().clickable(enabled=item.state=="complete"){playback.play(track,queue)}
-            .then(resize).padding(DesignTokens.Spacing.md.dp)) {
+        Column(Modifier.fillMaxWidth().then(surface).clickable(enabled=item.state=="complete"){playback.play(track,queue)}
+            .then(resize).padding(
+                horizontal = if (number == null) DesignTokens.Spacing.md.dp else 0.dp,
+                vertical = if (number == null) DesignTokens.Spacing.md.dp else 6.dp,
+            )) {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Cover(track.coverUrl,Modifier.size(48.dp))
+                if (number != null) Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
+                    if (active) PlaylistPlaybackMark(playing)
+                    else Text(number.toString(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                }
+                Cover(track.coverUrl,Modifier.size(if (number == null) 48.dp else 40.dp))
                 Column(Modifier.weight(1f).padding(horizontal=10.dp)) {
-                    Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.onSurface)
+                    Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,
+                        color=if (active) colors.primary else colors.onSurface)
                     Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    LiquidSwap(item.state,label="download-state") { phase ->
+                    LiquidSwap(item.state, label = "download-state", motion = { _, _ -> LiquidTransition.Fade }) { phase ->
                     Text(when(phase) {
                         "complete"->"Скачано · ${downloadSize(item.bytes)}"
                         "downloading"->"${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
                         "preparing"->"Подготовка загрузки…"
-                        "queued"->if (item.retryNotBefore > System.currentTimeMillis()) "В очереди · источник попросил подождать" else "В очереди · ожидание сети или свободного места"
+                        "queued" -> {
+                            val remainingMs = (item.retryNotBefore - now).coerceAtLeast(0L)
+                            if (remainingMs > 0L) {
+                                val sec = (remainingMs + 999L) / 1000L
+                                val wait = if (sec >= 60) "${sec / 60} мин ${sec % 60} с" else "$sec с"
+                                "В очереди · повтор через $wait"
+                            } else {
+                                "В очереди · ожидание сети или свободного места"
+                            }
+                        }
                         "paused"->"На паузе · ${downloadSize(item.bytes)}"
                         "removing"->"Удаление…"
                         else->item.error.ifBlank {"Загрузка прервана"}
@@ -59,22 +99,22 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 }
                 if(item.state!="removing")BrandedIconButton({confirmRemove=true},contentDescription=if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку"){AnimatedIcon(AppIcons.Delete,null)}
             }
-            if (track.id in waitingForExport) {
-                BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
-                    Text("Отменить сохранение аудиофайла")
-                }
-            } else if (item.state == "complete") {
-                BrandedTextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null) {
-                    AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (exporting == track.id) "Сохраняем M4A…" else "Сохранить аудиофайл (M4A)")
+            LiquidReveal(track.id in waitingForExport || item.state == "complete") {
+                LiquidSwap(track.id in waitingForExport, label = "download-export", motion = { _, _ -> LiquidTransition.Fade }) { waiting ->
+                    if (waiting) BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
+                        Text("Отменить сохранение аудиофайла")
+                    } else BrandedTextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null && item.state == "complete") {
+                        AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (exporting == track.id) "Сохраняем M4A…" else "Сохранить аудиофайл (M4A)")
+                    }
                 }
             }
             LiquidReveal(item.state=="downloading") {
                 val modifier=Modifier.fillMaxWidth().padding(top=9.dp).height(3.dp).semantics {contentDescription="Ход загрузки ${track.title}"}
-                val progress=animatedProgress(item.percent/100f)
-                LiquidSwap(item.percent>=0,label="download-progress") { known ->
-                    if(known)BrandedLinearProgress(progress.value,modifier)
+                LiquidSwap(item.percent >= 0, label = "download-progress",
+                    motion = { _, _ -> LiquidTransition.Fade }) { known ->
+                    if(known)BrandedLinearProgress(item.percent / 100f, modifier)
                     else BrandedLinearProgress(null,modifier)
                 }
             }

@@ -173,15 +173,23 @@ internal class DownloadProgressClock(startedAt: Long) {
 internal class InvalidDownloadedAudio(message: String) : IOException(message)
 
 /**
+ * A deterministic validation failure (wrong track duration, no audio track,
+ * or non-audio content type) that will reproduce identically on the same URL.
+ */
+internal class DeterministicAudioDefect(message: String) : SourceFailure(message)
+
+/**
  * Whether the worker may try again.
  *
- * The decision is one function, so that it can be pinned: a full disk is
- * never retried. Authorization errors get a retry only at the media URL.
+ * The decision is one function, so that it can be pinned: a full disk or a
+ * deterministic audio defect is never retried. Authorization errors get a
+ * retry only at the media URL.
  */
 fun downloadRetry(error: Throwable, attempt: Int, status: Int?): Boolean {
     if (isDiskFull(error) || error is FreeSpaceUnknownException || !downloadCanRetry(attempt, status))
         return false
-    val chain = generateSequence(error) { it.cause }.take(12)
+    val chain = generateSequence(error) { it.cause }.take(12).toList()
+    if (chain.any { it is DeterministicAudioDefect }) return false
     if (status == 401 || status == 403) return chain.any {
         it is MediaAccessFailure || it is HttpDataSource.InvalidResponseCodeException
     }

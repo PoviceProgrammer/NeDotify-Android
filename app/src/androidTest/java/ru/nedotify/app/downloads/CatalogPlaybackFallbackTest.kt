@@ -85,6 +85,29 @@ class CatalogPlaybackFallbackTest {
         }
     }
 
+    @Test fun slowYouTubeProbeLeavesTimeForSoundCloudAndDoesNotReportSearchFailure() = runBlocking {
+        for (soundCloudAvailable in listOf(true, false)) {
+            val releaseYouTube = CountDownLatch(1)
+            val youtubeCalls = AtomicInteger()
+            val network = fallbackNetwork(youtubeCalls, AtomicInteger(), youTubeAvailable = false,
+                soundCloudAvailable = soundCloudAvailable, releaseYouTube = releaseYouTube,
+                includeYouTubeTrackInSearch = true)
+            try {
+                withRepository(network) { repository ->
+                    val batches = repository.searchEverywhere("Sky High Elektronomia", offline = false) { 0L }.toList()
+                    val hit = batches.filterIsInstance<SearchBatch.Results>().flatMap { it.hits }
+                        .filterIsInstance<MusicSearchHit.Recording>().single()
+                    assertEquals("youtube:TW9d8vYrVFQ", hit.track.id)
+                    assertEquals(!soundCloudAvailable, hit.temporaryUnverified)
+                    assertFalse(SearchBatch.Unavailable in batches)
+                    assertEquals(1, youtubeCalls.get())
+                }
+            } finally {
+                releaseYouTube.countDown()
+            }
+        }
+    }
+
     @Test fun prepareVerifiedPlaybackDoesNotPolluteTracksTableWhenAudioIsUnavailable() = runBlocking {
         val unplayable = Track(
             id = "spotify:itunes_999",
@@ -166,6 +189,7 @@ class CatalogPlaybackFallbackTest {
         releaseYouTube: CountDownLatch? = null,
         includeSearchCatalogs: Boolean = false,
         soundCloudBootstrapDelayMs: Long = 0,
+        includeYouTubeTrackInSearch: Boolean = false,
     ): MusicNetwork = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val bodyText = request.body?.let { body -> Buffer().apply { body.writeTo(this) }.readUtf8() }.orEmpty()
@@ -176,16 +200,22 @@ class CatalogPlaybackFallbackTest {
             "api.deezer.com" to "/search/track" -> """{"data":[]}"""
             "rus.hitmos.fm" to "/search", "lmusic.kz" to "/search" -> "<html></html>"
             "music.youtube.com" to "/youtubei/v1/search" -> {
-                if (bodyText.contains("\"params\"")) """{}"""
-                else """
-                    {"items":[{"musicResponsiveListItemRenderer":{
+                val track = """
+                    {"musicResponsiveListItemRenderer":{
                         "playlistItemData":{"videoId":"TW9d8vYrVFQ"},
                         "flexColumns":[
                           {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Sky High"}]}}},
                           {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Elektronomia"},{"text":"•"},{"text":"3:56"}]}}}
                         ]
-                    }}]}
+                    }}
                 """.trimIndent()
+                if (!bodyText.contains("\"params\"")) """{"items":[$track]}"""
+                else {
+                    val shelf = if (includeYouTubeTrackInSearch && "EgWKAQIIAWoMEA4QChADEAQQCRAF" in bodyText)
+                        """{"musicShelfRenderer":{"contents":[$track]}}""" else ""
+                    """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{
+                        "sectionListRenderer":{"contents":[$shelf]}}}}]}}}"""
+                }
             }
             "music.youtube.com" to "/youtubei/v1/player" -> {
                 youtubeCalls.incrementAndGet()

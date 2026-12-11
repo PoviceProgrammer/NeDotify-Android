@@ -1,7 +1,7 @@
 package ru.nedotify.app.ui
 
 import android.view.WindowManager
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.view.WindowCompat
@@ -31,7 +33,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.MusicSearchHit
+import ru.nedotify.app.data.LyricSearchEvidence
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.ui.style.UiStyle
 
 class LiquidUiPolishNativeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -40,9 +44,9 @@ class LiquidUiPolishNativeTest {
         val mixOpen = mutableStateOf(true)
         val playerOpen = mutableStateOf(false)
         screen {
-            BackHandler(playerOpen.value) { playerOpen.value = false }
+            rememberLiquidBackTransition(playerOpen.value, false, true, "player") { playerOpen.value = false }
             if (mixOpen.value) {
-                HomeMixBackHandler(!playerOpen.value) { mixOpen.value = false }
+                rememberLiquidBackTransition(mixOpen.value, false, !playerOpen.value, "mix") { mixOpen.value = false }
                 TextButton({ playerOpen.value = true }) { Text("Открыть плеер") }
             }
         }
@@ -51,6 +55,37 @@ class LiquidUiPolishNativeTest {
         compose.runOnIdle { assertEquals(false to true, playerOpen.value to mixOpen.value) }
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.runOnIdle { assertEquals(false to false, playerOpen.value to mixOpen.value) }
+    }
+
+    @Test fun predictiveBackPreviewsThePreviousPageAndOnlyCommitsOnRelease() {
+        val page = mutableStateOf("Аудио")
+        val showing = "Профиль"
+        val dispatcher = compose.activity.onBackPressedDispatcher
+        screen(reducedMotion = false) {
+            val transition = rememberLiquidBackTransition(page.value, showing, true, "pages") { page.value = showing }
+            transition.LiquidSwap(page.value, motion = { _, _ -> LiquidTransition.Page }) {
+                Text(it, Modifier.testTag(it))
+            }
+        }
+        compose.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(85f, 0f, .55f, BackEventCompat.EDGE_LEFT))
+        }
+        compose.onNodeWithTag(showing, useUnmergedTree = true).assertExists()
+        compose.runOnIdle {
+            assertEquals("Аудио", page.value)
+            dispatcher.dispatchOnBackCancelled()
+        }
+        compose.onNodeWithTag(showing, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("Аудио").assertIsDisplayed()
+
+        compose.runOnIdle {
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(85f, 0f, .55f, BackEventCompat.EDGE_LEFT))
+            dispatcher.onBackPressed()
+        }
+        compose.onNodeWithTag(showing).assertIsDisplayed()
+        compose.onNodeWithTag("Аудио", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun unavailableExternalBrowserOffersACopyableTrackPage() {
@@ -160,7 +195,7 @@ class LiquidUiPolishNativeTest {
         compose.onNodeWithText("Один источник недоступен").assertIsDisplayed()
         compose.onNodeWithText("Повторить поиск").performClick()
         compose.onAllNodesWithText(hits.first().track.title).assertCountEquals(1)
-        compose.onNodeWithText("Доступность аудио не подтверждена").assertIsDisplayed()
+        compose.onNodeWithText("Аудио проверим при воспроизведении").assertIsDisplayed()
         compose.onNodeWithText(hits.last().track.title).assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals(1, retries)
@@ -189,6 +224,41 @@ class LiquidUiPolishNativeTest {
         compose.onNodeWithText("Искать исходный запрос").performClick()
         compose.onNodeWithContentDescription("Поиск музыки").assertTextEquals(raw)
         compose.onNodeWithText("Искать исходный запрос").assertDoesNotExist()
+    }
+
+    @Test fun lyricCategoryShowsHighlightedExcerptAndSourceInBothStyles() {
+        var style by mutableStateOf(UiStyle.Classic)
+        var lyricsOnly by mutableStateOf(false)
+        val fragment = "Fireflies beneath the winter sky"
+        val track = LiquidNativeFixtures.tracks.first()
+        val evidence = LyricSearchEvidence(fragment, listOf(0..8), "lrc.red", "https://lrc.red/s/USABC2600001")
+        val opened = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReduceMotion provides true, LocalUriHandler provides object : UriHandler {
+                override fun openUri(uri: String) { opened += uri }
+            }) {
+                NeDotifyTheme(dark = true, uiStyle = style) {
+                    LiquidSearchContent(
+                        LiquidSearchState(query = fragment, lyricsOnly = lyricsOnly,
+                            result = SearchState(hits = if (lyricsOnly)
+                                listOf(MusicSearchHit.Recording(track, lyricsMatch = true, lyricEvidence = evidence)) else emptyList())),
+                        LiquidSearchActions({}, {}, {}, {}, { _, _ -> }, selectLyrics = { lyricsOnly = it }),
+                        cover = LiquidNativeFixtures::Cover,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("По тексту").performClick().assertIsSelected()
+        for (uiStyle in UiStyle.entries) {
+            compose.runOnIdle { style = uiStyle }
+            val excerpt = compose.onAllNodesWithText(fragment, useUnmergedTree = true)
+                .filter(SemanticsMatcher("highlighted lyric excerpt") { node ->
+                    SemanticsProperties.Text in node.config && node.config[SemanticsProperties.Text].any { it.spanStyles.isNotEmpty() }
+                }).onFirst()
+            excerpt.assertIsDisplayed()
+            compose.onNodeWithText("Текст · lrc.red").performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf(evidence.sourceUrl, evidence.sourceUrl), opened) }
     }
 
     @Test fun keyboardLeavesSearchAvailableAndDockReturnsWhenDismissed() {
@@ -241,9 +311,9 @@ class LiquidUiPolishNativeTest {
         importFiles: () -> Unit = {},
     ) = LiquidHomeActions(play, {}, {}, importFiles, search, {}, openCurrent = openCurrent, resumeCurrent = resumeCurrent)
 
-    private fun screen(fontScale: Float = 1f, content: @Composable () -> Unit) {
+    private fun screen(fontScale: Float = 1f, reducedMotion: Boolean = true, content: @Composable () -> Unit) {
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale), LocalReduceMotion provides true) {
+            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale), LocalReduceMotion provides reducedMotion) {
                 NeDotifyTheme(dark = true) {
                     Box(Modifier.size(320.dp, 560.dp)) { content() }
                 }

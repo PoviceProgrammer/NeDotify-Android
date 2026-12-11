@@ -14,6 +14,17 @@ class CatalogMatcherRegressionTest {
     private fun scTrack(id: String, title: String, artist: String, durationMs: Long = 180_000) =
         Track("soundcloud:$id", title, artist, durationMs = durationMs, source = "soundcloud", sourceId = id)
 
+    @Test fun matchesGuestCreditInTitleWhenTheOriginalListsTheSameArtist() {
+        val original = ytTrack("jioq9wc57fE", "Violet", "Connor Price, Killa", 122_000)
+        val official = scTrack("42", "Violet (feat. Killa)", "Connor Price, Killa", 122_926)
+        val remix = official.copy(title = "Violet (feat. Killa) (Remix)")
+        val differentGuest = official.copy(title = "Violet (feat. Someone Else)")
+        val differentArtist = official.copy(artist = "Someone Else")
+
+        assertNull(ResolutionIdentity.admitted(original, listOf(remix, differentGuest, differentArtist)))
+        assertEquals(official, ResolutionIdentity.admitted(original, listOf(official)))
+    }
+
     @Test fun dl02TitleStartingWithArtistNameMatchesExactAndDecoratedCandidates() {
         val aliceCatalog = CatalogTrack("spotify", "alice1", "Alice in Wonderland", listOf("Alice"), durationMs = 180_000)
         val exact = ytTrack("exact000001", "Alice in Wonderland", "Alice", 180_000)
@@ -183,5 +194,68 @@ class CatalogMatcherRegressionTest {
             recommended.none { it.title == "Symphony Part 2" })
         assertTrue("Alice in Wonderland hint must resolve",
             recommended.any { it.id == "soundcloud:902" && it.title == "Alice in Wonderland" })
+    }
+
+    @Test fun aud015TighterLowerDurationToleranceMatchesDownloadStorageFloor() {
+        val catalog = CatalogTrack("spotify", "d90", "Short Track", listOf("Artist"), durationMs = 90_000L)
+        assertNull(CatalogMatcher.match(catalog, listOf(scTrack("1", "Short Track", "Artist", 82_500L))))
+        assertNotNull(CatalogMatcher.match(catalog, listOf(scTrack("2", "Short Track", "Artist", 85_000L))))
+    }
+
+    @Test fun aud022UnknownCatalogDurationGuardsAbsurdLengthsUnlessMarked() {
+        val catalog = CatalogTrack("spotify", "u1", "Midnight", listOf("Artist"), durationMs = 0L)
+        assertNull(CatalogMatcher.match(catalog, listOf(scTrack("1", "Midnight", "Artist", 10_000L))))
+        assertNull(CatalogMatcher.match(catalog, listOf(scTrack("2", "Midnight", "Artist", 4_200_000L))))
+        assertNotNull(CatalogMatcher.match(catalog, listOf(scTrack("3", "Midnight", "Artist", 180_000L))))
+
+        val introCatalog = catalog.copy(title = "Midnight (Intro)")
+        assertNotNull(CatalogMatcher.match(introCatalog, listOf(scTrack("4", "Midnight (Intro)", "Artist", 10_000L))))
+
+        val mixCatalog = catalog.copy(title = "Midnight DJ Set")
+        assertNotNull(CatalogMatcher.match(mixCatalog, listOf(scTrack("5", "Midnight DJ Set", "Artist", 4_200_000L))))
+    }
+
+    @Test fun aud026SplitsCollaboratorsChecksLongPartSequencesAndNewVersions() {
+        val collab = CatalogTrack("spotify", "c1", "Duet", listOf("Alice & Bruno; Charlie feat. Dana"), durationMs = 180_000L)
+        assertNotNull(CatalogMatcher.match(collab, listOf(scTrack("1", "Duet", "Alice", 180_000L))))
+
+        val longPart1 = CatalogTrack("spotify", "p1", "Very Long Atmospheric Symphony Movement Part 1", listOf("Orchestra"), durationMs = 180_000L)
+        val longPart2 = scTrack("2", "Very Long Atmospheric Symphony Movement Part 2", "Orchestra", 180_000L)
+        val romanI = CatalogTrack("spotify", "r1", "Very Long Atmospheric Symphony Movement Part I", listOf("Orchestra"), durationMs = 180_000L)
+        val romanII = scTrack("3", "Very Long Atmospheric Symphony Movement Part II", "Orchestra", 180_000L)
+        assertNull(CatalogMatcher.match(longPart1, listOf(longPart2)))
+        assertNull(CatalogMatcher.match(romanI, listOf(romanII)))
+
+        val plain = CatalogTrack("spotify", "v1", "Horizon", listOf("Artist"), durationMs = 180_000L)
+        for (variant in listOf("Horizon (Demo)", "Horizon (Extended)", "Horizon (Lo-Fi)", "Horizon (Unplugged)", "Horizon (Rework)")) {
+            assertNull("Variant $variant must not collapse to studio", CatalogMatcher.match(plain, listOf(scTrack("v", variant, "Artist", 180_000L))))
+        }
+    }
+
+    @Test fun aud023ResolveContinuesPast429AndThrowsBlockedOnlyWhenAllFail() = runTest {
+        val metadata = CatalogTrack("spotify", "m1", "Aurora", listOf("Mirea"), durationMs = 180_000L)
+        val fallback = ytTrack("abc12345678", "Aurora", "Mirea", 180_000L)
+        val resolved = CatalogMatcher.resolve(
+            metadata,
+            listOf(
+                { throw SourceFailure("Rate limited", 429) },
+                { listOf(fallback) },
+            ),
+        )
+        assertEquals(fallback.id, resolved.id)
+
+        var blocked: Exception? = null
+        try {
+            CatalogMatcher.resolve(
+                metadata,
+                listOf(
+                    { throw SourceFailure("Forbidden", 403) },
+                    { emptyList() },
+                ),
+            )
+        } catch (error: Exception) {
+            blocked = error
+        }
+        assertTrue(blocked is CatalogImportBlocked)
     }
 }

@@ -37,6 +37,21 @@ import java.util.concurrent.atomic.AtomicInteger
 class GuestDownloadTest {
     private val skyHigh = Track("youtube:TW9d8vYrVFQ", "Sky High", "Elektronomia",
         durationMs = 236_000, source = "youtube", sourceId = "TW9d8vYrVFQ")
+    private val violet = Track("youtube:jioq9wc57fE", "Violet", "Connor Price, Killa",
+        durationMs = 122_000, source = "youtube", sourceId = "jioq9wc57fE")
+
+    @Test fun guestPlaybackFindsTheSoundCloudRecordingWithTheFeaturedArtistInItsTitle() = runBlocking {
+        val network = fakeNetwork("Violet", AtomicInteger(), overrideReply = { request ->
+            if (request.url.encodedPath == "/search/tracks") 200 to
+                """{"collection":[{"id":42,"streamable":true,"title":"Violet (feat. Killa)","duration":122926,"publisher_metadata":{"artist":"Connor Price, Killa"}}]}"""
+            else null
+        })
+        withRepository(network) { repository, _ ->
+            repository.preparePlayback(listOf(violet), violet.id)
+            assertEquals("https://cf-media.sndcdn.com/fixture.mp3", repository.resolve(violet).url)
+            assertEquals("42", repository.dao.providerMappings(violet.id).single().sourceId)
+        }
+    }
 
     @Test fun unavailableYouTubeAudioFallsBackToTheSameRecordingForPlayback() = runBlocking {
         val youtubeCalls = AtomicInteger()
@@ -98,11 +113,21 @@ class GuestDownloadTest {
 
     @Test fun liveYouTubeRecordingCanPlayFromSoundCloudWithoutAnAccount() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveGuestPlayback") == "true")
+        verifyGuestPlayback(skyHigh)
+    }
+
+    @Test fun liveVioletCanPlayFromSoundCloudWithoutAnAccount() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("liveViolet") == "true")
+        verifyGuestPlayback(violet)
+    }
+
+    private suspend fun verifyGuestPlayback(track: Track) {
         val network = MusicNetwork()
         withRepository(network) { repository, context ->
-            repository.preparePlayback(listOf(skyHigh), skyHigh.id)
-            val stream = repository.resolve(skyHigh)
-            assertTrue(MediaUrlPolicy.accepts("soundcloud", stream.url))
+            repository.preparePlayback(listOf(track), track.id)
+            val stream = repository.resolve(track)
+            assertTrue(MediaUrlPolicy.accepts("soundcloud", stream.url) ||
+                track == violet && MediaUrlPolicy.accepts("youtube", stream.url))
             withContext(Dispatchers.Main) {
                 val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(network.mediaHttp))
                 val player = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
@@ -205,6 +230,49 @@ class GuestDownloadTest {
         }
     }
 
+    @Test fun throttledSoundCloudTransferLeavesTheWarmYoutubeCandidateAvailable() = runBlocking {
+        for (code in listOf(429, 503)) {
+            val hlsRequests = AtomicInteger()
+            val network = fakeNetwork("Sky High", AtomicInteger(), publicYouTubeAudio = true) { request ->
+                when (request.url.encodedPath) {
+                    "/tracks/42" -> 200 to twoSoundCloudRenditions
+                    "/hls" -> (200 to hlsUrlResponse).also { hlsRequests.incrementAndGet() }
+                    else -> null
+                }
+            }
+            withRepository(network) { repository, _ ->
+                repository.prepareDownload(skyHigh)
+                val youtube = repository.resolve(skyHigh)
+                repository.dao.putProviderMapping(ProviderMapping(skyHigh.id, "soundcloud", "42",
+                    skyHigh.title, skyHigh.artist, skyHigh.album, skyHigh.durationMs))
+                val origins = mutableListOf<String>()
+                val result = repository.downloadWithCandidates(skyHigh, { false }) { stream ->
+                    val origin = checkNotNull(MediaUrlPolicy.sourceForHost(Uri.parse(stream.url).host.orEmpty()))
+                    origins += origin
+                    if (origin == "soundcloud") throw SourceFailure("Throttled", code, "120")
+                }
+                assertEquals(youtube, result)
+                assertEquals(listOf("soundcloud", "youtube"), origins)
+                assertEquals(0, hlsRequests.get())
+            }
+        }
+    }
+
+    @Test fun playbackRecoveryPrefersAMatchedSourceAfterTheSelectedProviderFails() = runBlocking {
+        val youtubeCalls = AtomicInteger()
+        val network = fakeNetwork("Sky High", youtubeCalls, publicYouTubeAudio = true)
+        withRepository(network) { repository, _ ->
+            repository.preparePlayback(listOf(skyHigh), skyHigh.id)
+            assertTrue(MediaUrlPolicy.accepts("youtube", repository.resolve(skyHigh).url))
+
+            val recovered = repository.recoverPlayback(skyHigh, "youtube")
+
+            assertTrue(MediaUrlPolicy.accepts("soundcloud", recovered.url))
+            assertEquals(1, youtubeCalls.get())
+            assertEquals("42", repository.dao.providerMappings(skyHigh.id).single().sourceId)
+        }
+    }
+
     @Test fun titleQueryRunsAfterMatchedRecordingFromFullQueryFailsAtPlaybackAndDownload() = runBlocking {
         val requests = mutableListOf<String>()
         val network = fakeNetwork("Sky High", AtomicInteger()) { request ->
@@ -277,7 +345,7 @@ class GuestDownloadTest {
         }
     }
 
-    @Test fun onlyRemixesReportsNoDownloadableAudioWithoutRequestingTheYouTubePlayer() = runBlocking {
+    @Test fun onlyRemixesFallsBackToYouTubeAndReportsUnavailableWhenYouTubeAlsoDeniesGuest() = runBlocking {
         val youtubeCalls = AtomicInteger()
         val failure = runCatching {
             withRepository(fakeNetwork("Elektronomia - Sky High (Remix)", youtubeCalls)) { repository, _ ->
@@ -285,7 +353,79 @@ class GuestDownloadTest {
             }
         }.exceptionOrNull() as? SourceFailure ?: error("Expected an unavailable download")
         assertEquals("Для этой записи нет доступного аудио для скачивания", failureText(failure, failure.httpCode))
-        assertEquals(0, youtubeCalls.get())
+        assertEquals(1, youtubeCalls.get())
+    }
+
+    @Test fun youtubeTrackDownloadsDirectlyFromYouTubeWhenSoundCloudHasNoMatch() = runBlocking {
+        val youtubeCalls = AtomicInteger()
+        val network = fakeNetwork("Elektronomia - Sky High (Remix)", youtubeCalls, publicYouTubeAudio = true)
+        val stream = withRepository(network) { repository, _ -> repository.resolveForDownload(skyHigh) }
+        assertTrue(MediaUrlPolicy.accepts("youtube", stream.url))
+        assertEquals(1, youtubeCalls.get())
+    }
+
+    @Test fun warmYouTubeStreamCacheDownloadsWithoutWaitingForColdSoundCloudScrape() = runBlocking {
+        val youtubeCalls = AtomicInteger()
+        val soundCloudScrapes = AtomicInteger()
+        val network = fakeNetwork("Sky High", youtubeCalls, publicYouTubeAudio = true) { request ->
+            if (request.url.host == "soundcloud.com") {
+                soundCloudScrapes.incrementAndGet()
+                Thread.sleep(10_000)
+                200 to ""
+            } else null
+        }
+        withRepository(network) { repository, _ ->
+            repository.prepareDownload(skyHigh)
+            val playing = repository.resolve(skyHigh)
+            val stream = repository.resolveForDownload(skyHigh)
+            assertEquals(playing, stream)
+            assertEquals(1, youtubeCalls.get())
+            assertEquals(0, soundCloudScrapes.get())
+        }
+    }
+
+    @Test fun expiredCachedYouTubeUrlIsInvalidatedAndReResolvedFromYouTube() = runBlocking {
+        val youtubeCalls = AtomicInteger()
+        val network = fakeNetwork("Elektronomia - Sky High (Remix)", youtubeCalls, publicYouTubeAudio = true) { request ->
+            if (request.url.host == "music.youtube.com" && request.url.encodedPath == "/youtubei/v1/player") {
+                val n = youtubeCalls.incrementAndGet()
+                val url = if (n == 1) "https://rr1---sn-test.googlevideo.com/videoplayback?expire=2000000000&tag=stale"
+                else "https://rr2---sn-test.googlevideo.com/videoplayback?expire=2000000000&tag=fresh"
+                200 to """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","url":"$url"}]}}"""
+            } else null
+        }
+        withRepository(network) { repository, _ ->
+            repository.prepareDownload(skyHigh)
+            val stale = repository.resolve(skyHigh)
+            assertTrue(stale.url.contains("tag=stale"))
+            val attempted = mutableListOf<String>()
+            val result = repository.downloadWithCandidates(skyHigh, { it is MediaAccessFailure }) { stream ->
+                attempted += stream.url
+                if (stream.url.contains("tag=stale")) throw MediaAccessFailure(403)
+            }
+            assertTrue(attempted.any { it.contains("tag=stale") })
+            assertTrue(result.url.contains("tag=fresh"))
+            assertEquals(2, youtubeCalls.get())
+        }
+    }
+
+    @Test fun spotifyCatalogueTrackFallsBackToYouTubeSearchAndResolveWhenSoundCloudMisses() = runBlocking {
+        val youtubePlayerCalls = AtomicInteger()
+        val spotify = Track("spotify:sp1234567890", "Sky High", "Elektronomia",
+            durationMs = 236_000, source = "spotify", sourceId = "sp1234567890")
+        val network = fakeNetwork("Sky High (Remix)", youtubePlayerCalls, publicYouTubeAudio = true) { request ->
+            if (request.url.host == "music.youtube.com" && request.url.encodedPath == "/youtubei/v1/search") {
+                200 to """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+                    {"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"TW9d8vYrVFQ"},
+                    "flexColumns":[
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Sky High"}]}}},
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Elektronomia"},{"text":" • "},{"text":"3:56"}]}}}
+                    ]}}]}}]}}}}]}}}"""
+            } else null
+        }
+        val stream = withRepository(network) { repository, _ -> repository.resolveForDownload(spotify) }
+        assertTrue(MediaUrlPolicy.accepts("youtube", stream.url))
+        assertEquals(1, youtubePlayerCalls.get())
     }
 
     @Test fun alreadyResolvedYouTubeAudioCanBeDownloadedWithoutAnotherPlayerRequest() = runBlocking {
@@ -314,9 +454,13 @@ class GuestDownloadTest {
             val database = StandaloneDatabaseProvider(context)
             val storage = DownloadStorage(context, network, database)
             try {
-                awaitDownload(storage.downloader(skyHigh.id, stream.url, mime, DownloadStorage.observedKeys()),
+                val hls = if (mime.equals("application/x-mpegURL", true)) storage.verifyVod(stream.url) else null
+                if (hls != null) storage.prepareHls(skyHigh.id, hls)
+                val url = hls?.url ?: stream.url
+                awaitDownload(storage.downloader(skyHigh.id, url, mime, DownloadStorage.observedKeys()),
                     Downloader.ProgressListener { _, _, _ -> })
-                storage.verifyAudio(skyHigh.id, stream.url, mime, skyHigh.durationMs)
+                if (hls != null) assertTrue(storage.completeHls(skyHigh.id, hls))
+                storage.verifyAudio(skyHigh.id, url, mime, skyHigh.durationMs, hls)
                 val bytes = storage.bytes(skyHigh.id)
                 assertTrue(bytes > 0)
                 assertEquals(0, youtubeCalls.get())

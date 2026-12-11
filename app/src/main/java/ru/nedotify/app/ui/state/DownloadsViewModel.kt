@@ -17,6 +17,9 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
     val downloads=repository.dao.downloads().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
     val downloadStates=downloads.map {rows->rows.associate {it.download.trackId to it.download.state}}.distinctUntilChanged()
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
+    val downloadProgress = downloads.map { rows -> rows.associate { it.download.trackId to it.download.percent } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     private val runningExports = downloadsManager.exportWork.map { work ->
         work.filterNot { it.state.isFinished }.mapNotNull { info ->
             info.tags.firstOrNull { it.startsWith(Downloads.EXPORT_TRACK_PREFIX) }
@@ -32,6 +35,11 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
 
     init {viewModelScope.launch {downloadsManager.errors.collect(events::postMessage)}}
     fun download(track:Track)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.enqueue(track)}
+    fun downloadAll(tracks: List<Track>) = task {
+        if (tracks.isEmpty()) return@task
+        events.requestNotifications.tryEmit(Unit)
+        downloadsManager.enqueueAll(tracks)
+    }
     fun pauseDownload(id:String)=task {downloadsManager.pause(id)}
     fun resumeDownload(id:String)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.resume(id)}
     fun exportDownload(id: String) = task {
@@ -53,7 +61,9 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
     fun cancelExportWait(id: String) = task { downloadsManager.cancelAudioExport(id) }
 
     fun removeDownload(id:String)=task {
-        app.playbackConnection.prepareForOfflineRemoval(id)
+        if (repository.dao.download(id)?.state == "complete") {
+            app.playbackConnection.prepareForOfflineRemoval(id)
+        }
         val generation = downloadsManager.remove(id) ?: return@task
         val result = (withTimeoutOrNull(30_000) {
             // A missing Room row is the successful result of removing a download.

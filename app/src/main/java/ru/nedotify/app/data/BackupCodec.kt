@@ -60,6 +60,7 @@ object BackupCodec {
     private val youtubeId = Regex("[A-Za-z0-9_-]{11}")
     private val soundCloudId = Regex("[1-9][0-9]{0,19}")
     private val yandexId = Regex("[0-9]{1,24}")
+    private val vkId = Regex("-?[0-9]{1,20}_[0-9]{1,20}")
     private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     private val rootKeys = setOf("format", "version", "libraryId", "exportedAt", "tracks", "playlists", "history", "smartPlaylists")
@@ -418,6 +419,7 @@ object BackupCodec {
                 "youtube" -> if (!youtubeId.matches(track.sourceId) || track.id != "youtube:${track.sourceId}") fail("неверный идентификатор YouTube")
                 "soundcloud" -> if (!soundCloudId.matches(track.sourceId) || track.id != "soundcloud:${track.sourceId}") fail("неверный идентификатор SoundCloud")
                 "yandex" -> if (!yandexId.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
+                "vk" -> if (!vkId.matches(track.sourceId) || track.id != "vk:${track.sourceId}") fail("неверный идентификатор VK Музыки")
                 "deezer", "spotify", "lmusic" ->
                     if (!validExtraTrackId(track.source, track.sourceId) || track.id != "${track.source}:${track.sourceId}")
                         fail("неверный идентификатор источника")
@@ -456,6 +458,7 @@ object BackupCodec {
         "deezer", "spotify", "lmusic" -> extraTrackPage(track.source, track.sourceId, track.sourceUrl)
         "youtube" -> if (youtubeId.matches(track.sourceId)) "https://music.youtube.com/watch?v=${track.sourceId}" else ""
         "yandex" -> if (yandexId.matches(track.sourceId)) "https://music.yandex.ru/track/${track.sourceId}" else ""
+        "vk" -> if (vkId.matches(track.sourceId)) "https://vk.com/audio${track.sourceId}" else ""
         "soundcloud" -> runCatching {
             val uri = URI(track.sourceUrl)
             val path = uri.rawPath.orEmpty()
@@ -477,10 +480,16 @@ object BackupCodec {
                 "soundcloud" -> host == "i1.sndcdn.com" || host == "i2.sndcdn.com"
                 "youtube" -> host in setOf("i.ytimg.com", "img.youtube.com", "yt3.ggpht.com", "lh3.googleusercontent.com")
                 "yandex" -> host in setOf("avatars.yandex.net", "avatars.mds.yandex.net")
+                "vk" -> host == "userapi.com" || host.endsWith(".userapi.com") ||
+                    host == "vk.me" || host.endsWith(".vk.me") ||
+                    host == "vk-cdn.net" || host.endsWith(".vk-cdn.net") ||
+                    host == "mycdn.me" || host.endsWith(".mycdn.me")
                 else -> false
             }
             val path = uri.rawPath.orEmpty()
-            if (!approved || !uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port != -1 || path.isBlank() || path.length > 2_000 ||
+            val signedVk = source == "vk" && !uri.rawQuery.isNullOrBlank() &&
+                Regex("(?i)(?:^|&)(?:sign|token|hash|policy)=").containsMatchIn(uri.rawQuery.orEmpty())
+            if (!approved || signedVk || !uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port != -1 || path.isBlank() || path.length > 2_000 ||
                 Regex("(?i)(videoplayback|\\.(m3u8|mp3|m4a|mp4|aac|ts)(/|$))").containsMatchIn(path)) ""
             else "https://$host$path"
         }.getOrDefault("")

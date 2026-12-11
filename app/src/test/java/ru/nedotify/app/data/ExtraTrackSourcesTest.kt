@@ -1,12 +1,17 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
 
 class ExtraTrackSourcesTest {
     @Test fun catalogueTracksKeepIdentityWithoutUsingPreviewUrls() {
@@ -60,5 +65,65 @@ class ExtraTrackSourcesTest {
             assertTrue(network.probeMp3(url))
             assertEquals("bytes=0-4095", server.takeRequest().getHeader("Range"))
         }
+    }
+
+    @Test fun `AUD-023 deezer json quota error triggers 429 and SearchProviderBudget cooldown`() = runTest {
+        var hits = 0
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            hits++
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("""{"error":{"type":"Exception","code":4,"message":"Quota limit exceeded"}}"""
+                    .toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val network = MusicNetwork(http = http)
+        val sources = ExtraTrackSources(network, ProviderConnections(store, http))
+        var clock = 1_000L
+        val budget = SearchProviderBudget { clock }
+
+        val first = assertThrows(SourceFailure::class.java) {
+            kotlinx.coroutines.runBlocking { budget.request("deezer") { sources.search("deezer", "song") } }
+        }
+        assertEquals(429, first.httpCode)
+        assertEquals(1, hits)
+
+        val second = assertThrows(SourceFailure::class.java) {
+            kotlinx.coroutines.runBlocking { budget.request("deezer") { sources.search("deezer", "song") } }
+        }
+        assertEquals(429, second.httpCode)
+        assertEquals("Cooldown must block second HTTP request", 1, hits)
+    }
+
+    @Test fun `AUD-035 resolveLMusic wraps slow probe timeout in SourceConnectionFailure`() = runTest {
+        val media = OkHttpClient.Builder().addInterceptor { chain ->
+            while (!chain.call().isCanceled()) {
+                Thread.sleep(20)
+            }
+            throw IOException("canceled")
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val network = MusicNetwork(mediaHttp = media)
+        val sources = ExtraTrackSources(network, ProviderConnections(store, network.http))
+
+        var caught: Exception? = null
+        try {
+            sources.resolveLMusic("42", 180_000L)
+        } catch (failure: Exception) {
+            caught = failure
+        }
+        assertTrue(caught is SourceConnectionFailure)
     }
 }

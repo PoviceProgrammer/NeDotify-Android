@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -75,6 +77,7 @@ internal fun BrandedSlider(
     val interaction = remember { MutableInteractionSource() }
     val dragged by interaction.collectIsDraggedAsState()
     var widthPx by remember { mutableIntStateOf(0) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
     val onValueChangeLatest by rememberUpdatedState(onValueChange)
     val onFinishedLatest by rememberUpdatedState(onValueChangeFinished)
     val thumbScale by animateFloatAsState(
@@ -88,15 +91,20 @@ internal fun BrandedSlider(
         onValueChangeLatest(valueRange.start + span * snapFraction(f).coerceIn(0f, 1f))
     }
 
+    fun commitAndFinish(f: Float) {
+        commit(f)
+        onFinishedLatest?.invoke()
+    }
+
     Box(
         modifier.heightIn(min = DesignTokens.Layout.touchTarget.dp)
             .alpha(if (enabled) 1f else .38f)
             .then(if (enabled) Modifier else Modifier.semantics { disabled() })
             .onSizeChanged { widthPx = it.width }
             .semantics {
-                progressBarRangeInfo = ProgressBarRangeInfo(fraction, valueRange.start..valueRange.endInclusive)
-                setProgress { target ->
-                    commit(if (span > 0f) (target - valueRange.start) / span else 0f)
+                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(valueRange), valueRange, steps)
+                if (enabled) setProgress { target ->
+                    commitAndFinish(if (span > 0f) (target - valueRange.start) / span else 0f)
                     true
                 }
                 stateDescription = "${(fraction * 100).roundToInt()}%"
@@ -104,30 +112,32 @@ internal fun BrandedSlider(
             .onKeyEvent { event ->
                 if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionRight, Key.DirectionUp -> { commit(fraction + stepFraction); true }
-                    Key.DirectionLeft, Key.DirectionDown -> { commit(fraction - stepFraction); true }
-                    Key.MoveHome -> { commit(0f); true }
-                    Key.MoveEnd -> { commit(1f); true }
+                    Key.DirectionRight, Key.DirectionUp -> { commitAndFinish(fraction + stepFraction); true }
+                    Key.DirectionLeft, Key.DirectionDown -> { commitAndFinish(fraction - stepFraction); true }
+                    Key.MoveHome -> { commitAndFinish(0f); true }
+                    Key.MoveEnd -> { commitAndFinish(1f); true }
                     else -> false
                 }
             }
+            .focusable(enabled, interaction)
             .pointerInput(enabled, valueRange, steps) {
                 if (enabled) detectTapGestures { pos ->
                     if (widthPx > 2 * thumbPx) {
-                        commit((pos.x - thumbPx) / (widthPx - 2 * thumbPx))
+                        commitAndFinish((pos.x - thumbPx) / (widthPx - 2 * thumbPx))
                     }
                 }
             }
             .draggable(
                 rememberDraggableState { delta ->
                     if (enabled && widthPx > 2 * thumbPx) {
-                        commit(fraction + delta / (widthPx - 2 * thumbPx))
+                        dragFraction = (dragFraction + delta / (widthPx - 2 * thumbPx)).coerceIn(0f, 1f)
+                        commit(dragFraction)
                     }
                 },
                 Orientation.Horizontal,
                 enabled = enabled,
                 interactionSource = interaction,
-                startDragImmediately = true,
+                onDragStarted = { dragFraction = fraction },
                 onDragStopped = { onFinishedLatest?.invoke() },
             ),
     ) {

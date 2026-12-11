@@ -35,6 +35,7 @@ import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.Appearance
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.brandedColorScheme
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 val Blue:Color
@@ -51,27 +52,34 @@ val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop"
 internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,content:@Composable ()->Unit) {
     val systemReduceMotion = LocalSystemReduceMotion.current ?: rememberReducedMotion()
     val reduceMotion = appearance.reduceMotion || systemReduceMotion
-    val style = if (appearance.uiStyle=="branded") UiStyle.Branded else UiStyle.Classic
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass, LocalUiStyle provides style) {
+    val accent = if (appearance.accent == "system") wallpaperColorScheme(dark).primary else null
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass) {
         NeDotifyTheme(dark,appearance.accent,
-            artworkColor=if(appearance.mode=="artwork")artworkColor?:Color(0xFFDFBCCD) else null,
-            dynamicColors=style==UiStyle.Classic && (appearance.mode=="material" || appearance.mode=="system"),
-            uiStyle=style,content=content)
+            artworkColor=accent,
+            dynamicColors=false, uiStyle=UiStyle.Branded, content=content)
+    }
+}
+
+@Composable
+private fun wallpaperColorScheme(dark: Boolean): ColorScheme {
+    val context = LocalContext.current
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    return remember(context, configuration, dark) {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     }
 }
 
 @Composable
 fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,dynamicColors:Boolean=accent=="system",uiStyle:UiStyle=UiStyle.Classic,content:@Composable ()->Unit) {
-    // The branded voice never reads Material You: the "system" accent falls back to the token primary.
-    val target=if(dynamicColors && artworkColor==null && uiStyle==UiStyle.Classic) {
-        val context=LocalContext.current
-        val configuration=androidx.compose.ui.platform.LocalConfiguration.current
-        remember(context,configuration,dark) {if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)}
+    val target=if(dynamicColors && artworkColor==null) {
+        wallpaperColorScheme(dark)
     } else {
         val (primary,onPrimary)=themeAccentColors(if(uiStyle==UiStyle.Branded && accent=="system")"" else accent,dark)
-        remember(dark,artworkColor,primary,onPrimary) {
+        remember(dark,artworkColor,primary,onPrimary,uiStyle) {
             val accentColor = artworkColor ?: primary
-            neDotifyColorScheme(dark, accentColor, contrastInk(accentColor, onPrimary))
+            val resolvedOnPrimary = contrastInk(accentColor, onPrimary)
+            if (uiStyle == UiStyle.Branded) brandedColorScheme(dark, accentColor, resolvedOnPrimary)
+            else neDotifyColorScheme(dark, accentColor, resolvedOnPrimary)
         }
     }
     val colors=animatedPalette(target)
@@ -187,13 +195,22 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 }
 
 @Composable
-fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music) {
+fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music,
+    cachedOnly:Boolean=false) {
     Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
         AnimatedIcon(placeholder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(24.dp))
         val context=LocalContext.current
-        val model=rememberArtworkModel(url,LocalOffline.current)
-        val request=remember(model,context){model?.let {ImageRequest.Builder(context).data(it).crossfade(320).build()}}
+        val model=rememberArtworkModel(url,offline=cachedOnly || LocalOffline.current,allowCachedNetwork=cachedOnly)
+            ?.takeUnless { cachedOnly && it.startsWith("content:", ignoreCase = true) }
+        val reduced = LocalReduceMotion.current
+        val request = remember(model, context, reduced, cachedOnly) {
+            model?.let {
+                ImageRequest.Builder(context).data(it).crossfade(if (reduced) 0 else 220).apply {
+                    if (cachedOnly) networkCachePolicy(coil3.request.CachePolicy.DISABLED)
+                }.build()
+            }
+        }
         if(request!=null)AsyncImage(request,null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
             error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))
     }

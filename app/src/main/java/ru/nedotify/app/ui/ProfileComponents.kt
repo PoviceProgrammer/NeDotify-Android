@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,29 +76,27 @@ internal fun ReportComparison(previousMs:Long?,changePercent:Double?) {
 
 /** Bars are decorative; equivalent daily values are available to TalkBack. */
 @Composable
-internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifier) {
-    val days=daily.takeLast(30)
+internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifier,maxDays:Int=30,showLabel:Boolean=true) {
+    val days=daily.takeLast(maxDays)
     if(days.isEmpty())return
     val accent=Blue
     val muted=MaterialTheme.colorScheme.outline.copy(alpha=.4f)
     val format=chartDateFormat
     val description=days.joinToString("; ") {"${format.format(it.date)}: ${listeningTime(it.listenedMs)}"}
     val max=days.maxOf {it.listenedMs}.coerceAtLeast(1L)
-    val heights=days.mapIndexed { index, day ->
-        key(day.date) {
-            val height=remember { Animatable(0f) }
-            val target=(day.listenedMs.toDouble()/max).toFloat()
-            LaunchedEffect(target) { height.animateTo(target,tween(370,index*7,LiquidEase)) }
-            height.asState()
-        }
+    val reduced = LocalReduceMotion.current
+    val reveal = remember(days.first().date, days.last().date) { Animatable(0f) }
+    LaunchedEffect(reveal, reduced) {
+        if (reduced) reveal.snapTo(1f) else reveal.animateTo(1f, tween(460, easing = LiquidEase))
     }
     Column(modifier.fillMaxWidth()) {
-        Text(if(daily.size>30)"Последние 30 дней" else "По дням",style=MaterialTheme.typography.labelMedium)
+        if (showLabel) Text(if(daily.size>maxDays)"Последние $maxDays дней" else "По дням",style=MaterialTheme.typography.labelMedium)
         Canvas(Modifier.fillMaxWidth().height(112.dp).padding(top=12.dp).semantics {contentDescription=description}) {
             val step=size.width/days.size
             val width=(step*.66f).coerceAtLeast(1f)
             days.forEachIndexed {index,day->
-                val height=(heights[index].value*size.height).coerceIn(0f,size.height).coerceAtLeast(2f)
+                val rate=(day.listenedMs.toDouble()/max).toFloat()
+                val height=(rate*reveal.value*size.height).coerceAtLeast(2f)
                 drawRoundRect(if(day.listenedMs>0)accent else muted,Offset(index*step+(step-width)/2,size.height-height),Size(width,height),CornerRadius(3.dp.toPx()))
             }
         }

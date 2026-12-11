@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -44,8 +43,7 @@ internal fun BrandedLinearProgress(progress: Float?, modifier: Modifier = Modifi
                 -.3f, 1f,
                 infiniteRepeatable(tween(BrandedMotion.IndeterminateLoop, easing = LinearEasing)),
                 label = "branded-progress-slide")
-            .value
-        else -> 0f
+        else -> null
     }
     val range = 0f..1f
     val semantic = Modifier.semantics {
@@ -53,26 +51,24 @@ internal fun BrandedLinearProgress(progress: Float?, modifier: Modifier = Modifi
             ?: ProgressBarRangeInfo.Indeterminate
     }
     // The smoothing call is composable and must stay out of the draw lambda.
-    val filled = when {
-        progress == null -> 0f
-        reduced -> progress.coerceIn(0f, 1f)
-        else -> animatedProgress(progress.coerceIn(0f, 1f)).value
-    }
+    val fill = if (progress != null && !reduced) animatedProgress(progress) else null
     Canvas(modifier.fillMaxWidth().height(4.dp).then(semantic)) {
         val radius = CornerRadius(2.dp.toPx())
         drawRoundRect(palette.surfaceContainerHighest, cornerRadius = radius)
         if (progress == null) {
-            if (reduced) {
+            if (slide == null) {
                 // No motion: a static half-track segment still communicates "indeterminate".
                 drawRoundRect(palette.primary, Offset(size.width * .25f, 0f),
                     Size(size.width * .5f, size.height), radius)
             } else {
-                drawRoundRect(palette.primary, Offset(size.width * slide, 0f),
+                drawRoundRect(palette.primary, Offset(size.width * slide.value, 0f),
                     Size(size.width * .3f, size.height), radius)
             }
-        } else if (filled > 0f) {
-            drawRoundRect(palette.primary, Offset.Zero,
-                Size(size.width * filled, size.height), radius)
+        } else {
+            val filled = fill?.value ?: progress.coerceIn(0f, 1f)
+            if (filled > 0f) {
+                drawRoundRect(palette.primary, Offset.Zero, Size(size.width * filled, size.height), radius)
+            }
         }
     }
 }
@@ -82,14 +78,13 @@ internal fun BrandedLinearProgress(progress: Float?, modifier: Modifier = Modifi
 internal fun BrandedSpinner(size: Dp = 24.dp, modifier: Modifier = Modifier) {
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
-    val transition = rememberInfiniteTransition(label = "branded-spinner")
-    val rotation by transition.animateFloat(
+    val rotation = if (reduced) null else rememberInfiniteTransition(label = "branded-spinner").animateFloat(
         0f, 360f,
         infiniteRepeatable(tween(BrandedMotion.SpinnerLoop, easing = LinearEasing)),
         label = "branded-spinner-rotation")
     Canvas(modifier.size(size)) {
         val stroke = 2.dp.toPx()
-        rotate(if (reduced) 0f else rotation) {
+        rotate(rotation?.value ?: 0f) {
             drawArc(
                 palette.primary,
                 startAngle = -90f, sweepAngle = 270f, useCenter = false,

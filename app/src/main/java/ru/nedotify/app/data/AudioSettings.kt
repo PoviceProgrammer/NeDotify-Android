@@ -14,6 +14,7 @@ data class AudioSettings(
     val autoplay:Boolean=false,
     val quality:String="high",
     val cacheLimitMb:Int=256,
+    val wifiOnlyDownloads: Boolean = false,
 ) {
     fun normalized()=copy(
         bandGainsDb=List(5){bandGainsDb.getOrNull(it)?.takeIf(Float::isFinite)?.coerceIn(-12f,12f)?:0f},

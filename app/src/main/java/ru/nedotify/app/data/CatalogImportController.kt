@@ -7,6 +7,7 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -15,7 +16,18 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class CatalogImportState(val provider:String="",val title:String="",val importing:Boolean=false,
     val paused:Boolean=false,val completed:Int=0,val total:Int=0,val unavailable:Int=0,
-    val error:String?=null,val message:String?=null,val errorCode:Int?=null,val playlistId:String="",val processed:Int=0)
+    val error:String?=null,val message:String?=null,val errorCode:Int?=null,val playlistId:String="",val processed:Int=0,
+    val duplicates:Int=0,val missing:List<CatalogTrack> = emptyList(),val currentTrack:String="",
+    val destinationPlaylistId:String?=null,val cancelled:Boolean=false,val linkTransfer:Boolean=false)
+
+internal enum class PlaylistTransferTarget { NewPlaylist, Favorites, ExistingPlaylist }
+
+internal data class PlaylistTransferOptions(
+    val target: PlaylistTransferTarget = PlaylistTransferTarget.NewPlaylist,
+    val playlistId: String? = null,
+    val skipDuplicates: Boolean = true,
+    val preserveOrder: Boolean = true,
+)
 
 /**
  * The import cannot go on: the service is unreachable, the account is gone or the
@@ -27,10 +39,23 @@ class CatalogImportBlocked(message:String,code:Int?=null):SourceFailure(message,
 
 internal data class CatalogImportCheckpoint(val playlistId:String,val provider:String,val title:String,
     val items:List<CatalogTrack>,val next:Int=0,val accepted:Set<String> = emptySet(),val unavailable:Int=0,
-    val createdAt:Long=System.currentTimeMillis()) {
+    val createdAt:Long=System.currentTimeMillis(),val options:PlaylistTransferOptions?=null,
+    val duplicates:Int=0,val missing:Set<Int> = emptySet(),val handled:Set<Int> = emptySet(),val cancelled:Boolean=false,
+    val pending:PendingPlaylistCommit?=null) {
+    val destinationPlaylistId: String? get() = when (options?.target) {
+        PlaylistTransferTarget.Favorites -> null
+        PlaylistTransferTarget.ExistingPlaylist -> options.playlistId
+        else -> playlistId
+    }
+
     fun state(importing:Boolean=false,error:String?=null,message:String?=null,errorCode:Int?=null)=CatalogImportState(provider,title,
-        importing,!importing,accepted.size,items.size,unavailable,error,message,errorCode,playlistId,next)
+        importing,!importing,accepted.size,items.size,unavailable,error,message,errorCode,playlistId,next,
+        duplicates,missing.sorted().map(items::get),destinationPlaylistId=destinationPlaylistId,cancelled=cancelled,
+        linkTransfer=options!=null)
 }
+
+// The decision is durable before Room is touched, so resuming after commit counts a track once.
+internal data class PendingPlaylistCommit(val index: Int, val track: Track)
 
 internal interface CatalogImportJournal {
     fun read():CatalogImportCheckpoint?
@@ -51,10 +76,14 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     private val commit:suspend(CatalogImportCheckpoint,Track)->Unit,
     private val itemTimeoutMs:Long=20_000,private val runBudgetMs:Long=DEFAULT_RUN_BUDGET_MS,
     private val concurrency:Int=DEFAULT_CONCURRENCY,
-    private val blocker:suspend(String)->String? = { null }) {
+    private val blocker:suspend(String)->String? = { null },
+    private val isDuplicate:suspend(CatalogImportCheckpoint,Track)->Boolean = { _, _ -> false },
+    private val resultJournal:CatalogImportJournal?=null) {
     private val output=MutableStateFlow(CatalogImportState())
     val state:StateFlow<CatalogImportState> = output.asStateFlow()
-    fun clearMessage() {output.value=output.value.copy(message=null)}
+    fun clearMessage(message:String?=null) {
+        output.update { if(message==null || it.message==message)it.copy(message=null) else it }
+    }
     private val lock=Mutex()
     @Volatile private var checkpoint:CatalogImportCheckpoint?=null
     private var job:Job?=null
@@ -73,7 +102,7 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
     @Synchronized fun start(provider:String,title:String,items:List<CatalogTrack>) {
         if(job?.isActive==true){output.value=output.value.copy(error="Импорт уже выполняется. Приостановите или завершите его перед новым списком",errorCode=null);return}
         if(discarding?.isActive!=true && checkpoint!=null){output.value=output.value.copy(error="Сначала продолжите или завершите сохранённый импорт",errorCode=null);return}
-        if(provider !in setOf("spotify","yandex","youtube","soundcloud") || items.isEmpty() || items.any {it.provider!=provider}){
+        if(provider !in setOf("spotify","yandex","youtube","soundcloud","vk") || items.isEmpty() || items.any {it.provider!=provider}){
             output.value=output.value.copy(provider=provider,error="Выберите список треков одного сервиса",errorCode=null);return}
         // The cap is 500 items: 1000 is the worst-case number of provider *searches*
         // (500 items times two searchers), not a number of items.
@@ -105,6 +134,10 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
 
     @Synchronized fun pause() {job?.cancel()}
 
+    @Synchronized internal fun cancelLink(id:String) {
+        if(checkpoint?.playlistId==id)discard()
+    }
+
     @Synchronized fun discard() {
         job?.cancel()
         val previous=discarding
@@ -114,9 +147,12 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
             lock.withLock {
                 try {
                     val finished=checkpoint
+                    val cancelled=finished?.takeIf { it.options!=null }?.copy(cancelled=true)
+                    if(cancelled!=null)resultJournal?.write(cancelled)
                     journal.clear();checkpoint=null
-                    output.value=CatalogImportState(provider=finished?.provider.orEmpty(),title=finished?.title.orEmpty(),
-                        message="Импорт завершён. Уже добавленные треки сохранены.")
+                    val notice="Импорт остановлен. Уже добавленные треки сохранены."
+                    output.value=cancelled?.state(message=notice)?.copy(paused=false)
+                        ?:CatalogImportState(provider=finished?.provider.orEmpty(),title=finished?.title.orEmpty(),message=notice)
                 }
                 catch(error:Exception) {output.value=output.value.copy(error="Не удалось завершить импорт. Повторите действие")}
             }
@@ -138,10 +174,14 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                         // The environment blocks the request; it stays resumable.
                         output.value=run.checkpoint.state(error=run.blockedReason)
                     } else {
-                        journal.clear();checkpoint=null
                         val done=run.checkpoint
-                        output.value=done.state(message="Импортировано ${done.accepted.size} треков; недоступно: ${done.unavailable}"+
-                            (notice?.let {"; $it"}?:"")).copy(paused=false,error=null,errorCode=null)
+                        if(done.options!=null)resultJournal?.write(done)
+                        journal.clear();checkpoint=null
+                        val summary = when {
+                            done.unavailable > 0 -> "Добавлено ${done.accepted.size} из ${done.items.size} · ${done.unavailable} не удалось найти"
+                            else -> "Добавлено ${done.accepted.size} из ${done.items.size}"
+                        } + (notice?.let { "; $it" } ?: "")
+                        output.value=done.state(message=summary).copy(paused=false,error=null,errorCode=null)
                     }
                 } catch(error:TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
@@ -171,26 +211,44 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
      */
     private suspend fun importItems(start:CatalogImportCheckpoint):ImportRun = coroutineScope {
         var current=start
-        var launched=start.next
+        val ordered=start.options?.preserveOrder!=false
+        var launched=if(ordered)start.next else 0
         var blockedReason:String?=null
         val inFlight=LinkedHashMap<Int,Deferred<Track?>>()
         // The environment is checked before the first item as well: an offline
         // import must not add anything before it pauses.
         val initial=blocker(start.provider)
         if(initial!=null)return@coroutineScope ImportRun(start,initial)
+        if(!ordered)start.pending?.let { pending -> inFlight[pending.index]=async {pending.track} }
         while(current.next<start.items.size) {
             while(inFlight.size<concurrency.coerceIn(1,MAX_CONCURRENCY) && launched<start.items.size) {
                 val index=launched++
-                inFlight[index]=async {resolveItem(start.items[index])}
+                if(index !in current.handled && index !in inFlight)inFlight[index]=async {
+                    if(start.pending?.index==index)start.pending.track else resolveItem(start.items[index])
+                }
             }
-            val index=current.next
-            val pending=inFlight[index]?:break
-            val ready=pending.await()
+            val first = inFlight.keys.firstOrNull() ?: break
+            output.value=current.state(importing=true).copy(currentTrack=start.items[first].title)
+            val (index, ready) = if (ordered || current.pending!=null) first to inFlight.getValue(first).await()
+            else select { inFlight.forEach { (item, task) -> task.onAwait { item to it } } }
             inFlight.remove(index)
-            if(ready!=null)commit(current,ready)
-            current=current.copy(next=index+1,accepted=if(ready==null)current.accepted else current.accepted+ready.id,
-                unavailable=current.unavailable+if(ready==null)1 else 0)
-            journal.write(current);checkpoint=current
+            val duplicate=ready!=null && current.options!=null && current.pending?.index!=index &&
+                (ready.id in current.accepted || isDuplicate(current,ready))
+            withContext(NonCancellable) {
+                if(ready!=null && !duplicate) {
+                    if(current.options!=null) {
+                        current=current.copy(pending=PendingPlaylistCommit(index,ready))
+                        journal.write(current);checkpoint=current
+                    }
+                    commit(current,ready)
+                }
+                current=current.copy(next=current.next+1,accepted=if(ready==null || duplicate)current.accepted else current.accepted+ready.id,
+                    unavailable=current.unavailable+if(ready==null)1 else 0,
+                    duplicates=current.duplicates+if(duplicate)1 else 0,
+                    missing=if(ready==null)current.missing+index else current.missing,
+                    handled=if(ordered)current.handled else current.handled+index,pending=null)
+                journal.write(current);checkpoint=current
+            }
             output.value=current.state(importing=true)
             // The environment can change while the request runs: offline mode or a
             // closed session pauses it instead of burning the rest of the list.
@@ -230,19 +288,29 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                 FileCatalogImportJournal(File(repository.context.filesDir,"catalog-import-v1.json")),
                 resolve={item->
                     if(repository.preferences.appearance.first().offline)throw CatalogImportBlocked("Включён офлайн-режим. Импорт приостановлен")
-                    val track=when (item.provider) {
-                        "yandex" -> repository.providers.yandex.playable(item)
+                    val route = DownloadAndPlaybackPolicy.route(item.provider, DownloadAndPlaybackPolicy.Scenario.CATALOG_IMPORT)
+                    val searchers = DownloadAndPlaybackPolicy.searchers(
+                        route.fallbackSources,
+                        youtube = repository.youtube::search,
+                        soundCloud = repository.soundCloud::search,
+                        lmusic = { q -> repository.searchExtra("lmusic", q) },
+                    )
+                    when (route.directSource) {
+                        "yandex" -> repository.prepareYandexCatalogTrack(item)
                         "youtube", "soundcloud" -> item.directPlaylistTrack()
-                        else -> CatalogMatcher.resolve(item,listOf(repository.soundCloud::search,repository.youtube::search)) {repository.resolve(it);Unit}
+                        "vk" -> repository.vk.playableOrNull(item) ?: CatalogMatcher.resolve(
+                            item,
+                            searchers,
+                        ) { repository.probePlaylistTrack(it) }
+                        else -> CatalogMatcher.resolve(item, searchers) { repository.probePlaylistTrack(it) }
                     }
-                    if(item.provider=="yandex")repository.resolve(track)
-                    track
-                },commit={request,track->repository.dao.importPlaylist(Playlist(request.playlistId,request.title,request.createdAt),listOf(track))},
+                },commit={request,track->repository.dao.commitTransferredTrack(request,track)},
                 blocker={provider->
                     if(repository.preferences.appearance.first().offline)"Включён офлайн-режим. Импорт приостановлен"
                     else if(provider=="yandex" && !repository.providers.status.value.yandexConnected)"Подключите Яндекс Музыку в настройках. Импорт приостановлен"
                     else null
-                })
+                },isDuplicate=repository.dao::isTransferDuplicate,
+                resultJournal=playlistTransferResultJournal(repository.context))
         }
     }
 }
@@ -272,8 +340,24 @@ internal class FileCatalogImportJournal(private val file:File):CatalogImportJour
         val next=root.getInt("next")
         if(items.isEmpty() || items.size>CatalogImportController.MAX_ITEMS || next !in 0..items.size)throw SourceFailure("Повреждён сохранённый импорт")
         val accepted=root.getJSONArray("accepted").let {values->(0 until values.length()).map {values.getString(it)}.toSet()}
+        fun indexes(key:String):Set<Int> = root.optJSONArray(key)?.let { rows ->
+            (0 until rows.length()).map(rows::getInt).filter { it in items.indices }.toSet()
+        }.orEmpty()
+        val options=root.optJSONObject("options")?.let {
+            PlaylistTransferOptions(PlaylistTransferTarget.valueOf(it.getString("target")),
+                it.optText("playlist").takeIf(String::isNotBlank),it.optBoolean("deduplicate",true),it.optBoolean("ordered",true))
+        }
+        val pending=root.optJSONObject("pending")?.let {
+            val index=it.getInt("index")
+            if(index !in items.indices)throw SourceFailure("Повреждён сохранённый импорт")
+            PendingPlaylistCommit(index, Track(it.getString("id"),it.getString("title"),it.getString("artist"),
+                it.optText("album"),it.optLong("durationMs"),it.getString("source"),it.optText("sourceId"),
+                it.optText("page"),it.optText("localUri"),it.optText("cover"),addedAt=it.optLong("addedAt"),
+                mimeType=it.optText("mime")))
+        }
         return CatalogImportCheckpoint(root.getString("playlistId"),root.getString("provider"),root.getString("title"),items,next,accepted,
-            root.getInt("unavailable"),root.getLong("createdAt"))
+            root.getInt("unavailable"),root.getLong("createdAt"),options,root.optInt("duplicates"),indexes("missing"),
+            indexes("handled"),root.optBoolean("cancelled"),pending)
     }
     override fun write(checkpoint:CatalogImportCheckpoint) {
         val root=JSONObject().put("version",1).put("playlistId",checkpoint.playlistId).put("provider",checkpoint.provider)
@@ -283,6 +367,18 @@ internal class FileCatalogImportJournal(private val file:File):CatalogImportJour
                     .put("artists",JSONArray(item.artists)).put("album",item.album).put("durationMs",item.durationMs)
                     .put("coverUrl",item.coverUrl).put("pageUrl",item.pageUrl))}
             })
+        checkpoint.options?.let {
+            root.put("options",JSONObject().put("target",it.target.name).put("playlist",it.playlistId)
+                .put("deduplicate",it.skipDuplicates).put("ordered",it.preserveOrder))
+        }
+        root.put("duplicates",checkpoint.duplicates).put("missing",JSONArray(checkpoint.missing.toList()))
+            .put("handled",JSONArray(checkpoint.handled.toList())).put("cancelled",checkpoint.cancelled)
+        checkpoint.pending?.let { (index, track) ->
+            root.put("pending",JSONObject().put("index",index).put("id",track.id).put("title",track.title)
+                .put("artist",track.artist).put("album",track.album).put("durationMs",track.durationMs)
+                .put("source",track.source).put("sourceId",track.sourceId).put("page",track.sourceUrl)
+                .put("localUri",track.localUri).put("cover",track.coverUrl).put("addedAt",track.addedAt).put("mime",track.mimeType))
+        }
         val bytes=root.toString().toByteArray(Charsets.UTF_8)
         if(bytes.size>4*1024*1024)throw SourceFailure("Список слишком большой для сохранения")
         val temporary=File(file.parentFile,file.name+".tmp")

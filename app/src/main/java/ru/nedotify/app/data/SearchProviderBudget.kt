@@ -12,7 +12,7 @@ internal class SearchProviderBudget(private val now: () -> Long = System::curren
     private val cooldowns = ConcurrentHashMap<String, Long>()
 
     suspend fun <T> request(provider: String, load: suspend () -> T): T =
-        providerPermits.getOrPut(provider) { Semaphore(1) }.withPermit {
+        providerPermits.computeIfAbsent(provider) { Semaphore(providerPermitLimit(it)) }.withPermit {
             permits.withPermit {
                 if ((cooldowns[provider] ?: 0) > now()) {
                     throw SourceFailure("Источник временно ограничил поиск", 429)
@@ -22,10 +22,14 @@ internal class SearchProviderBudget(private val now: () -> Long = System::curren
                 } catch (error: SourceFailure) {
                     if (error.requestsDelay()) {
                         val time = now()
-                        cooldowns[provider] = error.retryAfter?.let { retryAfterTime(it, time) } ?: (time + 30_000)
+                        val until = error.retryAfter?.let { retryAfterTime(it, time) } ?: (time + 30_000)
+                        cooldowns.merge(provider, until, ::maxOf)
                     }
                     throw error
                 }
             }
         }
+
+    private fun providerPermitLimit(provider: String): Int =
+        if (provider == "soundcloud") 2 else 1
 }

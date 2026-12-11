@@ -70,6 +70,20 @@ interface MediaHostPolicy {
     /** The `Referer` the source's CDN expects; `null` when the source needs none. */
     fun refererFor(source: String): String?
 
+    /** The `User-Agent` the source's CDN expects for [url]. */
+    fun userAgentFor(source: String, url: HttpUrl): String =
+        if (source == "youtube") YouTubeClientProfile.forMediaUrl(url)?.userAgent ?: MediaUrlPolicy.USER_AGENT
+        else MediaUrlPolicy.USER_AGENT
+
+    /** The `Referer` the source's CDN expects for [url]; `null` when none should be sent. */
+    fun refererFor(source: String, url: HttpUrl): String? =
+        if (source == "youtube") {
+            val profile = YouTubeClientProfile.forMediaUrl(url)
+            if (profile != null) profile.mediaReferer else refererFor(source)
+        } else {
+            refererFor(source)
+        }
+
     /**
      * Whether this source may read this URL.
      *
@@ -155,13 +169,15 @@ object MediaUrlPolicy : MediaHostPolicy {
         ),
         "youtube" to listOf("googlevideo.com", "*.googlevideo.com"),
         "yandex" to listOf("storage.mds.yandex.net", "*.storage.yandex.net", "music.yandex.net", "*.music.yandex.net"),
-        "lmusic" to listOf("lmusic.kz")
+        "lmusic" to listOf("lmusic.kz"),
+        "vk" to listOf("vkuseraudio.net", "*.vkuseraudio.net"),
     )
 
     private val referers: Map<String, String> = mapOf(
         "soundcloud" to "https://soundcloud.com/",
         "youtube" to "https://music.youtube.com/",
-        "yandex" to "https://music.yandex.ru/"
+        "yandex" to "https://music.yandex.ru/",
+        "vk" to "https://vk.com/",
     )
 
     /** The hosts a source may use. */
@@ -188,6 +204,7 @@ object MediaUrlPolicy : MediaHostPolicy {
         if (!url.fragment.isNullOrEmpty()) return null
         if (url.toString().length > MAX_URL_LENGTH) return null
         val source = sourceForHost(url.host)
+        // Intentionally strict per ExtraTrackSourcesTest: lmusic media URLs may not carry query parameters.
         if (source == "lmusic" && (url.query != null || !lmusicAudioPath.matches(url.encodedPath))) return null
         return source
     }

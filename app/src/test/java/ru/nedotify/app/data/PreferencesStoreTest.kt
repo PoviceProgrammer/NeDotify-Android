@@ -330,12 +330,14 @@ class PreferencesStoreTest {
             assertTrue(preferences.appearance.first().offline)
             preferences.accent("violet")
             assertEquals("violet", preferences.appearance.first().accent)
-            preferences.mode("material")
+            preferences.mode("light")
             preferences.accent("mint", systemDark = false)
             assertEquals("light" to "mint", preferences.appearance.first().let { it.mode to it.accent })
-            preferences.mode("artwork")
+            preferences.mode("dark")
             preferences.accent("blue", systemDark = false)
             assertEquals("dark" to "blue", preferences.appearance.first().let { it.mode to it.accent })
+            assertTrue(runCatching { preferences.mode("artwork") }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { preferences.mode("material") }.exceptionOrNull() is IllegalArgumentException)
             preferences.glass(false)
             assertFalse(preferences.appearance.first().glass)
             preferences.background(false)
@@ -440,7 +442,7 @@ class PreferencesStoreTest {
             val preferences = Preferences(settings,
                 diskStore(File(folder.root, "mistyped-queue.preferences_pb"), scope, PreferenceFile.QUEUE, resets),
                 identityFile("mistyped"), resets, scope)
-            assertEquals("the default is used", "artwork", preferences.appearance.first().mode)
+            assertEquals("the default is used", "dark", preferences.appearance.first().mode)
             val reset = resets.pending.value
             assertNotNull("the file is announced", reset)
             assertEquals(PreferenceFile.SETTINGS, reset?.file)
@@ -463,8 +465,24 @@ class PreferencesStoreTest {
                 identityFile("write-failure"), resets, scope)
             val failure = runCatching { preferences.mode("light") }.exceptionOrNull()
             assertNotNull("the failure reaches the caller", failure)
-            assertEquals("the value was not changed", "artwork", preferences.appearance.first().mode)
+            assertEquals("the value was not changed", "dark", preferences.appearance.first().mode)
         } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun legacyRemovedModesReadBackAsDarkWithoutReset() = runBlocking {
+        for (legacy in listOf("artwork", "material", "system")) {
+            val (scope, job) = scope()
+            try {
+                val resets = PreferenceResets()
+                val settings = diskStore(File(folder.root, "legacy-$legacy.preferences_pb"), scope, PreferenceFile.SETTINGS, resets)
+                settings.edit { it[stringPreferencesKey("mode")] = legacy }
+                val preferences = Preferences(settings,
+                    diskStore(File(folder.root, "legacy-$legacy-queue.preferences_pb"), scope, PreferenceFile.QUEUE, resets),
+                    identityFile("legacy-$legacy"), resets, scope)
+                assertEquals("dark", preferences.appearance.first().mode)
+                assertNull(resets.pending.value)
+            } finally { job.cancelAndJoin() }
+        }
     }
 
     /**

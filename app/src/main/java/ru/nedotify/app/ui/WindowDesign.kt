@@ -27,8 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.controls.LocalTopNotifications
@@ -74,13 +73,26 @@ internal fun WindowTheme(
     }
 }
 
+internal val LocalWindowExit = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+internal val LocalWindowClosing = compositionLocalOf { false }
+
 @Composable
-internal fun NeDotifyDialog(onDismiss: () -> Unit, content: @Composable BoxScope.() -> Unit) {
-    // The Branded voice enters with a calm 0.97->1 panel scale; Classic keeps the instant dialog.
-    // Dismissal is deferred behind the exit animation, so Back and scrim taps are always seen through.
-    val animated = LocalUiStyle.current == UiStyle.Branded && !LocalReduceMotion.current
-    var leaving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+internal fun NeDotifyDialog(
+    onDismiss: () -> Unit,
+    dismissEnabled: Boolean = true,
+    animateInClassic: Boolean = false,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val animated = (animateInClassic || LocalUiStyle.current == UiStyle.Branded) && !LocalReduceMotion.current
+    var exitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val state = remember(animated) { MutableTransitionState(!animated) }
+    state.targetState = exitAction == null
+    LaunchedEffect(exitAction, animated) {
+        val action = exitAction ?: return@LaunchedEffect
+        if (animated) snapshotFlow { state.isIdle && !state.currentState }.first { it }
+        action()
+        exitAction = null
+    }
     val duration = DesignTokens.MotionBranded.dialog
     val notifications = LocalTopNotifications.current
     val notificationWindow = remember { Any() }
@@ -88,25 +100,28 @@ internal fun NeDotifyDialog(onDismiss: () -> Unit, content: @Composable BoxScope
         notifications?.dialogs?.add(notificationWindow)
         onDispose { notifications?.dialogs?.remove(notificationWindow) }
     }
-    fun close() {
-        if (!animated) { onDismiss(); return }
-        if (leaving) return
-        leaving = true
-        scope.launch { delay(duration.toLong() + 40); onDismiss() }
+    fun close(action: () -> Unit) {
+        if (!animated) action()
+        else if (exitAction == null) exitAction = action
     }
-    Dialog({ close() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog({ if (dismissEnabled) close(onDismiss) },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         WindowTheme {
-            val state = remember { MutableTransitionState(!animated).apply { targetState = true } }
-            if (leaving) state.targetState = false
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.matchParentSize().clickable(
-                    interactionSource = null, indication = null, enabled = !leaving, onClick = ::close,
+                    interactionSource = null, indication = null, enabled = dismissEnabled && exitAction == null,
+                    onClick = { close(onDismiss) },
                 ).clearAndSetSemantics {})
                 AnimatedVisibility(visibleState = state,
                     enter = fadeIn(tween(duration, easing = LiquidEase)) + scaleIn(tween(duration, easing = LiquidEase), initialScale = .97f),
                     exit = fadeOut(tween(duration, easing = LiquidEase)) + scaleOut(tween(duration, easing = LiquidEase), targetScale = .97f)) {
-                    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
-                        contentAlignment = Alignment.Center, content = content)
+                    CompositionLocalProvider(
+                        LocalWindowExit provides ::close,
+                        LocalWindowClosing provides (exitAction != null),
+                    ) {
+                        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp),
+                            contentAlignment = Alignment.Center, content = content)
+                    }
                 }
                 if (notifications?.dialogs?.lastOrNull() === notificationWindow) {
                     TopNotificationHost(Modifier.align(Alignment.TopCenter))
@@ -132,6 +147,7 @@ internal fun WindowTitle(content: @Composable () -> Unit) {
 }
 
 internal val LocalPrimaryWindowAction = compositionLocalOf { false }
+internal val LocalDismissWindowAction = compositionLocalOf { false }
 
 @Composable
 internal fun WindowAction(
@@ -139,6 +155,7 @@ internal fun WindowAction(
     enabled: Boolean = true,
     primary: Boolean = LocalPrimaryWindowAction.current,
     destructive: Boolean = false,
+    closeOnClick: Boolean = LocalDismissWindowAction.current,
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -155,8 +172,10 @@ internal fun WindowAction(
         primary -> colors.primary
         else -> Color.Transparent
     }
+    val exit = LocalWindowExit.current
+    val click = if (closeOnClick && exit != null) ({ exit(onClick) }) else onClick
     Box(Modifier.heightIn(min = 48.dp).clip(shape).background(background)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+        .clickable(enabled = enabled && !LocalWindowClosing.current, role = Role.Button, onClick = click).padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center) {
         CompositionLocalProvider(LocalContentColor provides foreground) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), content)

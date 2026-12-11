@@ -206,4 +206,44 @@ class MediaHttpTest {
             assertEquals(MediaUrlPolicy.USER_AGENT,server.takeRequest().getHeader("User-Agent"))
         } finally {server.shutdown()}
     }
+
+    @Test fun `youtube media requests align user agent and referer with client profile across redirects`() {
+        val server = MockWebServer(); server.start()
+        val mirror = MockWebServer(); mirror.start()
+        try {
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", mirror.url("/videoplayback?id=1").toString()))
+            mirror.enqueue(MockResponse().setResponseCode(200).setBody("vr-audio"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("ios-audio"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("generic-audio"))
+
+            val client = client(server.url("/") to "youtube", mirror.url("/") to "youtube")
+
+            client.newCall(Request.Builder().url(server.url("/videoplayback?c=ANDROID_VR")).build()).execute().use {
+                assertEquals("vr-audio", it.body?.string())
+            }
+            val vrHop1 = server.takeRequest()
+            val vrHop2 = mirror.takeRequest()
+            assertEquals(YouTubeClientProfile.ANDROID_VR.userAgent, vrHop1.getHeader("User-Agent"))
+            assertNull(vrHop1.getHeader("Referer"))
+            assertEquals(YouTubeClientProfile.ANDROID_VR.userAgent, vrHop2.getHeader("User-Agent"))
+            assertNull(vrHop2.getHeader("Referer"))
+
+            client.newCall(Request.Builder().url(server.url("/videoplayback?c=IOS")).build()).execute().use {
+                assertEquals("ios-audio", it.body?.string())
+            }
+            val iosReq = server.takeRequest()
+            assertEquals(YouTubeClientProfile.IOS.userAgent, iosReq.getHeader("User-Agent"))
+            assertNull(iosReq.getHeader("Referer"))
+
+            client.newCall(Request.Builder().url(server.url("/videoplayback?id=1")).build()).execute().use {
+                assertEquals("generic-audio", it.body?.string())
+            }
+            val genericReq = server.takeRequest()
+            assertEquals(MediaUrlPolicy.USER_AGENT, genericReq.getHeader("User-Agent"))
+            assertEquals("https://music.youtube.com/", genericReq.getHeader("Referer"))
+        } finally {
+            server.shutdown()
+            mirror.shutdown()
+        }
+    }
 }

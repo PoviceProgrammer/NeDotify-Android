@@ -76,7 +76,7 @@ internal fun GalleryApp() {
         activity?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
     }
     val backdrop = remember { HazeState() }
-    NeDotifyTheme(dark = dark, accent = "neutral") {
+    NeDotifyTheme(dark = dark, accent = "neutral", uiStyle = if (branded) UiStyle.Branded else UiStyle.Classic) {
         CompositionLocalProvider(
             LocalUiStyle provides if (branded) UiStyle.Branded else UiStyle.Classic,
             LocalBackdrop provides backdrop,
