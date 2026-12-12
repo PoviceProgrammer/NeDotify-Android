@@ -98,6 +98,20 @@ internal class SmartSearchRanker(rawQuery: String) {
             (listOf(metadata.artist) + creditSeparator.split(metadata.artist)).filter(String::isNotBlank).distinct().take(5)
         } else listOfNotNull(metadata.artist.takeIf(String::isNotBlank))
 
+        if (term.length < 3) {
+            // Short normalized queries keep only the exact paths (title 1000 above,
+            // artist 968, album 964); prefix/phrase/fuzzy matches are noise at this
+            // length. Punctuation-only queries never reach here (empty term above).
+            var exact = Match.NONE
+            for (credit in credits) {
+                if (profile(credit).normalized == term) exact = exact.prefer(Match(968, exact = true))
+            }
+            if (album.normalized.isNotEmpty() && album.normalized != title.normalized && album.normalized == term) {
+                exact = exact.prefer(Match(964, exact = true))
+            }
+            return exact
+        }
+
         // Build artist+title labels for all multi-word queries using both raw and cleaned base titles (AUD-018).
         val baseTitle = cleanedBaseTitle(metadata.title)
         val titleVariants = buildList {

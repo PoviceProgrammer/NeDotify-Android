@@ -22,7 +22,7 @@ internal class ExtraTrackSources(
             catalogue("https://itunes.apple.com/search", "term", query, "results", ::itunesTrack,
                 mapOf("entity" to "song"))
         }
-        "hitmos", "lmusic" -> if (query.length < 3) emptyList() else {
+        "hitmos", "lmusic" -> if (query.trim().length < 2) emptyList() else {
             val url = webOrigins.getValue(source).toHttpUrl().newBuilder().addPathSegment("search")
                 .addQueryParameter("q", query).build()
             parseWebTrackSearch(source, network.getWithoutRedirects(url.toString(), WEB_PAGE_BYTES))

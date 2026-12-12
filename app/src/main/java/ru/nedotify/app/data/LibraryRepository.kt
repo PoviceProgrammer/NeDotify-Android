@@ -221,6 +221,9 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         if (term.isEmpty() || query.length > 200 || query.any { it.isISOControl() && it !in "\r\n\t" })
             throw SourceFailure("Укажите поисковый запрос до 200 символов")
         val online = !offline && !preferences.appearance.first().offline
+        // The online fan runs from two characters; a one-character query is
+        // served by the local library alone (which works from one character).
+        val onlineFan = online && term.length >= 2
         val quality = if (online) audioSettings.settings.first().quality else "high"
         val ranker = SmartSearchRanker(term)
         val verification = ConcurrentHashMap.newKeySet<String>()
@@ -345,7 +348,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         if (cursors.isNotEmpty()) {
             coroutineScope {
                 for (cursor in cursors) launch {
-                    if (!online) return@launch
+                    if (!onlineFan) return@launch
                     val searchPage = primary.firstOrNull { it.first == cursor.provider }?.second ?: return@launch
                     val page = load(cursor.provider, 8_000, true) {
                         searchPage(cursor.query, cursor.kind, cursor.token)
@@ -405,7 +408,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             publishLyricHits(matches)
         } else null
 
-        val raw = if (online) remoteRound(term, sections, initial = true) else emptyList()
+        val raw = if (onlineFan) remoteRound(term, sections, initial = true) else emptyList()
         val localHits = local.await()
         if (originalOnly) return@channelFlow
         if (ranker.hasExactMatch(raw)) probes.toList().joinAll()
@@ -420,7 +423,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             lyricsQueryLooksLikeFragment(term) && SmartSearchText.normalize(term).count { it == ' ' } >= 3) {
             launch { load(null, 22_000, false) { searchOnlineLyrics() } }
         } else null
-        if (online && !ranker.hasStrongMatch(evidence)) {
+        if (onlineFan && !ranker.hasStrongMatch(evidence)) {
             val variants = SmartSearchText.variants(term)
             val repaired = variants.firstOrNull { it.kind == SmartSearchText.VariantKind.KEYBOARD_LAYOUT && it.confidence >= .9 }
             val composed = repaired?.let { variant ->

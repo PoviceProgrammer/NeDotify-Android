@@ -103,6 +103,39 @@ class ExtraTrackSourcesTest {
         assertEquals("Cooldown must block second HTTP request", 1, hits)
     }
 
+    @Test fun `hitmos and lmusic web searches run from two characters`() = runTest {
+        var hits = 0
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            hits++
+            val body = if (chain.request().url.host.contains("hitmos")) {
+                """<div class="track-item"><a class="track-item__title" href="/song/79">Two</a><span class="track-item__artist">Artist</span></div>"""
+            } else {
+                """<div class="c-card-mp3" data-mp3_id="42" data-url="/mp3/two/42/" data-song_name="Two" data-artist_name="Artist"></div>"""
+            }
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("text/html".toMediaType()))
+                .build()
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val sources = ExtraTrackSources(MusicNetwork(http = http), ProviderConnections(store, http))
+
+        assertTrue(sources.search("hitmos", "a").isEmpty())
+        assertTrue(sources.search("lmusic", "a").isEmpty())
+        assertEquals("one-character queries must not reach the network", 0, hits)
+
+        assertEquals(1, sources.search("hitmos", "ab").size)
+        assertEquals(1, sources.search("lmusic", "ab").size)
+        assertEquals(2, hits)
+    }
+
     @Test fun `AUD-035 resolveLMusic wraps slow probe timeout in SourceConnectionFailure`() = runTest {
         val media = OkHttpClient.Builder().addInterceptor { chain ->
             while (!chain.call().isCanceled()) {

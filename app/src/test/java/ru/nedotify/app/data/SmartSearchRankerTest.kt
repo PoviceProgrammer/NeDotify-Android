@@ -215,6 +215,41 @@ class SmartSearchRankerTest {
         assertEquals(listOf(exact), ranker.rank(listOf(other, exact)).filter(ranker::isRelevant))
     }
 
+    @Test fun shortNormalizedQueriesKeepOnlyExactPaths() {
+        val ranker = SmartSearchRanker("ab")
+        assertEquals(1000, ranker.score("AB", "Someone"))
+        assertEquals(968, ranker.score("Song", "AB"))
+        assertEquals(964, ranker.score("Song", "Someone", "AB"))
+        // Prefix and phrase matches are not enough below three normalized characters.
+        assertEquals(0, ranker.score("Abba Song Ab", "Someone"))
+        assertEquals(0, ranker.score("Abacus", "Someone"))
+        assertFalse(ranker.isRelevant(recording("prefix", "Abba Song Ab", "Someone")))
+
+        val single = SmartSearchRanker("a")
+        assertEquals(1000, single.score("A", "Someone"))
+        assertEquals(0, single.score("A B", "Someone"))
+        assertEquals(968, single.score("Song", "A"))
+    }
+
+    @Test fun punctuationQueriesStillRankThroughStyledAndCompatiblePaths() {
+        // P!nk folds to the styled form "pink"; 10:13 keeps its digits as an exact title.
+        val pink = recording("pink", "Pink", "Someone")
+        val pinkRanker = SmartSearchRanker("P!nk")
+        assertTrue(pinkRanker.isRelevant(pink))
+        assertEquals(pink, pinkRanker.rank(listOf(recording("other", "Plain Title", "Someone"), pink)).first())
+
+        val timed = recording("timed", "10:13", "Someone")
+        val timedRanker = SmartSearchRanker("10:13")
+        assertEquals(1000, timedRanker.score(timed))
+        assertEquals(timed, timedRanker.rank(listOf(recording("other2", "10:12", "Someone"), timed)).first())
+
+        // "!!!" has an empty normalized form and uses the compatible-text path.
+        val bang = recording("bang", "!!!", "Artist")
+        val bangRanker = SmartSearchRanker("!!!")
+        assertEquals(1000, bangRanker.score(bang))
+        assertTrue(bangRanker.isRelevant(bang))
+    }
+
     private fun recording(id: String, title: String, artist: String, source: String = "soundcloud") =
         MusicSearchHit.Recording(Track("$source:$id", title, artist, album = "First Release", durationMs = 221_000,
             source = source, sourceId = id))
