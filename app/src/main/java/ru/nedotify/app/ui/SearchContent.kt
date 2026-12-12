@@ -17,7 +17,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +78,13 @@ fun LiquidSearchContent(
     listState: LazyListState = rememberLazyListState(),
     trackRow: (@Composable (Track, List<Track>, Boolean, String?, () -> Unit) -> Unit)? = null,
 ) {
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    if (confirmClearHistory) LiquidAlertDialog(onDismissRequest = { confirmClearHistory = false },
+        title = { Text("Очистить историю поиска?") },
+        text = { Text("Сохранённые поисковые запросы будут удалены с этого устройства.") },
+        confirmButton = { WindowAction({ confirmClearHistory = false; actions.clearHistory() }, closeOnClick = true) { Text("Очистить") } },
+        dismissButton = { WindowAction({ confirmClearHistory = false }) { Text("Отмена") } })
+
     val groups = remember(state.result.hits) { state.result.hits.groupBy { it.section } }
     val queue = remember(state.result.hits) {
         state.result.hits.filterIsInstance<MusicSearchHit.Recording>()
@@ -160,7 +170,7 @@ fun LiquidSearchContent(
                 SearchHint(if (state.offline) "Введите слова песни. Офлайн доступны тексты из кэша."
                     else "Введите несколько слов, которые помните из песни.")
             } else if (state.query.isBlank() && state.section == null) {
-                searchLanding(state, actions, cover)
+                searchLanding(state, actions, cover) { confirmClearHistory = true }
             } else {
                 val hits = if (state.section == null) state.result.hits else groups[state.section].orEmpty()
                 item(key = "search-suggestion") {
@@ -338,9 +348,10 @@ private fun LazyListScope.searchLanding(
     state: LiquidSearchState,
     actions: LiquidSearchActions,
     cover: @Composable (String, Modifier) -> Unit,
+    onClearHistoryRequest: () -> Unit,
 ) {
     if (state.history.isNotEmpty()) item(key = "history-heading") {
-        LiquidSectionHeading("Недавно искали", "Очистить", actions.clearHistory)
+        LiquidSectionHeading("Недавно искали", "Очистить", onClearHistoryRequest)
     }
     items(state.history, key = { "history:$it" }) { query ->
         Row(liquidItemMotion().fillMaxWidth().heightIn(min = 52.dp),
