@@ -116,6 +116,16 @@ class ProviderConnectionsTest {
             assertEquals("Bearer new-access",server.takeRequest(2,TimeUnit.SECONDS)!!.getHeader("Authorization"))
         }
     }
+    @Test fun `spotify search fails on a response without tracks items but accepts an empty list`()=runBlocking {
+        MockWebServer().use {server->server.start();val session=connection(server,loggedInStore())
+            server.enqueue(MockResponse().setBody("""{}"""))
+            try {session.spotify.search("music");fail()}catch(_:SourceFailure){}
+            server.enqueue(MockResponse().setBody("""{"tracks":{}}"""))
+            try {session.spotify.search("music");fail()}catch(_:SourceFailure){}
+            server.enqueue(MockResponse().setBody("""{"tracks":{"items":[]}}"""))
+            assertTrue(session.spotify.search("music").isEmpty())
+        }
+    }
     @Test fun `invalid refresh disconnects and server secrets never reach error state`()=runBlocking {
         MockWebServer().use {server->server.start();val store=loggedInStore(0);val session=connection(server,store)
             server.enqueue(MockResponse().setResponseCode(400).setBody("refresh-secret private-account"))
@@ -565,6 +575,7 @@ class ProviderConnectionsTest {
             server.dispatcher=object:okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request:okhttp3.mockwebserver.RecordedRequest):MockResponse {
                     if(request.path=="/token"){refresh.countDown();release.await(5,TimeUnit.SECONDS);return MockResponse().setBody(tokenJson("new-access"))}
+                    if(request.path?.startsWith("/spotify/search")==true)return MockResponse().setBody("""{"tracks":{"items":[]}}""")
                     return MockResponse().setBody("""{"result":{}}""")
                 }
             }

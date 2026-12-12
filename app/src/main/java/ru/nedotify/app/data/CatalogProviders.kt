@@ -105,7 +105,9 @@ class SpotifyCatalog(private val connections:ProviderConnections) {
     suspend fun search(query:String):List<CatalogTrack> = withContext(Dispatchers.IO) {
         if(query.isBlank())return@withContext emptyList()
         val root=connections.get("spotify","search",mapOf("q" to query.trim().take(200),"type" to "track","limit" to "10"))
-        return@withContext root.optJSONObject("tracks")?.optJSONArray("items")?.objects().orEmpty().mapNotNull(CatalogParsers::spotifyTrack)
+        val items=root.optJSONObject("tracks")?.optJSONArray("items")
+            ?:throw SourceFailure("Источник вернул некорректный ответ поиска")
+        return@withContext items.objects().mapNotNull(CatalogParsers::spotifyTrack)
     }
     suspend fun playlists():List<CatalogPlaylist> = playlistsCollection(allowPartial = false).items
     suspend fun playlistsCollection(allowPartial: Boolean = false): CatalogCollection<CatalogPlaylist> = withContext(Dispatchers.IO) {
