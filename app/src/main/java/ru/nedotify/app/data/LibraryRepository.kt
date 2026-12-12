@@ -27,6 +27,40 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private val searchWhitespace = Regex("\\s+")
 
+/**
+ * Builds the second-round alternative queries in priority order
+ * (suggested -> keyboard-repair -> composed -> transliteration variants -> other variants),
+ * capped at three. A transliteration variant is always guaranteed a slot: when the
+ * first three slots are taken by higher-priority alternatives, the last slot is
+ * reserved for the first transliteration instead of the third priority entry.
+ */
+internal fun secondRoundAlternatives(
+    term: String,
+    suggested: String?,
+    repaired: String?,
+    composed: String?,
+    variants: List<SmartSearchText.Variant>,
+): List<String> {
+    val normalizedTerm = SmartSearchText.normalize(term)
+    val transliterations = variants
+        .filter { it.kind == SmartSearchText.VariantKind.TRANSLITERATION }
+        .map { it.text }
+    val ordered = (listOfNotNull(suggested, repaired, composed) + transliterations + variants.map { it.text })
+        .distinctBy(SmartSearchText::normalize)
+        .filter { SmartSearchText.normalize(it) != normalizedTerm }
+    val selected = ordered.take(3).toMutableList()
+    val selectedNormalized = selected.map(SmartSearchText::normalize)
+    val missingTransliteration = if (transliterations.any { SmartSearchText.normalize(it) in selectedNormalized }) {
+        null
+    } else {
+        transliterations.firstOrNull { SmartSearchText.normalize(it) != normalizedTerm }
+    }
+    if (missingTransliteration != null) {
+        if (selected.size < 3) selected.add(missingTransliteration) else selected[selected.lastIndex] = missingTransliteration
+    }
+    return selected
+}
+
 class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:Preferences,val network:MusicNetwork) {
     val audioSettings=AudioSettingsStore(context)
     val providers=ProviderConnections(context,network.http)
@@ -431,10 +465,13 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                     it.kind in setOf(SmartSearchText.VariantKind.ALIAS, SmartSearchText.VariantKind.TRANSLITERATION)
                 }?.text
             }
-            val alternatives = (listOfNotNull(ranker.suggestedQuery(evidence), repaired?.text, composed) + variants.map { it.text })
-                .distinctBy(SmartSearchText::normalize)
-                .filter { SmartSearchText.normalize(it) != SmartSearchText.normalize(term) }
-                .take(2)
+            val alternatives = secondRoundAlternatives(
+                term = term,
+                suggested = ranker.suggestedQuery(evidence),
+                repaired = repaired?.text,
+                composed = composed,
+                variants = variants,
+            )
             for ((index, alternative) in alternatives.withIndex()) {
                 val kinds = if (index == 0) sections else listOf(null)
                 remoteRound(alternative, kinds, initial = false)
