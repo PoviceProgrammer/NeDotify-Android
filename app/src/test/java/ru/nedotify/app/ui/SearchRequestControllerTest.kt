@@ -35,9 +35,10 @@ class SearchRequestControllerTest {
         fetchLocal: (suspend (String, Boolean, Boolean) -> List<MusicSearchHit>)? = null,
         fetchMore: ((String, Boolean, Boolean, List<SearchCursor>) -> Flow<SearchBatch>)? = null,
         fetchLyrics: ((String, Boolean) -> Flow<SearchBatch>)? = null,
+        libraryDebounceMs: Long = 0,
     ) = SearchRequestController(backgroundScope, savedState, fetch, offline, debounceMs, libraryChanges,
         rankingDispatcher = StandardTestDispatcher(testScheduler), fetchLocal = fetchLocal, fetchMore = fetchMore,
-        fetchLyrics = fetchLyrics)
+        fetchLyrics = fetchLyrics, libraryDebounceMs = libraryDebounceMs)
 
     @Test fun lyricsCategoryCancelsOldQueriesAndKeepsItsOwnCache() = runTest {
         val savedState = SavedStateHandle()
@@ -255,6 +256,36 @@ class SearchRequestControllerTest {
         assertEquals(listOf(remote), controller.state.value.hits)
         assertFalse(controller.state.value.busy)
         assertEquals(2, fetches)
+    }
+
+    @Test fun libraryChangesBurstIsDebouncedIntoOneLocalRefresh() = runTest {
+        val changes = MutableSharedFlow<Unit>()
+        val imported = recording("imported")
+        var fetches = 0
+        var results = emptyList<MusicSearchHit>()
+        val controller = controller(SavedStateHandle(), { _, _, _ ->
+            flowOf(SearchBatch.Results(listOf(recording("remote"))))
+        }, debounceMs = 0, libraryChanges = changes, libraryDebounceMs = 400,
+            fetchLocal = { _, _, _ -> fetches++; results })
+        controller.onActive(true)
+        controller.submit("track")
+        runCurrent()
+        assertEquals(0, fetches)
+
+        results = listOf(imported)
+        changes.emit(Unit)
+        advanceTimeBy(100)
+        changes.emit(Unit)
+        advanceTimeBy(100)
+        changes.emit(Unit)
+        advanceTimeBy(399)
+        runCurrent()
+        assertEquals("burst must not refresh before the quiet window ends", 0, fetches)
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(1, fetches)
+        assertTrue(controller.state.value.hits.contains(imported))
     }
 
     @Test fun sectionPaginationKeepsOtherResultsAndConsumesProviderCursors() = runTest {

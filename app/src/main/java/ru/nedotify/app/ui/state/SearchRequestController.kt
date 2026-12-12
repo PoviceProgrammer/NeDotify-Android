@@ -4,6 +4,7 @@ import androidx.collection.LruCache
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlin.time.Duration.Companion.milliseconds
 import ru.nedotify.app.data.MusicSearchHit
 import ru.nedotify.app.data.SearchBatch
 import ru.nedotify.app.data.SearchCursor
@@ -13,6 +14,7 @@ import ru.nedotify.app.data.searchSection
 import ru.nedotify.app.ui.SearchState
 
 /** Keeps the query and completed results across navigation within the search stack. */
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 internal class SearchRequestController(
     private val scope: CoroutineScope,
     private val savedState: SavedStateHandle,
@@ -24,6 +26,7 @@ internal class SearchRequestController(
     private val fetchMore: ((String, Boolean, Boolean, List<SearchCursor>) -> Flow<SearchBatch>)? = null,
     private val fetchLocal: (suspend (String, Boolean, Boolean) -> List<MusicSearchHit>)? = null,
     private val fetchLyrics: ((String, Boolean) -> Flow<SearchBatch>)? = null,
+    private val libraryDebounceMs: Long = 400,
 ) {
     val query = savedState.getStateFlow("query", "")
     val lyricsOnly = if (fetchLyrics == null) MutableStateFlow(false).asStateFlow()
@@ -64,7 +67,9 @@ internal class SearchRequestController(
             }
         }
         scope.launch {
-            libraryChanges.collect {
+            // Listening-history and library writes can burst; coalesce them so a
+            // burst triggers one local refresh instead of a full search per write.
+            libraryChanges.debounce(libraryDebounceMs.milliseconds).collect {
                 completed.evictAll()
                 val current = session ?: return@collect
                 if (!active) return@collect
