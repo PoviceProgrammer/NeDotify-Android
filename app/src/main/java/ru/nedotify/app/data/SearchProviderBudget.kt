@@ -3,6 +3,7 @@ package ru.nedotify.app.data
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import ru.nedotify.app.downloads.retryAfterTime
 
 /** Shared across search requests so a quick edit cannot bypass a provider's Retry-After. */
@@ -11,7 +12,17 @@ internal class SearchProviderBudget(private val now: () -> Long = System::curren
     private val providerPermits = ConcurrentHashMap<String, Semaphore>()
     private val cooldowns = ConcurrentHashMap<String, Long>()
 
-    suspend fun <T> request(provider: String, load: suspend () -> T): T =
+    suspend fun <T> request(provider: String, load: suspend () -> T): T = withPermits(provider, load)
+
+    /**
+     * [timeoutMs] bounds the whole request, including waiting for a provider permit,
+     * so queued sections of a single-permit provider cannot stack their timeouts.
+     * Cancellation (including timeout) releases any held permit via [withPermit].
+     */
+    suspend fun <T> request(provider: String, timeoutMs: Long, load: suspend () -> T): T =
+        withTimeout(timeoutMs) { withPermits(provider, load) }
+
+    private suspend fun <T> withPermits(provider: String, load: suspend () -> T): T =
         providerPermits.computeIfAbsent(provider) { Semaphore(providerPermitLimit(it)) }.withPermit {
             permits.withPermit {
                 if ((cooldowns[provider] ?: 0) > now()) {

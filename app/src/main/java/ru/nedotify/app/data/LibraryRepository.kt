@@ -237,7 +237,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             request: suspend () -> T,
         ): T? = try {
             if (provider == null) withTimeout(timeout) { request() }
-            else searchProviderBudget.request(provider) { withTimeout(timeout) { request() } }
+            else searchProviderBudget.request(provider, timeout) { request() }
         } catch (_: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             if (reportFailure) send(SearchBatch.Unavailable)
