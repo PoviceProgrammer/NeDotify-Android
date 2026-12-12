@@ -55,7 +55,10 @@ internal object SmartSearchText {
 
     // A few official spellings are ambiguous even after transliteration.
     private val officialSpellings = mapOf(
-        listOf("медкид", "мадкид", "мед кид", "мад кид") to "madk1d",
+        listOf(
+            "медкид", "мадкид", "мед кид", "мад кид",
+            "medkid", "madkid", "med kid", "mad kid",
+        ) to "madk1d",
         listOf("плейбой карти", "плэйбой карти") to "Playboi Carti",
         listOf("скриптонит") to "Scriptonite",
         listOf("зе викенд", "зе уикенд", "зэ уикенд") to "The Weeknd",

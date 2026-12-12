@@ -204,9 +204,16 @@ internal class SmartSearchRanker(rawQuery: String) {
         if (label.compact == query.compact && query.compact.length >= 3) return Match(960, suggestion = display)
         if (label.styled == query.styled && query.styled.length >= 4) return Match(938, suggestion = display)
         if (query.compact.length >= 4) {
+            // Transliteration phonetic matches get the variant score only across
+            // scripts. Within one script the calibrated phonetic block below
+            // already scores them (875), and raising them here would break the
+            // ambiguity margin between close corrections (e.g. Lunna/Luna/Lunda).
+            val differentScript = term.any { it in 'а'..'я' } != name.any { it in 'а'..'я' }
             variants.firstOrNull { (variant, _, kind) ->
                 variant.normalized == name || variant.compact == label.compact ||
-                    kind == SmartSearchText.VariantKind.KEYBOARD_LAYOUT && variant.phonetic.any(label.phonetic::contains)
+                    kind == SmartSearchText.VariantKind.KEYBOARD_LAYOUT && variant.phonetic.any(label.phonetic::contains) ||
+                    kind == SmartSearchText.VariantKind.TRANSLITERATION && differentScript &&
+                    variant.phonetic.any(label.phonetic::contains)
             }?.let { (_, confidence) -> return Match(890 + (confidence * 55).toInt(), suggestion = display) }
         }
         if (query.compact.length >= 4 && label.phonetic.any(query.phonetic::contains)) {

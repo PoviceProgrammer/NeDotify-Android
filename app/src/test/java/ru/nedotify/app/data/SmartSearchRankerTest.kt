@@ -190,6 +190,22 @@ class SmartSearchRankerTest {
         assertEquals(listOf(studio, live), ranker.rank(listOf(live, studio)))
     }
 
+    @Test fun latinMedkidSpellingsRankMadk1dAbove900WithoutRegressingCyrillic() {
+        val madk1d = artist("madk1d", "madk1d")
+        val distractor = artist("medkit", "Medkit Boys")
+        for (query in listOf("medkid", "madkid", "med kid", "mad kid", "медкид")) {
+            val ranker = SmartSearchRanker(query)
+            assertTrue("$query must score madk1d above 900", ranker.score(madk1d) > 900)
+            assertEquals(query, madk1d, ranker.rank(listOf(distractor, madk1d)).first())
+        }
+    }
+
+    @Test fun transliterationVariantMatchesAcrossScriptsAbove900() {
+        val cyrillic = artist("miyagi-cy", "Мияги")
+        assertTrue(SmartSearchRanker("miyagi").score(cyrillic) > 900)
+        assertTrue(SmartSearchRanker("мияги").score(artist("miyagi-la", "Miyagi")) > 900)
+    }
+
     @Test fun aud048PunctuationQueryStillRanksMatchingSymbolTracks() {
         val exact = recording("bang", "!!!", "Artist")
         val other = recording("plain", "Normal Title", "Artist")
