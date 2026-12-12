@@ -165,7 +165,13 @@ internal class SmartSearchRanker(rawQuery: String) {
                 }
             }
         }
-        return best
+        // An alternate edition (remix/cover/sped up/...) must not outrank the
+        // original when the query does not ask for that edition. Per-tag:
+        // a tag present in the query disables the penalty for that tag only.
+        // Exact title/label matches above already imply the tag is in the query.
+        return if (CatalogVersionTags.hasUnrequestedPenalized(title.normalized, term)) {
+            best.penalize(VERSION_PENALTY)
+        } else best
     }
 
     private fun matchWord(queryWord: String, candidateWord: String): Int {
@@ -378,6 +384,7 @@ internal class SmartSearchRanker(rawQuery: String) {
 
     companion object {
         const val RELEVANT = 670
+        private const val VERSION_PENALTY = 120
         private const val STRONG = 900
         private const val CORRECTION = 825
         private val creditSeparator = Regex("(?i)\\s*(?:,|&|;|\\b(?:feat|ft)\\.?\\s+|\\s+x\\s+)\\s*")

@@ -139,6 +139,57 @@ class SmartSearchRankerTest {
         assertTrue(deduped.any { (it as? MusicSearchHit.Recording)?.track?.id == acoustic.track.id })
     }
 
+    @Test fun alternateEditionsRankBelowTheOriginalWhenTheQueryDoesNotAskForThem() {
+        val original = recording("original", "Neon Sky", "Mirea Dawn")
+        val versions = listOf(
+            recording("sped", "Neon Sky (Sped Up)", "Mirea Dawn"),
+            recording("cover", "Neon Sky (Cover)", "Mirea Dawn"),
+            recording("remix", "Neon Sky (Volt Remix)", "Mirea Dawn"),
+            recording("karaoke", "Neon Sky (Karaoke)", "Mirea Dawn"),
+            recording("acoustic", "Neon Sky (Acoustic)", "Mirea Dawn"),
+            recording("live", "Neon Sky (Live)", "Mirea Dawn"),
+            recording("nightcore", "Neon Sky (Nightcore)", "Mirea Dawn"),
+            recording("reverb", "Neon Sky (Reverb)", "Mirea Dawn"),
+        )
+        val ranker = SmartSearchRanker("Neon Sky")
+        val ranked = ranker.rank(versions + original)
+        assertEquals(original, ranked.first())
+        for (version in versions) {
+            assertTrue(
+                "${version.track.title} must stay well below the original",
+                ranker.score(original) - ranker.score(version) >= 80,
+            )
+        }
+    }
+
+    @Test fun russianAlternateEditionTagsArePenalizedToo() {
+        val original = recording("original", "Тишина", "Mirea Dawn")
+        val sped = recording("sped", "Тишина (Ускоренная)", "Mirea Dawn")
+        val slowed = recording("slowed", "Тишина (Замедленная)", "Mirea Dawn")
+        val ranker = SmartSearchRanker("Тишина")
+        assertEquals(original, ranker.rank(listOf(sped, slowed, original)).first())
+        assertTrue(ranker.score(original) - ranker.score(sped) >= 80)
+        assertTrue(ranker.score(original) - ranker.score(slowed) >= 80)
+    }
+
+    @Test fun explicitRemixQueryStillRanksTheRemixFirst() {
+        val original = recording("original", "Tin Witness", "Hollow Cabin")
+        val remix = recording("remix", "Tin Witness (Volt Remix)", "Hollow Cabin")
+        assertEquals(remix, rankMusicSearch("tin witness volt remix", listOf(original, remix)).first())
+        assertEquals(remix, rankMusicSearch("Hollow Cabin Tin Witness Remix", listOf(original, remix)).first())
+    }
+
+    @Test fun liveAsPartOfTheOfficialTitleDoesNotKillTheTrack() {
+        val live = recording("live", "Atlas Nocturne (Live)", "Naoko Sun")
+        val studio = recording("studio", "Atlas Nocturne", "Naoko Sun")
+        // Asked for explicitly, the live edition is an exact title match.
+        assertEquals(live, rankMusicSearch("atlas nocturne live", listOf(studio, live)).first())
+        // Without the tag it stays relevant and visible, just below the studio original.
+        val ranker = SmartSearchRanker("Atlas Nocturne")
+        assertTrue(ranker.isRelevant(live))
+        assertEquals(listOf(studio, live), ranker.rank(listOf(live, studio)))
+    }
+
     @Test fun aud048PunctuationQueryStillRanksMatchingSymbolTracks() {
         val exact = recording("bang", "!!!", "Artist")
         val other = recording("plain", "Normal Title", "Artist")

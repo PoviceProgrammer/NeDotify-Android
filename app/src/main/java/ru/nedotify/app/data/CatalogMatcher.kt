@@ -9,6 +9,46 @@ import kotlin.coroutines.coroutineContext
 
 data class CatalogMatch(val track:Track,val confidence:Double)
 
+/**
+ * Single source for alternate-edition tags, shared by catalog matching and
+ * search ranking so the two cannot drift apart. A trailing `*` in a tag means
+ * "any word starting with this prefix" (used for Russian inflections).
+ */
+internal object CatalogVersionTags {
+    val remix = listOf("remix", "ремикс")
+    val live = listOf("live", "концерт", "концертн*")
+    val acoustic = listOf("acoustic", "акустика", "акустическ*")
+    val instrumental = listOf("instrumental", "инструментал", "инструментальн*", "минус", "минусовк*")
+    val karaoke = listOf("karaoke", "караоке")
+    val cover = listOf("cover", "кавер")
+    val spedUp = listOf("sped up", "speed up", "ускоренн*")
+    val slowed = listOf("slowed", "замедленн*")
+    val nightcore = listOf("nightcore")
+    val reverb = listOf("reverb")
+
+    /** Editions that should not outrank the original when the query does not ask for them. */
+    val penalizedGroups = listOf(remix, cover, spedUp, slowed, nightcore, karaoke, live, acoustic, instrumental, reverb)
+
+    /** Every alternate-edition group catalog matching distinguishes. */
+    val all = listOf(
+        remix, live, acoustic, instrumental, karaoke, cover, spedUp, slowed,
+        listOf("remaster", "remastered"), nightcore, listOf("vip"),
+        listOf("bootleg"), reverb, listOf("8d"), listOf("bass boosted"), listOf("mashup"),
+        listOf("edit"), listOf("acapella", "a cappella", "acappella"),
+        listOf("demo", "демо"), listOf("extended", "расширен*"), listOf("lofi", "lo fi"),
+        listOf("unplugged"), listOf("rework"),
+    )
+
+    fun has(normalized: String, tags: List<String>): Boolean = tags.any { tag ->
+        if (tag.endsWith('*')) normalized.split(' ').any { it.startsWith(tag.dropLast(1)) }
+        else " $tag " in " $normalized "
+    }
+
+    /** True when [normalizedTitle] carries a penalized tag that [normalizedQuery] does not ask for. */
+    fun hasUnrequestedPenalized(normalizedTitle: String, normalizedQuery: String): Boolean =
+        penalizedGroups.any { tags -> has(normalizedTitle, tags) && !has(normalizedQuery, tags) }
+}
+
 /** A catalog entry is not audio. Only a separately identified, sufficiently close provider track is playable. */
 object CatalogMatcher {
     private val releaseCredit = Regex("(?i)\\s+\\[NCS Release]\\s*$")
@@ -19,16 +59,9 @@ object CatalogMatcher {
     private val embeddedArtistSeparator = Regex("""\s+[-–—|]\s+|\s*:\s+""")
     private val embeddedArtistCollaborators = Regex("(?i)\\s*(?:,|;|&|\\bfeat(?:uring)?\\.?\\s+|\\bft\\.?\\s+)\\s*")
     private val guestCredit = Regex("""(?i)\s*(?:\((?:feat(?:uring)?|ft)\.?\s+([^()]+)\)|\[(?:feat(?:uring)?|ft)\.?\s+([^\[\]]+)])\s*$""")
-    private val remix = listOf("remix", "ремикс")
+    private val remix = CatalogVersionTags.remix
     private val versionSuffix = Regex("""\s*(?:\(([^()]+)\)|\[([^\[\]]+)]|\s+[-–—|]\s+([^()\[\]]+))\s*$""")
-    private val versions=listOf(remix,listOf("live","концерт","концертн*"),
-        listOf("acoustic","акустика","акустическ*"),listOf("instrumental","инструментал","инструментальн*","минус","минусовк*"),
-        listOf("karaoke","караоке"),listOf("cover","кавер"),listOf("sped up","speed up","ускоренн*"),
-        listOf("slowed","замедленн*"),listOf("remaster","remastered"),listOf("nightcore"),listOf("vip"),
-        listOf("bootleg"),listOf("reverb"),listOf("8d"),listOf("bass boosted"),listOf("mashup"),
-        listOf("edit"),listOf("acapella","a cappella","acappella"),
-        listOf("demo","демо"),listOf("extended","расширен*"),listOf("lofi","lo fi"),
-        listOf("unplugged"),listOf("rework"))
+    private val versions = CatalogVersionTags.all
     private val shortLengthMarkers = listOf(
         "intro", "interlude", "outro", "skit", "snippet", "jingle",
         "интро", "интерлюдия", "аутро", "скит",
@@ -54,10 +87,7 @@ object CatalogMatcher {
             value=next
         }
     }
-    private fun hasVersion(value: String, tags: List<String>): Boolean = tags.any { tag ->
-        if (tag.endsWith('*')) value.split(' ').any { it.startsWith(tag.dropLast(1)) }
-        else " $tag " in " $value "
-    }
+    private fun hasVersion(value: String, tags: List<String>): Boolean = CatalogVersionTags.has(value, tags)
     private fun remixCredit(title: String): String? {
         var remaining = title
         while (true) {
