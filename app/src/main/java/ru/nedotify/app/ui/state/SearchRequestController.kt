@@ -172,10 +172,15 @@ internal class SearchRequestController(
         waitingForDebounce = !immediate
         val current = Session(key)
         session = current
-        update(current, SearchState(busy = true))
+        // Do not publish an empty busy state before the debounce elapses (or, for an
+        // immediate request, before the fetch starts): the previous session's rows
+        // stay on screen until this session's first batch replaces them. The busy
+        // state published after the debounce carries those rows along.
+        current.state = SearchState(busy = true, hits = output.value.hits)
         pending = scope.launch {
             if (!immediate) delay(debounceMs)
             waitingForDebounce = false
+            if (session === current) update(current, current.state)
             val batches = if (key.lyricsOnly) checkNotNull(fetchLyrics)(key.query, key.offline)
                 else fetch(key.query, key.offline, key.originalOnly)
             collect(current, batches)
@@ -236,7 +241,11 @@ internal class SearchRequestController(
             currentCoroutineContext().ensureActive()
             if (token == generation) {
                 val message = error.message ?: "Ошибка поиска"
-                val settled = current.state.copy(busy = false)
+                // Carried-over rows from the previous query are not this session's
+                // results: a failure before its first batch clears them as an error.
+                val settled = current.state.copy(busy = false,
+                    hits = if (!append && current.local.isEmpty() && current.remote.isEmpty()) emptyList()
+                        else current.state.hits)
                 current.remoteFailed = true
                 update(current, if (settled.hits.isEmpty() && !append) settled.copy(error = message)
                     else settled.copy(warning = message))

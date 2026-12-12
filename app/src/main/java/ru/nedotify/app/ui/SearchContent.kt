@@ -227,7 +227,9 @@ fun LiquidSearchContent(
                 item(key = "status") {
                     val status = when {
                         state.result.error != null -> SearchStatus.Error(state.result.error)
-                        state.result.busy -> SearchStatus.Loading
+                        // Skeleton only when there is nothing to show yet; while refining
+                        // a query the previous rows stay visible during the search.
+                        state.result.busy && hits.isEmpty() -> SearchStatus.Loading
                         hits.isEmpty() && (if (state.section == null) state.result.moreSections.isEmpty()
                             else state.section !in state.result.moreSections) -> SearchStatus.Empty(state.section == null)
                         else -> null

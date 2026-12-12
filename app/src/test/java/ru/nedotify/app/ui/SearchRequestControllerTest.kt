@@ -280,6 +280,39 @@ class SearchRequestControllerTest {
         assertTrue(controller.state.value.moreSections.isEmpty())
     }
 
+    @Test fun refiningAQueryKeepsPreviousHitsUntilTheFirstBatchOfTheNewSession() = runTest {
+        val releaseSecond = CompletableDeferred<Unit>()
+        val controller = controller(SavedStateHandle(), { query, _, _ ->
+            flow {
+                if (query != "ocean") releaseSecond.await()
+                emit(SearchBatch.Results(listOf(recording(query))))
+            }
+        })
+        controller.onActive(true)
+        controller.submit("ocean")
+        runCurrent()
+        assertEquals(listOf(recording("ocean")), controller.state.value.hits)
+        assertFalse(controller.state.value.busy)
+
+        controller.setQuery("ocean waves")
+        runCurrent()
+        // Before the debounce elapses no empty busy state is published.
+        assertEquals(listOf(recording("ocean")), controller.state.value.hits)
+        assertFalse(controller.state.value.busy)
+
+        advanceTimeBy(350)
+        runCurrent()
+        // Debounce elapsed and the fetch is in flight, but its first batch has not
+        // arrived yet: the previous rows are still shown (now as busy).
+        assertEquals(listOf(recording("ocean")), controller.state.value.hits)
+        assertTrue(controller.state.value.busy)
+
+        releaseSecond.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(recording("ocean waves")), controller.state.value.hits)
+        assertFalse(controller.state.value.busy)
+    }
+
     @Test fun failedAndEmptySearchesRemainDistinctAndRetryKeepsTheQuery() = runTest {
         var fail = true
         val controller = controller(SavedStateHandle(), { _, _, _ ->

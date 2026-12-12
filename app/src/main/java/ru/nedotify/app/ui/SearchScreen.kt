@@ -5,7 +5,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -50,15 +49,8 @@ fun SearchScreen(
             track.localUri.isNotBlank() || downloadStates[track.id] == "complete" || !offline && track.source != "local"
         }.sortedByDescending { it.favorite }.distinctBy { it.id }.take(4).toList()
     }
-    val normalizedQuery = query.trim()
-    val reducedMotion = LocalReduceMotion.current
-    var previousQuery by rememberSaveable { mutableStateOf(normalizedQuery) }
-    LaunchedEffect(normalizedQuery) {
-        if (previousQuery != normalizedQuery) {
-            previousQuery = normalizedQuery
-            if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0)
-        }
-    }
+    // No scroll-to-top on every query change: refinements keep the user's position
+    // and the previous rows until the new session's first batch arrives.
     fun closeKeyboard() {
         focus.clearFocus()
         keyboard?.hide()
