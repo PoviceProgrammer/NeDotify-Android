@@ -76,4 +76,53 @@ class ListeningHistoryTest {
         assertTrue(records.last().selectedByUser)
         assertEquals(5_000L,records.last().listenedMs)
     }
+
+    @Test fun `wave session IDs survive route changes and ordinary sessions have no wave prefix`() {
+        val history = ListeningHistory({ 0L }) {}
+        assertNull(history.currentSessionId("a"))
+        history.transition("a", completedPrevious = false, wave = true)
+        val waveId = history.currentSessionId("a")!!
+        assertTrue(waveId.startsWith("wave:"))
+        assertNull(history.currentSessionId("b"))
+        history.transition("a", completedPrevious = false, forceNewSession = false)
+        assertEquals(waveId, history.currentSessionId("a"))
+        history.transition("b", completedPrevious = false)
+        assertNull(history.currentSessionId("a"))
+        assertFalse(history.currentSessionId("b")!!.startsWith("wave:"))
+    }
+
+    @Test fun `resume restores session progress and only publishes newly measured time`() {
+        var time = 10_000L
+        val records = mutableListOf<ListeningSession>()
+        val saved = ListeningSession("wave:saved", "a", 1000L, 4000L, false, selectedByUser = true)
+        val history = ListeningHistory({ time }, { 20_000L }, records::add)
+        history.resumeSession(saved)
+        history.transition("a", completedPrevious = false, wave = true)
+        assertEquals(saved.id, history.currentSessionId("a"))
+        time += 60_000
+        history.checkpoint()
+        history.playing(true)
+        assertTrue(records.isEmpty())
+
+        time += 1200
+        history.checkpoint()
+        assertEquals(listOf(saved.copy(listenedMs = 5200L)), records)
+
+        history.transition("a", completedPrevious = true, wave = true)
+        assertNotEquals(saved.id, history.currentSessionId("a"))
+        time += 500
+        history.playing(false)
+        assertEquals(listOf(saved.copy(listenedMs = 5200L, completed = true), ListeningSession(
+            history.currentSessionId("a")!!, "a", 20_000L, 500L, false,
+        )), records.takeLast(2))
+    }
+
+    @Test fun `a different restored selection discards the pending session`() {
+        val history = ListeningHistory({ 0L }) {}
+        val saved = ListeningSession("wave:saved", "a", 1000L, 4000L, false)
+        history.resumeSession(saved)
+        history.transition("b", completedPrevious = false, wave = true)
+        history.transition("a", completedPrevious = false, wave = true)
+        assertNotEquals(saved.id, history.currentSessionId("a"))
+    }
 }

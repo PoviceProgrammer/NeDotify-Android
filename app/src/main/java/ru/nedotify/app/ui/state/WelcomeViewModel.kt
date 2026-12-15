@@ -19,12 +19,23 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.nedotify.app.data.*
 
+internal val WELCOME_STARTER_MINI_PLAYER = MiniPlayerConfig(
+    style = MiniPlayerStyle.CAPSULE,
+    background = MiniPlayerBackground.DEFAULT,
+    coverShape = MiniPlayerCoverShape.ROUNDED,
+    cornerRadius = MiniPlayerCornerRadius.PILL,
+    progressIndicator = MiniPlayerProgressIndicator.BACKGROUND_FILL,
+)
+
 internal data class WelcomeDraft(
     val step: Int = 0,
+    val maxVisitedStep: Int = 0,
     val name: String = "",
     val appearance: Appearance = Appearance(),
+    val miniPlayer: MiniPlayerConfig = WELCOME_STARTER_MINI_PLAYER,
     val artists: List<String> = emptyList(),
     val scan: Boolean = false,
+    val platform: PlaylistPlatform? = null,
     val link: String = "",
     val preview: ParsedPlaylistPreview? = null,
     val linkError: String? = null,
@@ -37,7 +48,25 @@ internal data class WelcomeDraft(
 ) {
     val canFinish: Boolean get() = step == LAST_WELCOME_STEP && artists.size >= MIN_FAVORITE_ARTISTS &&
         !submitting && !checkingLink && ((link.isBlank() && fileName == null) || preview != null)
+
+    fun canJumpToStep(target: Int): Boolean {
+        if (submitting) return false
+        if (target !in 0..LAST_WELCOME_STEP || target == step) return false
+        if (target > maxVisitedStep) return false
+        if (target > ARTIST_WELCOME_STEP && artists.size < MIN_FAVORITE_ARTISTS) return false
+        return true
+    }
 }
+
+internal fun welcomeStepTransition(current: WelcomeDraft, delta: Int): WelcomeDraft {
+    if (current.submitting) return current
+    if (current.step == ARTIST_WELCOME_STEP && delta > 0 && current.artists.size < MIN_FAVORITE_ARTISTS) return current
+    val next = (current.step + delta).coerceIn(0, LAST_WELCOME_STEP)
+    return current.copy(step = next, maxVisitedStep = maxOf(current.maxVisitedStep, next))
+}
+
+internal fun welcomeJumpToStep(current: WelcomeDraft, target: Int): WelcomeDraft =
+    if (current.canJumpToStep(target)) current.copy(step = target) else current
 
 internal data class WelcomeArtistSearch(
     val query: String = "",
@@ -89,47 +118,73 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
         val initial = WelcomeDraft(
             name = if (reopened) preferences.profile.first().name else "",
             appearance = preferences.appearance.first(),
+            miniPlayer = if (reopened) preferences.miniPlayerConfig.first() else WELCOME_STARTER_MINI_PLAYER,
             artists = preferences.favoriteArtists.first(),
         )
         val saved = savedState.get<Bundle>("welcome_draft")
         val restored = saved?.let {
+            val restoredStep = it.getInt("step").coerceIn(0, LAST_WELCOME_STEP)
+            val restoredMaxVisited = it.getInt("max_visited_step", restoredStep)
+                .coerceIn(restoredStep, LAST_WELCOME_STEP)
+            val restoredPlatform = it.getString("platform")
+                ?.let { name -> PlaylistPlatform.entries.firstOrNull { entry -> entry.name == name } }
             initial.copy(
-                step = it.getInt("step").coerceIn(0, LAST_WELCOME_STEP),
+                step = restoredStep,
+                maxVisitedStep = restoredMaxVisited,
                 name = it.getString("name").orEmpty(),
                 artists = it.getStringArrayList("artists").orEmpty(),
                 scan = it.getBoolean("scan"),
+                platform = restoredPlatform,
                 link = it.getString("link").orEmpty(),
+                vkTitle = it.getString("vk_title").orEmpty(),
                 appearance = initial.appearance.copy(
-                    mode = it.getString("mode") ?: initial.appearance.mode,
-                    accent = it.getString("accent") ?: initial.appearance.accent,
-                    glass = it.getBoolean("glass"),
-                    background = it.getBoolean("background"),
-                    lyricsAutoScroll = it.getBoolean("lyrics"),
-                    reduceMotion = it.getBoolean("motion"),
+                    mode = it.getString("mode")?.takeIf { m -> m in PreferenceValues.modes } ?: initial.appearance.mode,
+                    accent = it.getString("accent")?.takeIf { a -> a in PreferenceValues.accents } ?: initial.appearance.accent,
+                    tabStyle = it.getString("tab_style")?.takeIf { t -> t in PreferenceValues.tabStyles } ?: initial.appearance.tabStyle,
+                    glass = it.getBoolean("glass", initial.appearance.glass),
+                    background = it.getBoolean("background", initial.appearance.background),
+                    lyricsAutoScroll = it.getBoolean("lyrics", initial.appearance.lyricsAutoScroll),
+                    reduceMotion = it.getBoolean("motion", initial.appearance.reduceMotion),
+                ),
+                miniPlayer = MiniPlayerConfig(
+                    style = it.getString("mp_style")?.let(MiniPlayerStyle::fromKey) ?: initial.miniPlayer.style,
+                    background = it.getString("mp_bg")?.let(MiniPlayerBackground::fromKey) ?: initial.miniPlayer.background,
+                    coverShape = it.getString("mp_cover")?.let(MiniPlayerCoverShape::fromKey) ?: initial.miniPlayer.coverShape,
+                    cornerRadius = it.getString("mp_radius")?.let(MiniPlayerCornerRadius::fromKey) ?: initial.miniPlayer.cornerRadius,
+                    progressIndicator = it.getString("mp_progress")?.let(MiniPlayerProgressIndicator::fromKey) ?: initial.miniPlayer.progressIndicator,
                 ),
             )
         } ?: initial
         savedState["welcome_reopened"] = reopened
         store(restored)
         if (restored.artists.size >= MIN_FAVORITE_ARTISTS) warm(restored.artists)
-        if (saved?.getBoolean("recheck_link") == true) checkLink()
+        if (saved?.getBoolean("recheck_link") == true && restored.link.isNotBlank()) checkLink()
     }
 
     private fun store(draft: WelcomeDraft) {
         _draft.value = draft
         savedState["welcome_draft"] = Bundle().apply {
             putInt("step", draft.step)
+            putInt("max_visited_step", draft.maxVisitedStep)
             putString("name", draft.name)
             putString("mode", draft.appearance.mode)
             putString("accent", draft.appearance.accent)
+            putString("tab_style", draft.appearance.tabStyle)
             putBoolean("glass", draft.appearance.glass)
             putBoolean("background", draft.appearance.background)
             putBoolean("lyrics", draft.appearance.lyricsAutoScroll)
             putBoolean("motion", draft.appearance.reduceMotion)
+            putString("mp_style", draft.miniPlayer.style.storageKey)
+            putString("mp_bg", draft.miniPlayer.background.storageKey)
+            putString("mp_cover", draft.miniPlayer.coverShape.storageKey)
+            putString("mp_radius", draft.miniPlayer.cornerRadius.storageKey)
+            putString("mp_progress", draft.miniPlayer.progressIndicator.storageKey)
             putStringArrayList("artists", ArrayList(draft.artists))
             putBoolean("scan", draft.scan)
+            draft.platform?.let { putString("platform", it.name) }
             putString("link", draft.link)
-            putBoolean("recheck_link", draft.checkingLink || draft.preview != null)
+            putString("vk_title", draft.vkTitle)
+            putBoolean("recheck_link", (draft.checkingLink || draft.preview != null) && draft.link.isNotBlank())
         }
     }
 
@@ -137,13 +192,35 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
         _draft.value?.takeUnless { it.submitting }?.let { store(transform(it).copy(submitError = null)) }
     }
 
-    fun changeStep(delta: Int) = edit {
-        if (it.step == ARTIST_WELCOME_STEP && delta > 0 && it.artists.size < MIN_FAVORITE_ARTISTS) it
-        else it.copy(step = (it.step + delta).coerceIn(0, LAST_WELCOME_STEP))
-    }
+    fun changeStep(delta: Int) = edit { welcomeStepTransition(it, delta) }
+    fun goToStep(target: Int) = edit { welcomeJumpToStep(it, target) }
     fun name(value: String) = edit { it.copy(name = PreferenceValues.profileField(value, PreferenceValues.MAX_NAME)) }
     fun appearance(transform: (Appearance) -> Appearance) = edit { it.copy(appearance = transform(it.appearance)) }
+    fun miniPlayer(transform: (MiniPlayerConfig) -> MiniPlayerConfig) = edit { it.copy(miniPlayer = transform(it.miniPlayer)) }
     fun scan(value: Boolean) = edit { it.copy(scan = value) }
+
+    fun selectPlatform(platform: PlaylistPlatform?) {
+        val current = _draft.value?.takeUnless { it.submitting } ?: return
+        if (current.platform == platform) return
+        linkCheck?.cancel()
+        edit {
+            it.copy(
+                platform = platform,
+                link = "",
+                preview = null,
+                linkError = null,
+                checkingLink = false,
+                extracted = 0,
+                fileName = null,
+            )
+        }
+    }
+
+    fun cancelLinkCheck() {
+        val current = _draft.value?.takeIf { it.checkingLink && !it.submitting } ?: return
+        linkCheck?.cancel()
+        store(current.copy(checkingLink = false, extracted = 0, fileName = null))
+    }
 
     fun toggleArtist(name: String) {
         val current = _draft.value?.takeUnless { it.submitting } ?: return
@@ -208,7 +285,18 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
 
     fun clearPlaylistImport() {
         linkCheck?.cancel()
-        edit { it.copy(link = "", preview = null, linkError = null, checkingLink = false, extracted = 0, vkTitle = "", fileName = null) }
+        edit {
+            it.copy(
+                platform = null,
+                link = "",
+                preview = null,
+                linkError = null,
+                checkingLink = false,
+                extracted = 0,
+                vkTitle = "",
+                fileName = null,
+            )
+        }
     }
 
     fun requestPlaylistFilePicker() {
@@ -275,7 +363,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
         linkCheck = viewModelScope.launch {
             try {
                 val preview = withTimeoutOrNull(45_000) {
-                    repository.playlistLinks.preview(current.link) { count ->
+                    repository.playlistLinks.preview(current.link, current.platform) { count ->
                         _draft.value?.let { live ->
                             if (live.checkingLink && live.link == current.link) {
                                 _draft.value = live.copy(extracted = count)
@@ -310,8 +398,14 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                     warmup?.cancel()
                 } else {
                     val request = current.preview?.let { stagePlaylist(app, it) }
-                    repository.preferences.applyWelcomeSetup(current.appearance, current.name, current.artists,
-                        current.scan && audioGranted, request)
+                    repository.preferences.applyWelcomeSetup(
+                        appearance = current.appearance,
+                        name = current.name,
+                        artists = current.artists,
+                        scan = current.scan && audioGranted,
+                        playlistRequest = request,
+                        miniPlayer = current.miniPlayer,
+                    )
                     app.ioScope.launch {
                         try {
                             if (!enqueueWelcomeWork(repository)) events.postMessage("Другой плейлист уже импортируется")

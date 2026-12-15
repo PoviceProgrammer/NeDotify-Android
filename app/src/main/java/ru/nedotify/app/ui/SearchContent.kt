@@ -37,7 +37,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.*
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.brandedShimmer
+import ru.nedotify.app.ui.style.controls.BrandedChip
 import ru.nedotify.app.ui.style.controls.BrandedIconButton
 import ru.nedotify.app.ui.style.controls.BrandedTextButton
 
@@ -46,6 +49,12 @@ data class LiquidSearchState(
     val section: SearchSection? = null,
     val result: SearchState = SearchState(),
     val history: List<String> = emptyList(),
+    /**
+     * The typed history (queries and opened entities), newest first. When
+     * non-empty the landing renders these rows instead of the legacy
+     * [history] strings, which previews and older callers still construct.
+     */
+    val historyEntries: List<SearchHistoryEntry> = emptyList(),
     val offline: Boolean = false,
     val discoveries: List<Track> = emptyList(),
     val lyricsOnly: Boolean = false,
@@ -67,6 +76,9 @@ data class LiquidSearchActions(
     val openPlaylist: (MusicSearchHit.Playlist) -> Unit = {},
     val loadMore: (SearchSection) -> Unit = {},
     val selectLyrics: (Boolean) -> Unit = {},
+    /** A typed history row was tapped; the owner records it first, then reopens it. */
+    val onHistoryEntry: (SearchHistoryEntry) -> Unit = {},
+    val removeHistoryEntry: (SearchHistoryEntry) -> Unit = {},
 )
 
 @Composable
@@ -152,8 +164,13 @@ fun LiquidSearchContent(
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(!state.lyricsOnly, { actions.selectLyrics(false) }, label = { Text("Все") })
-            FilterChip(state.lyricsOnly, { actions.selectLyrics(true) }, label = { Text("По тексту") })
+            if (LocalUiStyle.current == UiStyle.Branded) {
+                BrandedChip(!state.lyricsOnly, { actions.selectLyrics(false) }, label = { Text("Все") })
+                BrandedChip(state.lyricsOnly, { actions.selectLyrics(true) }, label = { Text("По тексту") })
+            } else {
+                FilterChip(!state.lyricsOnly, { actions.selectLyrics(false) }, label = { Text("Все") })
+                FilterChip(state.lyricsOnly, { actions.selectLyrics(true) }, label = { Text("По тексту") })
+            }
         }
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -167,8 +184,10 @@ fun LiquidSearchContent(
                 }
             }
             if (state.query.isBlank() && state.lyricsOnly) item(key = "lyric-search-hint") {
-                SearchHint(if (state.offline) "Введите слова песни. Офлайн доступны тексты из кэша."
-                    else "Введите несколько слов, которые помните из песни.")
+                Box(liquidItemMotion()) {
+                    SearchHint(if (state.offline) "Введите слова песни. Офлайн доступны тексты из кэша."
+                        else "Введите несколько слов, которые помните из песни.")
+                }
             } else if (state.query.isBlank() && state.section == null) {
                 searchLanding(state, actions, cover) { confirmClearHistory = true }
             } else {
@@ -201,7 +220,10 @@ fun LiquidSearchContent(
                 if (state.lyricsOnly) {
                     searchRows(hits, row)
                 } else if (state.section == null) {
-                    val best = hits.firstOrNull()
+                    val best = hits.firstOrNull()?.takeUnless { hit ->
+                        val artist = (hit as? MusicSearchHit.Catalog)?.entry as? CatalogArtist
+                        artist != null && artist.key in state.result.excludedBestArtistKeys
+                    }
                     best?.let {
                         item(key = "best-heading") { LiquidListItem { LiquidSectionHeading("Лучший результат") } }
                     }
@@ -229,7 +251,7 @@ fun LiquidSearchContent(
                 } else {
                     searchRows(hits, row)
                     if (state.section in state.result.moreSections) item(key = "load-next-page") {
-                        BrandedTextButton({ actions.loadMore(state.section) }, enabled = !state.result.busy) {
+                        BrandedTextButton({ actions.loadMore(state.section) }, liquidItemMotion(), enabled = !state.result.busy) {
                             Text("Загрузить ещё")
                         }
                     }
@@ -350,27 +372,33 @@ private fun LazyListScope.searchLanding(
     cover: @Composable (String, Modifier) -> Unit,
     onClearHistoryRequest: () -> Unit,
 ) {
-    if (state.history.isNotEmpty()) item(key = "history-heading") {
+    if (state.historyEntries.isNotEmpty() || state.history.isNotEmpty()) item(key = "history-heading") {
         LiquidSectionHeading("Недавно искали", "Очистить", onClearHistoryRequest)
     }
-    items(state.history, key = { "history:$it" }) { query ->
-        Row(liquidItemMotion().fillMaxWidth().heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AnimatedIcon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            BrandedIconButton({ actions.removeHistory(query) }, contentDescription = "Удалить запрос «$query»") {
-                AnimatedIcon(AppIcons.Close, null, Modifier.size(19.dp))
+    if (state.historyEntries.isNotEmpty()) {
+        items(state.historyEntries, key = { "history-entry:${it.dedupKey()}" }) { entry ->
+            HistoryEntryRow(entry, actions, cover, liquidItemMotion())
+        }
+    } else {
+        items(state.history, key = { "history:$it" }) { query ->
+            Row(liquidItemMotion().fillMaxWidth().heightIn(min = 52.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AnimatedIcon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                BrandedIconButton({ actions.removeHistory(query) }, contentDescription = "Удалить запрос «$query»") {
+                    AnimatedIcon(AppIcons.Close, null, Modifier.size(19.dp))
+                }
             }
         }
     }
     if (state.discoveries.isNotEmpty()) item(key = "library-heading") {
         LiquidListItem { LiquidSectionHeading("Из вашей музыки") }
     }
-    if (state.history.isEmpty() && state.discoveries.isEmpty()) item(key = "search-hint") {
+    if (state.history.isEmpty() && state.historyEntries.isEmpty() && state.discoveries.isEmpty()) item(key = "search-hint") {
         SearchHint("Введите название трека, альбома, имя артиста или строку песни.")
     }
     val discoveries = state.discoveries.chunked(2)
@@ -383,6 +411,69 @@ private fun LazyListScope.searchLanding(
                         { actions.openDiscovery(track) }, cover)
                 }
             }
+        }
+    }
+}
+
+/**
+ * One typed history row: queries keep the clock look, entities show their
+ * cover, title and an artist · type · source subtitle. Tapping forwards the
+ * whole entry to [LiquidSearchActions.onHistoryEntry] (which records it and
+ * reopens it); removal forwards it to [LiquidSearchActions.removeHistoryEntry].
+ */
+@Composable
+private fun HistoryEntryRow(
+    entry: SearchHistoryEntry,
+    actions: LiquidSearchActions,
+    cover: @Composable (String, Modifier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier.fillMaxWidth().heightIn(min = 52.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 52.dp)
+            .clickable(role = Role.Button) { actions.onHistoryEntry(entry) }
+            .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (entry.kind == SearchHistoryKind.QUERY) {
+                AnimatedIcon(AppIcons.Clock, null, Modifier.padding(start = 6.dp).size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(entry.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+            } else {
+                cover(entry.artwork, Modifier.size(44.dp)
+                    .clip(if (entry.kind == SearchHistoryKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(entry.title, Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (entry.kind == SearchHistoryKind.ARTIST && entry.verified) VerifiedArtist(16.dp)
+                    }
+                    val typeLabel = when (entry.kind) {
+                        SearchHistoryKind.TRACK -> "Трек"
+                        SearchHistoryKind.ARTIST -> "Исполнитель"
+                        SearchHistoryKind.ALBUM -> "Альбом"
+                        SearchHistoryKind.PLAYLIST -> "Плейлист"
+                        SearchHistoryKind.QUERY -> ""
+                    }
+                    val sourceLabel = when {
+                        entry.kind == SearchHistoryKind.PLAYLIST && entry.smart -> "Умный плейлист"
+                        entry.source.isNotBlank() -> CommonSourceUtils.sourceLabel(entry.source, entry.sourceId)
+                        else -> ""
+                    }
+                    val subtitle = listOf(entry.artist, typeLabel, sourceLabel)
+                        .filter(String::isNotBlank).joinToString(" · ")
+                    if (subtitle.isNotBlank()) {
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        BrandedIconButton({ actions.removeHistoryEntry(entry) },
+            contentDescription = "Удалить «${entry.title}»") {
+            AnimatedIcon(AppIcons.Close, null, Modifier.size(19.dp))
         }
     }
 }

@@ -52,7 +52,7 @@ class AuditUiRegressionTest {
             LiquidPlayerContent(NowPlaying(id="fixture",title="Тестовый трек"),favorite,
                 {favorite=!favorite;toggles++}, {},{},{},{},{},{},{},{},timeline={})
         }
-        compose.onNodeWithContentDescription("В избранное").performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithContentDescription("В избранное").assertIsOff().performClick()
         compose.onNodeWithContentDescription("Убрать из избранного").assertIsOn().performClick()
         compose.onNodeWithContentDescription("В избранное").assertIsOff()
         compose.runOnIdle {assertEquals(2,toggles)}

@@ -165,6 +165,9 @@ interface RiffDiscoveryGateway {
     suspend fun relatedYouTube(videoId: String): List<Track>
     suspend fun lastFmSimilar(artist: String, title: String): List<DiscoveryHint>
     suspend fun deezerRelatedAndRadio(artist: String): List<DiscoveryHint>
+    suspend fun artistReleases(artist: String): List<HomeReleaseItem> = emptyList()
+    suspend fun moodTagTracks(tag: String): List<Track> = emptyList()
+    suspend fun enrichArtistTags(artist: String): Set<String> = emptySet()
 }
 
 class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : RiffDiscoveryGateway {
@@ -283,6 +286,181 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
             }
             relatedJob.await() + radioJob.await()
         }
+    }
+
+    override suspend fun artistReleases(artist: String): List<HomeReleaseItem> {
+        val cleanArtist = RiffTrackIdentity.stripYoutubeTopic(artist).trim()
+        if (cleanArtist.isBlank()) return emptyList()
+        val expectedNorm = RiffTrackIdentity.normalizedPrimaryArtist(cleanArtist)
+        return coroutineScope {
+            val deezerJob = async {
+                runCatching {
+                    val searchUrl = "https://api.deezer.com/search/artist".toHttpUrl().newBuilder()
+                        .addQueryParameter("q", cleanArtist)
+                        .addQueryParameter("limit", "4")
+                        .build().toString()
+                    val artistRows = sourceObject(repository.network.get(searchUrl, maxBytes = 256 * 1024))
+                        .optJSONArray("data")?.objects().orEmpty()
+                    val artistId = artistRows.firstOrNull {
+                        RiffTrackIdentity.normalizedPrimaryArtist(it.optText("name")) == expectedNorm
+                    }?.optText("id")?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: return@runCatching emptyList()
+                    val albumsUrl = "https://api.deezer.com/artist/$artistId/albums?limit=10"
+                    val albums = sourceObject(repository.network.get(albumsUrl, maxBytes = 256 * 1024))
+                        .optJSONArray("data")?.objects().orEmpty()
+                    albums.mapNotNull { row ->
+                        val albumId = row.optText("id").takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: return@mapNotNull null
+                        val title = row.optText("title").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        val parsedDate = WaveReleaseDateParser.parse(row.optText("release_date")) ?: return@mapNotNull null
+                        val cover = row.optText("cover_big").ifBlank { row.optText("cover_medium") }
+                        val type = when (row.optText("record_type").lowercase(Locale.ROOT)) {
+                            "single" -> ReleaseType.SINGLE
+                            "ep" -> ReleaseType.EP
+                            "album" -> ReleaseType.ALBUM
+                            else -> null
+                        }
+                        HomeReleaseItem(
+                            id = "deezer-album:$albumId",
+                            title = title,
+                            artist = cleanArtist,
+                            coverUrl = extraTrackCover("deezer", cover),
+                            releaseDate = parsedDate.formatted,
+                            releaseTimestampMs = parsedDate.timestampMs,
+                            releaseType = type,
+                        )
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val itunesJob = async {
+                runCatching {
+                    val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+                        .addQueryParameter("term", cleanArtist)
+                        .addQueryParameter("entity", "album")
+                        .addQueryParameter("limit", "8")
+                        .build().toString()
+                    val results = sourceObject(repository.network.getWithoutRedirects(url, maxBytes = 256 * 1024))
+                        .optJSONArray("results")?.objects().orEmpty()
+                    results.mapNotNull { row ->
+                        val albumArtist = row.optText("artistName")
+                        if (RiffTrackIdentity.normalizedPrimaryArtist(albumArtist) != expectedNorm) return@mapNotNull null
+                        val collectionId = row.optText("collectionId").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        val title = row.optText("collectionName").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                        val parsedDate = WaveReleaseDateParser.parse(row.optText("releaseDate")) ?: return@mapNotNull null
+                        val cover = row.optText("artworkUrl100").replace("100x100bb", "600x600bb")
+                        val count = row.optInt("trackCount", 0)
+                        val type = when {
+                            count in 1..2 -> ReleaseType.SINGLE
+                            count in 3..6 -> ReleaseType.EP
+                            count > 6 -> ReleaseType.ALBUM
+                            else -> null
+                        }
+                        HomeReleaseItem(
+                            id = "itunes-album:$collectionId",
+                            title = title,
+                            artist = albumArtist.ifBlank { cleanArtist },
+                            coverUrl = extraTrackCover("spotify", cover),
+                            releaseDate = parsedDate.formatted,
+                            releaseTimestampMs = parsedDate.timestampMs,
+                            releaseType = type,
+                        )
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val soundCloudJob = async {
+                runCatching {
+                    repository.soundCloud.searchCatalog(cleanArtist, CatalogKind.ALBUM)
+                        .filterIsInstance<CatalogAlbum>()
+                        .mapNotNull { album ->
+                            val albumArtist = album.artistLabel.ifBlank { cleanArtist }
+                            if (RiffTrackIdentity.normalizedPrimaryArtist(albumArtist) != expectedNorm) return@mapNotNull null
+                            val meta = WaveMetadataCache.getTrack("album:${album.key}")
+                            val parsed = if (meta != null && meta.releaseDate.isNotBlank()) {
+                                WaveReleaseDateParser.ParsedDate(meta.releaseDate, meta.releaseTimestampMs, album.year ?: 0)
+                            } else {
+                                WaveReleaseDateParser.parse(null, album.year)
+                            } ?: return@mapNotNull null
+                            HomeReleaseItem(
+                                id = "sc-album:${album.key}",
+                                title = album.title,
+                                artist = albumArtist,
+                                coverUrl = album.artwork,
+                                releaseDate = parsed.formatted,
+                                releaseTimestampMs = parsed.timestampMs,
+                                releaseType = album.type,
+                                albumKey = album.key,
+                            )
+                        }
+                }.getOrDefault(emptyList())
+            }
+            (deezerJob.await() + itunesJob.await() + soundCloudJob.await())
+                .sortedByDescending { it.releaseTimestampMs }
+        }
+    }
+
+    override suspend fun moodTagTracks(tag: String): List<Track> {
+        val cleanTag = tag.trim()
+        if (cleanTag.isBlank()) return emptyList()
+        return coroutineScope {
+            val lfmJob = async {
+                val apiKey = repository.providers.lastFmApiKey() ?: return@async emptyList()
+                runCatching {
+                    val url = "https://ws.audioscrobbler.com/2.0/".toHttpUrl().newBuilder()
+                        .addQueryParameter("method", "tag.gettoptracks")
+                        .addQueryParameter("tag", cleanTag)
+                        .addQueryParameter("api_key", apiKey)
+                        .addQueryParameter("format", "json")
+                        .addQueryParameter("limit", "10")
+                        .build().toString()
+                    val root = sourceObject(repository.network.get(url, maxBytes = 512 * 1024))
+                    val rawTracks = root.optJSONObject("tracks")?.optJSONArray("track")?.objects().orEmpty()
+                    rawTracks.take(5).mapNotNull { item ->
+                        val title = item.optText("name")
+                        val artist = item.optJSONObject("artist")?.optText("name").orEmpty()
+                        if (title.isBlank() || artist.isBlank()) return@mapNotNull null
+                        val hits = homeSourceCall { repository.soundCloud.search("$artist $title") }
+                        val resolved = ResolutionIdentity.admitted(
+                            Track("lfm", title, artist, source = "lastfm"),
+                            hits,
+                        )
+                        resolved?.also {
+                            WaveMetadataCache.putTrack(
+                                it.id,
+                                WaveTrackMetadata(tags = setOf(WaveTrackSignals.normalizeTerm(cleanTag))),
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            val scJob = async {
+                homeSourceCall { repository.soundCloud.search(cleanTag) }.take(10)
+            }
+            val dzJob = async {
+                homeSourceCall { repository.search(cleanTag, "deezer") }.take(10)
+            }
+            (lfmJob.await() + scJob.await() + dzJob.await()).distinctBy { it.id }
+        }
+    }
+
+    override suspend fun enrichArtistTags(artist: String): Set<String> {
+        val cleanArtist = RiffTrackIdentity.stripYoutubeTopic(artist).trim()
+        if (cleanArtist.isBlank()) return emptySet()
+        val existing = WaveMetadataCache.getArtistTags(cleanArtist)
+        if (existing.isNotEmpty()) return existing
+        val apiKey = repository.providers.lastFmApiKey() ?: return emptySet()
+        return runCatching {
+            val url = "https://ws.audioscrobbler.com/2.0/".toHttpUrl().newBuilder()
+                .addQueryParameter("method", "artist.gettoptags")
+                .addQueryParameter("artist", cleanArtist)
+                .addQueryParameter("api_key", apiKey)
+                .addQueryParameter("format", "json")
+                .build().toString()
+            val root = sourceObject(repository.network.get(url, maxBytes = 256 * 1024))
+            val tags = root.optJSONObject("toptags")?.optJSONArray("tag")?.objects().orEmpty()
+                .take(8)
+                .mapNotNull { WaveTrackSignals.normalizeTerm(it.optText("name")).takeIf(String::isNotBlank) }
+                .toSet()
+            WaveMetadataCache.putArtistTags(cleanArtist, tags)
+            tags
+        }.getOrDefault(emptySet())
     }
 
 }

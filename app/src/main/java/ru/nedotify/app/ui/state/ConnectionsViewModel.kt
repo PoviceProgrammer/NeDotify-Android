@@ -127,6 +127,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         val platform = when (source) {
             "youtube" -> PlaylistPlatform.YOUTUBE
             "soundcloud" -> PlaylistPlatform.SOUNDCLOUD
+            "deezer" -> PlaylistPlatform.DEEZER
             else -> return
         }
         selectPlaylistPlatform(platform)

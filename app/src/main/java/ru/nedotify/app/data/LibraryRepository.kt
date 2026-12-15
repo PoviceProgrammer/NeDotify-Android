@@ -74,10 +74,25 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     private val localScanLock = Mutex()
     private val localScanProgress = MutableStateFlow<Int?>(null)
     val localScanState = localScanProgress.asStateFlow()
-    val lyrics=LyricsClient(network,disk=LyricsDiskCache(java.io.File(context.filesDir,"lyrics")),fallback=LyricsCascade(network)::lookup)
+    internal val manualLyricsStore = ManualLyricsStore(java.io.File(context.filesDir, "lyrics_manual"))
+    val lyrics = LyricsClient(
+        network,
+        disk = LyricsDiskCache(java.io.File(context.filesDir, "lyrics")),
+        fallback = LyricsCascade(network)::lookup,
+        manual = manualLyricsStore,
+    )
+    internal val manualLyricsClient = ManualLyricsClient(network)
+    internal val lyricsTranslationCache = LyricsTranslationCache(java.io.File(context.filesDir, "lyrics_translations"))
+    internal val lyricsTranslator = LyricsTranslator(network, lyricsTranslationCache)
     private val resolverScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val searchProbeSlots = Semaphore(4)
     private val searchProviderBudget = SearchProviderBudget()
+    private val artistBestResultResolver by lazy {
+        ArtistBestResultResolver(
+            sources = musicCatalog.artistCatalogSources(searchProviderBudget),
+            probeCache = musicCatalog.artistProbeCache,
+        )
+    }
     val catalogImport by lazy {CatalogImportController.create(this)}
     internal val discoveryEngine by lazy { DiscoveryEngine(this) }
     private val libraryWrites by lazy {LibraryWrites(::track,dao::rememberSession,{id->
@@ -163,7 +178,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 val origin = stream.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
                 origin != null && origin in allowedSources &&
                     withTimeoutOrNull(2_800) { network.confirmWaveAudio(stream, origin) } == true
-            })
+            }).copy(requestedQuality = quality)
     }
 
     internal suspend fun prepareYandexCatalogTrack(item: CatalogTrack): Track =
@@ -264,6 +279,9 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         val probeCounts = ConcurrentHashMap<String, AtomicInteger>()
         val published = java.util.concurrent.ConcurrentLinkedQueue<MusicSearchHit>()
         val probes = java.util.concurrent.ConcurrentLinkedQueue<Job>()
+        val artistVerdicts = ConcurrentHashMap<CatalogKey, ArtistCatalogVerdict>()
+        val artistResolveLock = Mutex()
+        val localSnapshot = java.util.concurrent.atomic.AtomicReference<List<MusicSearchHit>>(emptyList())
         val primary = listOf("youtube" to youtube::searchMusicPage, "soundcloud" to soundCloud::searchMusicPage)
         val sections = listOf(null, CatalogKind.ARTIST, CatalogKind.ALBUM, CatalogKind.PLAYLIST)
 
@@ -286,10 +304,37 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             null
         }
 
-        suspend fun publish(hits: List<MusicSearchHit>) {
-            if (hits.isEmpty()) return
-            published.addAll(hits)
-            send(SearchBatch.Results(hits))
+        suspend fun publish(
+            hits: List<MusicSearchHit>,
+            verdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+        ) {
+            if (hits.isEmpty() && verdicts.isEmpty()) return
+            if (hits.isNotEmpty()) published.addAll(hits)
+            send(SearchBatch.Results(hits, artistVerdicts = verdicts))
+        }
+
+        suspend fun resolveAndPublishArtists(pendingArtists: List<MusicSearchHit> = emptyList()) {
+            artistResolveLock.withLock {
+                val combined = localSnapshot.get() + published.toList() + pendingArtists
+                val outcome = if (combined.isEmpty()) ArtistResolutionOutcome.EMPTY
+                else artistBestResultResolver.resolve(
+                    query = term,
+                    hits = combined,
+                    online = online,
+                    knownVerdicts = artistVerdicts.toMap(),
+                )
+                val merged = artistVerdicts.toMutableMap()
+                val newVerdicts = if (mergeArtistVerdicts(merged, outcome.verdicts)) {
+                    outcome.verdicts.filter { (key, verdict) -> artistVerdicts[key] != verdict && merged[key] == verdict }
+                } else emptyMap()
+                if (newVerdicts.isNotEmpty()) {
+                    artistVerdicts.putAll(newVerdicts)
+                }
+                val hitsToSend = (pendingArtists + outcome.addedHits).distinct()
+                if (hitsToSend.isNotEmpty() || newVerdicts.isNotEmpty()) {
+                    publish(hitsToSend, newVerdicts)
+                }
+            }
         }
 
         suspend fun publishHits(hits: List<MusicSearchHit>, checkAudio: Boolean = false) {
@@ -323,7 +368,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                         resolveRemote(track, quality, expectedScope = probeScope, budgetMillis = budget, rememberFallback = false)
                     }
                     track
-                }, publish = ::publish)
+                }, publish = { publish(it) })
             })
         }
 
@@ -402,22 +447,73 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             initial: Boolean,
         ): List<MusicSearchHit> = coroutineScope {
             val phaseRanker = if (initial) ranker else SmartSearchRanker(phrase)
+            val playlistProviderFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val playlistTasks = mutableListOf<Deferred<List<MusicSearchHit>>>()
+            val deferredArtistFlush = initial && CatalogKind.ARTIST in kinds
+            val artistLock = Mutex()
+            val stagedArtists = mutableListOf<MusicSearchHit>()
+            var initialArtistsFlushed = false
+            val firstArtistArrived = CompletableDeferred<Unit>()
+            val artistTasks = mutableListOf<Deferred<List<MusicSearchHit>>>()
             val tasks = buildList {
-                for (kind in kinds) for ((provider, searchPage) in primary) add(async(start = CoroutineStart.UNDISPATCHED) {
-                    val hits = mutableListOf<MusicSearchHit>()
-                    var cursor: String? = null
-                    val seenCursors = mutableSetOf<String>()
-                    repeat(if (initial && originalOnly) 3 else 1) { pageIndex ->
-                        val timeout = if (pageIndex > 0) 3_000L else if (initial) 12_000L else 5_000L
-                        val page = load(provider, timeout, initial) { searchPage(phrase, kind, cursor) }
-                            ?: return@async hits
-                        hits += page.results
-                        publishHits(if (originalOnly) page.results else page.results.filter(phaseRanker::isRelevant),
-                            checkAudio = true)
-                        cursor = page.next?.takeIf(seenCursors::add) ?: return@async hits
+                for (kind in kinds) for ((provider, searchPage) in primary) {
+                    val task = async(start = CoroutineStart.UNDISPATCHED) {
+                        val hits = mutableListOf<MusicSearchHit>()
+                        var cursor: String? = null
+                        val seenCursors = mutableSetOf<String>()
+                        repeat(if (initial && originalOnly) 3 else 1) { pageIndex ->
+                            val timeout = if (pageIndex > 0) 3_000L else if (initial) 12_000L else 5_000L
+                            val page = load(provider, timeout, initial) { searchPage(phrase, kind, cursor) }
+                            if (page == null) {
+                                if (kind == CatalogKind.PLAYLIST) playlistProviderFailed.set(true)
+                                return@async hits
+                            }
+                            hits += page.results
+                            val filtered = if (originalOnly) page.results else page.results.filter(phaseRanker::isRelevant)
+                            if (deferredArtistFlush && kind == CatalogKind.ARTIST && pageIndex == 0) {
+                                val publishImmediately = artistLock.withLock {
+                                    if (!initialArtistsFlushed) {
+                                        stagedArtists += filtered
+                                        false
+                                    } else true
+                                }
+                                firstArtistArrived.complete(Unit)
+                                if (publishImmediately) {
+                                    resolveAndPublishArtists(filtered)
+                                }
+                            } else {
+                                publishHits(filtered, checkAudio = true)
+                            }
+                            cursor = page.next?.takeIf(seenCursors::add) ?: return@async hits
+                        }
+                        cursor?.let { send(SearchBatch.Continuation(null, SearchCursor(provider, phrase, kind, it))) }
+                        hits
                     }
-                    cursor?.let { send(SearchBatch.Continuation(null, SearchCursor(provider, phrase, kind, it))) }
-                    hits
+                    if (kind == CatalogKind.PLAYLIST) playlistTasks += task
+                    if (deferredArtistFlush && kind == CatalogKind.ARTIST) artistTasks += task
+                    add(task)
+                }
+                if (deferredArtistFlush) add(async(start = CoroutineStart.UNDISPATCHED) {
+                    // Wait for the primary artist providers to converge (bounded grace after
+                    // the first arrives so a slow provider never stalls results), then verify
+                    // the Best Result artist once before publishing to prevent UI flickering.
+                    withTimeoutOrNull(3_500L) {
+                        val anyDone = launch {
+                            artistTasks.forEach { it.join() }
+                            firstArtistArrived.complete(Unit)
+                        }
+                        firstArtistArrived.await()
+                        withTimeoutOrNull(1_200L) { anyDone.join() }
+                        anyDone.cancel()
+                    }
+                    val batch = artistLock.withLock {
+                        initialArtistsFlushed = true
+                        stagedArtists.toList().also { stagedArtists.clear() }
+                    }
+                    if (batch.isNotEmpty()) {
+                        resolveAndPublishArtists(batch)
+                    }
+                    emptyList<MusicSearchHit>()
                 })
                 if (initial) for (provider in extraSearchSources) add(async(start = CoroutineStart.UNDISPATCHED) {
                     val hits = load(provider, 12_000, true) {
@@ -428,13 +524,39 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                     publishHits(if (originalOnly) hits else hits.filter(phaseRanker::isRelevant), checkAudio = true)
                     hits
                 })
+                // Deezer playlists are reserve-only: this runs solely on the initial
+                // round (which the caller launches only when onlineFan) and only when
+                // the PLAYLIST section is part of the round. It waits for the primary
+                // playlist tasks, then skips the request entirely when they already
+                // produced at least 3 relevant playlists and neither provider failed.
+                // The cursors/load-more path returns before remoteRound, so it never
+                // reaches Deezer; the initial page (limit 25) is its whole contribution.
+                // load(null, ...) is a plain timeout here: the Deezer client owns the
+                // shared "deezer" budget permit itself, so nesting two budget
+                // requests for the same single-permit provider would deadlock.
+                // reportFailure=false keeps a Deezer failure from sending Unavailable.
+                if (initial && CatalogKind.PLAYLIST in kinds) add(async(start = CoroutineStart.UNDISPATCHED) {
+                    val primaryPlaylists = playlistTasks.awaitAll().flatten()
+                    val relevantPlaylists = primaryPlaylists.filterIsInstance<MusicSearchHit.Playlist>()
+                        .count(phaseRanker::isRelevant)
+                    if (relevantPlaylists >= 3 && !playlistProviderFailed.get()) return@async emptyList<MusicSearchHit>()
+                    val hits = load(null, 8_000, false) {
+                        deezerPlaylists.searchPage(phrase, limit = 25, index = 0).items
+                    }.orEmpty()
+                    val deezerHits = if (originalOnly) hits else hits.filter(phaseRanker::isRelevant)
+                    publishHits(deezerHits, checkAudio = false)
+                    deezerHits
+                })
             }
             tasks.awaitAll().flatten()
         }
 
         val local = async {
             val hits = load(null, 12_000, true) { searchLocalResults(term, originalOnly, offline, downloadedBytes) }
-            if (hits != null) send(SearchBatch.Results(hits, local = true))
+            if (hits != null) {
+                localSnapshot.set(hits)
+                send(SearchBatch.Results(hits, local = true))
+            }
             hits.orEmpty()
         }
         val lyricsTask = if (online && !originalOnly && lyricsQueryLooksLikeFragment(term)) launch(Dispatchers.IO) {
@@ -444,10 +566,14 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
 
         val raw = if (onlineFan) remoteRound(term, sections, initial = true) else emptyList()
         val localHits = local.await()
+        resolveAndPublishArtists()
         if (originalOnly) return@channelFlow
         if (ranker.hasExactMatch(raw)) probes.toList().joinAll()
-        val evidence = (localHits + published.filter {
-            it !is MusicSearchHit.Recording || !it.temporaryUnverified && it.cataloguePlayable == true
+        val evidence = (localHits + published.filter { hit ->
+            val excludedArtist = (hit as? MusicSearchHit.Catalog)?.entry?.let { entry ->
+                entry is CatalogArtist && artistVerdicts[entry.key]?.excludesBestResult == true
+            } == true
+            !excludedArtist && (hit !is MusicSearchHit.Recording || !hit.temporaryUnverified && hit.cataloguePlayable == true)
         }).toMutableList()
         if (ranker.hasExactMatch(evidence)) {
             lyricsTask?.join()
@@ -476,9 +602,15 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 val kinds = if (index == 0) sections else listOf(null)
                 remoteRound(alternative, kinds, initial = false)
                 probes.toList().joinAll()
+                resolveAndPublishArtists()
                 evidence.clear()
                 evidence += localHits
-                evidence += published.filter { it !is MusicSearchHit.Recording || it.cataloguePlayable == true }
+                evidence += published.filter { hit ->
+                    val excludedArtist = (hit as? MusicSearchHit.Catalog)?.entry?.let { entry ->
+                        entry is CatalogArtist && artistVerdicts[entry.key]?.excludesBestResult == true
+                    } == true
+                    !excludedArtist && (hit !is MusicSearchHit.Recording || hit.cataloguePlayable == true)
+                }
                 if (ranker.hasStrongMatch(evidence) || SmartSearchRanker(alternative).hasExactMatch(evidence)) break
             }
         }
@@ -528,6 +660,9 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
 
     private val lyricsSearch by lazy { CachedLyricsSearchProvider { lyrics.searchDocuments(dao::recentLyricsCandidates) } }
     private val onlineLyricsSearch by lazy { OnlineLyricsSearch(network, searchProviderBudget) }
+    // Shared with PlaylistLinkImporter so search and playlist preview use the
+    // one "deezer" budget permit/cooldown (and one cache), never two clients.
+    internal val deezerPlaylists by lazy { DeezerPlaylists(network, searchProviderBudget) }
 
     private suspend fun findLyricTracks(
         query: String,

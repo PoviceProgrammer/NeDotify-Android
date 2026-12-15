@@ -301,7 +301,7 @@ class MainActivity:ComponentActivity() {
                 else if (ready) Dialog(
                     onDismissRequest = welcome::skip,
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-                ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true) }
+                ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true, playback = playback) }
             }
         }
     }

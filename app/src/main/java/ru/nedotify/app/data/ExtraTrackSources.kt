@@ -122,16 +122,48 @@ internal fun extraTrackCover(source: String, value: String): String {
 
 internal fun deezerTrack(item: JSONObject): Track? {
     val album = item.optJSONObject("album")
-    return catalogueTrack("deezer", item.optText("id"), item.optText("title"),
+    val track = catalogueTrack("deezer", item.optText("id"), item.optText("title"),
         item.optJSONObject("artist")?.optText("name").orEmpty(), album?.optText("title").orEmpty(),
         item.optLong("duration").coerceIn(0, 86_400) * 1000,
         cover = album?.let { it.optText("cover_big").ifBlank { it.optText("cover_medium") } }.orEmpty())
+    if (track != null) {
+        val bpm = item.optDouble("bpm").takeIf { it.isFinite() && it in 30.0..260.0 }
+        val gain = item.optDouble("gain").takeIf { it.isFinite() }
+        val parsedDate = WaveReleaseDateParser.parse(
+            item.optText("release_date").ifBlank { album?.optText("release_date").orEmpty() },
+        )
+        if (bpm != null || gain != null || parsedDate != null) {
+            WaveMetadataCache.putTrack(
+                track.id,
+                WaveTrackMetadata(
+                    bpm = bpm,
+                    gainDb = gain,
+                    releaseDate = parsedDate?.formatted.orEmpty(),
+                    releaseTimestampMs = parsedDate?.timestampMs ?: 0L,
+                ),
+            )
+        }
+    }
+    return track
 }
 
 internal fun itunesTrack(item: JSONObject): Track? = appleCatalogTrack(
     item.optText("trackId"), item.optText("trackName"), item.optText("artistName"), item.optText("artworkUrl100"),
     item.optText("collectionName"), item.optLong("trackTimeMillis"),
-)
+)?.also { track ->
+    val genre = item.optText("primaryGenreName")
+    val parsedDate = WaveReleaseDateParser.parse(item.optText("releaseDate"))
+    if (genre.isNotBlank() || parsedDate != null) {
+        WaveMetadataCache.putTrack(
+            track.id,
+            WaveTrackMetadata(
+                genre = genre,
+                releaseDate = parsedDate?.formatted.orEmpty(),
+                releaseTimestampMs = parsedDate?.timestampMs ?: 0L,
+            ),
+        )
+    }
+}
 
 internal fun appleCatalogTrack(id: String, title: String, artist: String, cover: String, album: String = "",
     duration: Long = 0): Track? = catalogueTrack("spotify", "itunes_$id", title, artist, album, duration,

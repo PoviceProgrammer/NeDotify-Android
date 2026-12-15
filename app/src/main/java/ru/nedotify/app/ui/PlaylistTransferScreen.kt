@@ -187,7 +187,7 @@ private fun PlaylistSourceStep(state: PlaylistLinkState, model: ConnectionsViewM
         TransferNote("Перенесите плейлист из другого сервиса в Soneth")
         Text("Источник музыки", style = MaterialTheme.typography.titleSmall)
         val platforms = listOf(PlaylistPlatform.SPOTIFY, PlaylistPlatform.YANDEX, PlaylistPlatform.YOUTUBE,
-            PlaylistPlatform.SOUNDCLOUD, PlaylistPlatform.VK)
+            PlaylistPlatform.SOUNDCLOUD, PlaylistPlatform.VK, PlaylistPlatform.DEEZER)
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             platforms.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,7 +207,7 @@ private fun PlaylistSourceStep(state: PlaylistLinkState, model: ConnectionsViewM
 }
 
 @Composable
-private fun PlaylistServiceCard(platform: PlaylistPlatform, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+internal fun PlaylistServiceCard(platform: PlaylistPlatform, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val (icon, accent) = playlistPlatformArtwork.getValue(platform)
     val animation = if (LocalReduceMotion.current) snap<Color>() else tween(180, easing = LiquidEase)
@@ -280,12 +280,13 @@ private fun PlaylistSourceFields(platform: PlaylistPlatform, state: PlaylistLink
     }
 }
 
-private fun playlistLinkHelp(platform: PlaylistPlatform): String = when (platform) {
+internal fun playlistLinkHelp(platform: PlaylistPlatform): String = when (platform) {
     PlaylistPlatform.SPOTIFY -> "Откройте плейлист в Spotify. В меню ⋯ выберите «Поделиться» и «Копировать ссылку»."
     PlaylistPlatform.YANDEX -> "В Яндекс Музыке откройте плейлист, нажмите «Поделиться» и скопируйте ссылку. Проверьте, что у плейлиста открыт доступ."
     PlaylistPlatform.YOUTUBE -> "В YouTube Music откройте плейлист, затем в меню ⋮ нажмите «Поделиться» и «Скопировать ссылку»."
     PlaylistPlatform.SOUNDCLOUD -> "Откройте публичный плейлист SoundCloud. Нажмите Share и скопируйте ссылку."
     PlaylistPlatform.VK -> "В VK Музыке откройте публичный плейлист, нажмите ⋯ и скопируйте ссылку. Можно также вставить список треков или выбрать файл."
+    PlaylistPlatform.DEEZER -> "Откройте публичный плейлист в Deezer, нажмите «Поделиться» и скопируйте ссылку."
 }
 
 @Composable

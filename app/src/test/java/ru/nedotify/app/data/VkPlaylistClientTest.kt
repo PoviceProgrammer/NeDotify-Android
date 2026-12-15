@@ -144,6 +144,39 @@ class VkPlaylistClientTest {
         }
     }
 
+    @Test fun paginatesGuestPlaylistWithNumericHasMore() = runBlocking {
+        MockWebServer().use { server ->
+            fun section(ids: List<Int>, hasMore: Int, nextOffset: Int): MockResponse {
+                val rows = ids.map { id -> listOf(id, 42, "", "Track $id", "Artist", 180) }
+                val playlist = JSONObject()
+                    .put("ownerId", 42)
+                    .put("id", 2)
+                    .put("totalCount", 188)
+                    .put("list", JSONArray(rows))
+                    .put("hasMore", hasMore)
+                    .put("nextOffset", nextOffset)
+                return MockResponse().setBody(
+                    JSONObject().put("payload", JSONArray().put(0).put(JSONArray().put(playlist))).toString()
+                )
+            }
+            server.enqueue(MockResponse().setBody("<html></html>"))
+            server.enqueue(section((1..99).toList() + 99, hasMore = 1, nextOffset = 100))
+            server.enqueue(section((100..187).toList(), hasMore = 0, nextOffset = 2100))
+            val base = server.url("/")
+            val client = VkPlaylistClient(MusicNetwork(), VkEndpoints(base, base, setOf(base.host)))
+            val target = (PlaylistLink.parse("https://vk.ru/music?z=audio_playlist42_2/testhash") as PlaylistLink.Vk).target
+
+            val preview = client.playlistPreview(target)
+
+            assertEquals(187, preview.tracks.size)
+            assertEquals((1..187).map { "42_$it" }, preview.tracks.map { it.id })
+            assertEquals(3, server.requestCount)
+            server.takeRequest()
+            assertTrue(server.takeRequest().body.readUtf8().split('&').contains("offset=0"))
+            assertTrue(server.takeRequest().body.readUtf8().split('&').contains("offset=100"))
+        }
+    }
+
     @Test fun rejectsRedirectToUntrustedOriginWithoutContactingIt() = runBlocking {
         MockWebServer().use { trusted ->
             MockWebServer().use { untrusted ->

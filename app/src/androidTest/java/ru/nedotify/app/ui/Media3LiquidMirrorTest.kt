@@ -1,6 +1,5 @@
 package ru.nedotify.app.ui
 
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
@@ -8,7 +7,6 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -73,17 +71,17 @@ class Media3LiquidMirrorTest {
             LiquidPlayerContent(now,false,{}, {player.shuffleModeEnabled=!player.shuffleModeEnabled},
                 {player.seekToPreviousMediaItem()},{if(player.playWhenReady)player.pause() else player.play()},
                 {player.seekToNextMediaItem()},{player.repeatMode=Player.REPEAT_MODE_ALL},{},{},{},
-                timeline={PlayerTimelineContent(now.id,player.currentPosition,now.duration,{player.seekTo(it)},flatTrack=true)},
+                timeline={PlayerTimelineContent(now.id,rememberUpdatedState(player.currentPosition),now.duration,{player.seekTo(it)})},
                 artworkPainter=LiquidNativeFixtures.painter(if(now.activeIndex==0)"dream" else "tree"))
         }
-        compose.onNodeWithContentDescription("Следующий трек").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Следующий трек").performClick()
         compose.waitUntil(5_000) {mirror.value.activeIndex==1}
         compose.onNodeWithText("Golden Hour").assertExists()
-        compose.onNodeWithContentDescription("Предыдущий трек").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Предыдущий трек").performClick()
         compose.waitUntil(5_000) {mirror.value.activeIndex==0}
         compose.onNodeWithText("Echoes of a Dream").assertExists()
         onMain {assertEquals(2,player.seekCalls)}
-        compose.onNodeWithContentDescription("Позиция воспроизведения").performScrollTo()
+        compose.onNodeWithContentDescription("Позиция воспроизведения")
             .performTouchInput { click(center) }
         onMain {
             assertEquals(3, player.seekCalls)
@@ -91,29 +89,14 @@ class Media3LiquidMirrorTest {
         }
     }
 
-    @Test fun fullPlayerVolumeChangesTheMediaStreamAndReflectsExternalChanges() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
-        val stream = AudioManager.STREAM_MUSIC
-        val original = audio.getStreamVolume(stream)
-        val minVolume = audio.getStreamMinVolume(stream)
-        val maxVolume = audio.getStreamMaxVolume(stream)
-        val raiseVolume = original <= (minVolume + maxVolume) / 2f
-        val tapFraction = if (raiseVolume) .75f else .25f
-        frame { FullPlayerTransport(NowPlaying(id = "fixture"), {}, {}, {}, {}, {}) }
-        val volume = compose.onNodeWithContentDescription("Громкость мультимедиа").assertIsDisplayed()
-        try {
-            volume.performTouchInput { click(center.copy(x = width * tapFraction)) }
-            compose.waitUntil(5_000) {
-                val level = audio.getStreamVolume(stream)
-                if (raiseVolume) level > original else level < original
-            }
-            audio.setStreamVolume(stream, original, 0)
-            compose.waitUntil(5_000) {
-                volume.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current == original.toFloat()
-            }
-        } finally {
-            audio.setStreamVolume(stream, original, 0)
+    @Test fun fullPlayerTransportUsesOneRowWithoutVolume() {
+        frame { FullPlayerTransport(NowPlaying(id = "fixture", canSkipNext = true), {}, {}, {}, {}, {}) }
+        compose.onNodeWithContentDescription("Громкость мультимедиа").assertDoesNotExist()
+        val bounds = listOf("Перемешивание", "Предыдущий трек", "Воспроизвести", "Следующий трек", "Режим повтора")
+            .map { compose.onNodeWithContentDescription(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        bounds.zipWithNext().forEach { (start, end) ->
+            assertTrue(start.right <= end.left)
+            assertEquals((start.top.value + start.bottom.value) / 2f, (end.top.value + end.bottom.value) / 2f, 1f)
         }
     }
 

@@ -162,8 +162,11 @@ internal fun PlayerFrostBackdrop(
                         scaleX = 1.12f
                         scaleY = 1.12f
                     }
+                    val extraBlur = LocalGlassStyle.current.backgroundBlurPx
                     val blurredModifier = if (!lightweight) {
-                        baseModifier.blur(13.dp, BlurredEdgeTreatment.Rectangle)
+                        baseModifier.blur((13 + extraBlur).dp, BlurredEdgeTreatment.Rectangle)
+                    } else if (extraBlur > 0 && !powerSave && !reduced) {
+                        baseModifier.blur(extraBlur.dp, BlurredEdgeTreatment.Rectangle)
                     } else {
                         baseModifier
                     }
@@ -189,7 +192,7 @@ internal fun PlayerFrostBackdrop(
 private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction
 
-private fun Color.tonedForBackdrop(dark: Boolean, glow: Boolean): Color {
+internal fun Color.tonedForBackdrop(dark: Boolean, glow: Boolean): Color {
     val srgb = convert(ColorSpaces.Srgb)
     val hsv = FloatArray(3)
     AndroidColor.colorToHSV(srgb.toArgb(), hsv)
@@ -223,7 +226,7 @@ private fun Color.tonedForBackdrop(dark: Boolean, glow: Boolean): Color {
     return result
 }
 
-private fun Color.mix(anchor: Color, strength: Float): Color {
+internal fun Color.mix(anchor: Color, strength: Float): Color {
     val sample = convert(ColorSpaces.Srgb)
     return Color(
         anchor.red + (sample.red - anchor.red) * strength,

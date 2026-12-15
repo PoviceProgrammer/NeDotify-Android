@@ -31,11 +31,13 @@ internal fun Modifier.restorePlayingRow(
     rowHeight: Dp,
     bottomObstruction: Dp = 0.dp,
     stickyHeaderKey: String? = null,
+    restoreOnEntry: Boolean = false,
     targetIndex: () -> Int?,
 ): Modifier {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
     var pending by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(active, restoreOnEntry) { if (active && restoreOnEntry) pending = true }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { pending = active }
     SideEffect { if (!active && pending) pending = false }
     if (!active || !pending || lifecycleState != Lifecycle.State.RESUMED) return this

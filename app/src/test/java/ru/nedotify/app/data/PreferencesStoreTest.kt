@@ -95,6 +95,37 @@ class PreferencesStoreTest {
 
     private fun identityFile(name: String) = File(folder.root, "identity-$name")
 
+    @Test fun gestureAssignmentsArePersistedValidatedAndResetIndependently() = runBlocking {
+        val settingsFile = File(folder.root, "gestures.preferences_pb")
+        val queueFile = File(folder.root, "gesture-queue.preferences_pb")
+        fun preferences(scope: CoroutineScope) = Preferences(diskStore(settingsFile, scope),
+            diskStore(queueFile, scope, PreferenceFile.QUEUE), identityFile("gesture"), PreferenceResets(), scope)
+        val (firstScope, firstJob) = scope()
+        try {
+            val prefs = preferences(firstScope)
+            assertEquals(GestureAction.ENQUEUE, prefs.gestureSettings.first()[GestureSlot.LIBRARY_LEFT])
+            prefs.mode("light")
+            coroutineScope {
+                awaitAll(async { prefs.setGesture(GestureSlot.LIBRARY_LEFT, GestureAction.OFF) },
+                    async { prefs.setGesture(GestureSlot.TRIPLE_TAP, GestureAction.TOGGLE) })
+            }
+            prefs.setGesture(GestureSlot.MINI_LEFT, GestureAction.REMOVE)
+        } finally { firstJob.cancelAndJoin() }
+
+        val (secondScope, secondJob) = scope()
+        try {
+            val prefs = preferences(secondScope)
+            val loaded = prefs.gestureSettings.first()
+            assertEquals(GestureAction.OFF, loaded[GestureSlot.LIBRARY_LEFT])
+            assertEquals(GestureAction.TOGGLE, loaded[GestureSlot.TRIPLE_TAP])
+            assertEquals(GestureAction.NEXT, loaded[GestureSlot.MINI_LEFT])
+            assertEquals(GestureSettings(), GestureSettings.decode("DOUBLE_TAP=REMOVE|UNKNOWN=OFF|FULL_LEFT=unknown"))
+            prefs.resetGestures()
+            assertEquals(GestureSettings(), prefs.gestureSettings.first())
+            assertEquals("light", prefs.appearance.first().mode)
+        } finally { secondJob.cancelAndJoin() }
+    }
+
     @Test fun welcomeDecisionIsPersistedAndSetupAppliesAsOneSettingsWrite() = runBlocking {
         val (scope, job) = scope()
         try {
@@ -105,15 +136,34 @@ class PreferencesStoreTest {
             assertEquals(false, store.data.first()[booleanPreferencesKey("welcome_done_v1")])
             assertEquals(WelcomeGateState.SHOW_WIZARD, prefs.resolveWelcomeGate { error("Already decided") })
 
-            prefs.applyWelcomeSetup(Appearance(mode = "light", accent = "mint", reduceMotion = true),
-                "Ника", listOf("9mice", "9MICE", "  Radiohead  ", "KINO"), true, "staged-playlist")
+            prefs.applyWelcomeSetup(
+                Appearance(mode = "system", accent = "mint", tabStyle = "compact", reduceMotion = true),
+                "Ника",
+                listOf("9mice", "9MICE", "  Radiohead  ", "KINO"),
+                true,
+                "staged-playlist",
+                miniPlayer = MiniPlayerConfig(
+                    style = MiniPlayerStyle.CAPSULE,
+                    background = MiniPlayerBackground.DEFAULT,
+                    coverShape = MiniPlayerCoverShape.ROUNDED,
+                    cornerRadius = MiniPlayerCornerRadius.PILL,
+                    progressIndicator = MiniPlayerProgressIndicator.BACKGROUND_FILL,
+                ),
+            )
 
             val saved = store.data.first()
             assertEquals(true, saved[booleanPreferencesKey("welcome_done_v1")])
-            assertEquals("light", saved[stringPreferencesKey("mode")])
+            assertEquals("system", saved[stringPreferencesKey("mode")])
+            assertEquals("compact", saved[stringPreferencesKey("tab_style_v1")])
             assertEquals("Ника", saved[stringPreferencesKey("profile_name_v1")])
             assertEquals(true, saved[booleanPreferencesKey("reduce_motion_v1")])
             assertEquals(listOf("9mice", "Radiohead", "KINO"), prefs.favoriteArtists.first())
+            val savedMini = prefs.miniPlayerConfig.first()
+            assertEquals(MiniPlayerStyle.CAPSULE, savedMini.style)
+            assertEquals(MiniPlayerBackground.DEFAULT, savedMini.background)
+            assertEquals(MiniPlayerCoverShape.ROUNDED, savedMini.coverShape)
+            assertEquals(MiniPlayerCornerRadius.PILL, savedMini.cornerRadius)
+            assertEquals(MiniPlayerProgressIndicator.BACKGROUND_FILL, savedMini.progressIndicator)
             val pending = prefs.pendingWelcomeWork()
             assertNotNull(pending.first)
             assertEquals("staged-playlist", pending.second)
@@ -336,6 +386,34 @@ class PreferencesStoreTest {
             preferences.mode("dark")
             preferences.accent("blue", systemDark = false)
             assertEquals("dark" to "blue", preferences.appearance.first().let { it.mode to it.accent })
+            preferences.mode("system")
+            assertEquals("system", preferences.appearance.first().mode)
+            preferences.accent("amoled", systemDark = true)
+            assertEquals("system" to "amoled", preferences.appearance.first().let { it.mode to it.accent })
+            assertTrue(preferences.appearance.first().navLabels)
+            preferences.tabStyle("dots")
+            assertEquals("dots", preferences.appearance.first().tabStyle)
+            preferences.tabStyle("compact")
+            preferences.showPlatforms(false)
+            preferences.navLabels(false)
+            preferences.fontFamily("serif")
+            preferences.fontSizeSp(18)
+            preferences.glassTier("ultra")
+            preferences.glassOpacity(72)
+            preferences.glassBlurPx(28)
+            preferences.backgroundBlurPx(12)
+            val custom = preferences.appearance.first()
+            assertEquals("compact", custom.tabStyle)
+            assertFalse(custom.showPlatforms)
+            assertFalse(custom.navLabels)
+            assertEquals("serif", custom.fontFamily)
+            assertEquals(18, custom.fontSizeSp)
+            assertEquals("ultra", custom.glassTier)
+            assertEquals(72, custom.glassOpacity)
+            assertEquals(28, custom.glassBlurPx)
+            assertEquals(12, custom.backgroundBlurPx)
+            preferences.resetAppearance()
+            assertEquals(Appearance(), preferences.appearance.first())
             assertTrue(runCatching { preferences.mode("artwork") }.exceptionOrNull() is IllegalArgumentException)
             assertTrue(runCatching { preferences.mode("material") }.exceptionOrNull() is IllegalArgumentException)
             preferences.glass(false)
@@ -470,7 +548,7 @@ class PreferencesStoreTest {
     }
 
     @Test fun legacyRemovedModesReadBackAsDarkWithoutReset() = runBlocking {
-        for (legacy in listOf("artwork", "material", "system")) {
+        for (legacy in listOf("artwork", "material")) {
             val (scope, job) = scope()
             try {
                 val resets = PreferenceResets()
@@ -591,5 +669,50 @@ class PreferencesStoreTest {
             PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.SETTINGS)))
         assertNotEquals(PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.SETTINGS)),
             PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.QUEUE)))
+    }
+
+    @Test fun lyricsTranslationSettingsPersistAcrossRestartAndRecoverFromInvalidString() = runBlocking {
+        val file = File(folder.root, "lyrics-translation.preferences_pb")
+        val queueFile = File(folder.root, "lyrics-translation-queue.preferences_pb")
+        val identity = identityFile("lyrics-translation")
+        val resets = PreferenceResets()
+
+        val (scope1, job1) = scope()
+        try {
+            val prefs1 = Preferences(
+                diskStore(file, scope1, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope1, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope1,
+            )
+            assertEquals(LyricsTranslationSettings(), prefs1.lyricsTranslationSettings.first())
+            prefs1.updateLyricsTranslationSettings {
+                it.copy(
+                    sourceLanguage = LyricsLanguage.DE,
+                    targetLanguage = LyricsLanguage.EN,
+                    autoDetectSource = false,
+                )
+            }
+        } finally {
+            job1.cancelAndJoin()
+        }
+
+        val (scope2, job2) = scope()
+        try {
+            val prefs2 = Preferences(
+                diskStore(file, scope2, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope2, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope2,
+            )
+            assertEquals(
+                LyricsTranslationSettings(LyricsLanguage.DE, LyricsLanguage.EN, autoDetectSource = false),
+                prefs2.lyricsTranslationSettings.first(),
+            )
+        } finally {
+            job2.cancelAndJoin()
+        }
     }
 }

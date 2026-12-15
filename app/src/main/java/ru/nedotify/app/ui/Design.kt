@@ -38,10 +38,22 @@ import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.brandedColorScheme
 import ru.nedotify.app.ui.tokens.DesignTokens
 
+internal data class GlassStyle(
+    val enabled: Boolean = true,
+    val tier: String = "balanced",
+    val opacity: Int = 49,
+    val blurPx: Int = 20,
+    val backgroundBlurPx: Int = 0,
+)
+
 val Blue:Color
     @Composable get()=MaterialTheme.colorScheme.primary
 val Night=Color(DesignTokens.Dark.background)
 val LocalGlass=staticCompositionLocalOf { true }
+internal val LocalGlassStyle = staticCompositionLocalOf { GlassStyle() }
+internal val LocalTabStyle = staticCompositionLocalOf { "floating" }
+internal val LocalShowPlatforms = staticCompositionLocalOf { true }
+internal val LocalNavLabels = staticCompositionLocalOf { true }
 val LocalPowerSave=staticCompositionLocalOf { false }
 internal val LocalReduceMotion=staticCompositionLocalOf { false }
 private val LocalSystemReduceMotion=staticCompositionLocalOf<Boolean?> { null }
@@ -52,11 +64,47 @@ val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop"
 internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,content:@Composable ()->Unit) {
     val systemReduceMotion = LocalSystemReduceMotion.current ?: rememberReducedMotion()
     val reduceMotion = appearance.reduceMotion || systemReduceMotion
-    val accent = if (appearance.accent == "system") wallpaperColorScheme(dark).primary else null
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalSystemReduceMotion provides systemReduceMotion, LocalGlass provides appearance.glass) {
-        NeDotifyTheme(dark,appearance.accent,
-            artworkColor=accent,
-            dynamicColors=false, uiStyle=UiStyle.Branded, content=content)
+    val resolvedAccentColor = when (appearance.accent) {
+        "system" -> wallpaperColorScheme(dark).primary
+        "track" -> artworkColor
+        else -> null
+    }
+    val glassStyle = remember(
+        appearance.glass,
+        appearance.glassTier,
+        appearance.glassOpacity,
+        appearance.glassBlurPx,
+        appearance.backgroundBlurPx,
+    ) {
+        GlassStyle(
+            enabled = appearance.glass,
+            tier = appearance.glassTier,
+            opacity = appearance.glassOpacity,
+            blurPx = appearance.glassBlurPx,
+            backgroundBlurPx = appearance.backgroundBlurPx,
+        )
+    }
+    val typography = remember(appearance.fontFamily, appearance.fontSizeSp) {
+        sonethTypographyFor(appearance.fontFamily, appearance.fontSizeSp)
+    }
+    CompositionLocalProvider(
+        LocalReduceMotion provides reduceMotion,
+        LocalSystemReduceMotion provides systemReduceMotion,
+        LocalGlass provides appearance.glass,
+        LocalGlassStyle provides glassStyle,
+        LocalTabStyle provides appearance.tabStyle,
+        LocalShowPlatforms provides appearance.showPlatforms,
+        LocalNavLabels provides appearance.navLabels,
+    ) {
+        NeDotifyTheme(
+            dark = dark,
+            accent = appearance.accent,
+            artworkColor = resolvedAccentColor,
+            dynamicColors = false,
+            uiStyle = UiStyle.Branded,
+            brandedTypography = typography,
+            content = content,
+        )
     }
 }
 
@@ -70,16 +118,45 @@ private fun wallpaperColorScheme(dark: Boolean): ColorScheme {
 }
 
 @Composable
-fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,dynamicColors:Boolean=accent=="system",uiStyle:UiStyle=UiStyle.Classic,content:@Composable ()->Unit) {
+fun NeDotifyTheme(
+    dark: Boolean,
+    accent: String = "neutral",
+    artworkColor: Color? = null,
+    dynamicColors: Boolean = accent == "system",
+    uiStyle: UiStyle = UiStyle.Classic,
+    content: @Composable () -> Unit,
+) = NeDotifyTheme(dark, accent, artworkColor, dynamicColors, uiStyle, sonethTypography, content)
+
+@Composable
+private fun NeDotifyTheme(
+    dark: Boolean,
+    accent: String,
+    artworkColor: Color?,
+    dynamicColors: Boolean,
+    uiStyle: UiStyle,
+    brandedTypography: Typography,
+    content: @Composable () -> Unit,
+) {
     val target=if(dynamicColors && artworkColor==null) {
         wallpaperColorScheme(dark)
     } else {
         val (primary,onPrimary)=themeAccentColors(if(uiStyle==UiStyle.Branded && accent=="system")"" else accent,dark)
-        remember(dark,artworkColor,primary,onPrimary,uiStyle) {
+        val isAmoled = accent == "amoled"
+        val tintSurfaces = uiStyle == UiStyle.Branded && accent !in setOf("neutral", "amoled", "system", "")
+        remember(dark,artworkColor,primary,onPrimary,uiStyle,isAmoled,tintSurfaces) {
             val accentColor = artworkColor ?: primary
             val resolvedOnPrimary = contrastInk(accentColor, onPrimary)
-            if (uiStyle == UiStyle.Branded) brandedColorScheme(dark, accentColor, resolvedOnPrimary)
-            else neDotifyColorScheme(dark, accentColor, resolvedOnPrimary)
+            if (uiStyle == UiStyle.Branded) {
+                brandedColorScheme(
+                    dark = dark,
+                    primary = accentColor,
+                    onPrimary = resolvedOnPrimary,
+                    amoled = isAmoled,
+                    surfaceTint = if (tintSurfaces) accentColor else null,
+                )
+            } else {
+                neDotifyColorScheme(dark, accentColor, resolvedOnPrimary)
+            }
         }
     }
     val colors=animatedPalette(target)
@@ -91,12 +168,13 @@ fun NeDotifyTheme(dark:Boolean,accent:String="neutral",artworkColor:Color?=null,
     val sectionTitle = DesignTokens.Typography.SectionTitle.let { type(it.size, it.lineHeight, it.weight) }
     val title=type(DesignTokens.Typography.Title.size,DesignTokens.Typography.Title.lineHeight,DesignTokens.Typography.Title.weight)
     val headline=type(DesignTokens.Typography.Headline.size,DesignTokens.Typography.Headline.lineHeight,DesignTokens.Typography.Headline.weight)
-    MaterialTheme(colorScheme=colors,typography=Typography(
+    val typography = if (uiStyle == UiStyle.Branded) brandedTypography else Typography(
         headlineLarge=headline,headlineMedium=headline,headlineSmall=sectionTitle,
         titleLarge=title,titleMedium=body.copy(fontWeight=FontWeight.SemiBold),titleSmall=small.copy(fontWeight=FontWeight.SemiBold),
         bodyLarge=body,bodyMedium=body,bodySmall=small,
         labelLarge=small.copy(fontWeight=FontWeight.Medium),labelMedium=label,labelSmall=label
-    )) {
+    )
+    MaterialTheme(colorScheme = colors, typography = typography) {
         CompositionLocalProvider(LocalContentColor provides colors.onBackground, LocalUiStyle provides uiStyle, content = content)
     }
 }
@@ -140,27 +218,41 @@ fun themeAccentColors(name:String,dark:Boolean):Pair<Color,Color> {
 }
 
 fun accentColor(name:String,dark:Boolean):Color=when(name) {
+    "track"->if(dark)Color(0xFF6BA6FF) else Color(0xFF1F58B8)
     "neutral"->if(dark)Color(0xFFDFEBEF) else Color(0xFF2D4852)
+    "amoled"->if(dark)Color(0xFFE8ECF2) else Color(0xFF1B1D24)
     "cyan"->if(dark)Color(0xFF4CC9FF) else Color(0xFF006A94)
     "blue"->if(dark)Color(0xFF69ACFF) else Color(0xFF005AC4)
     "violet"->if(dark)Color(0xFFBDA1FF) else Color(0xFF6B42C8)
     "mint"->if(dark)Color(0xFF37D8BA) else Color(0xFF007563)
+    "floral"->if(dark)Color(0xFFFF86B8) else Color(0xFFB82B64)
+    "sand"->if(dark)Color(0xFFF2BE74) else Color(0xFF8C5A00)
+    "sunset"->if(dark)Color(0xFFFF8562) else Color(0xFFB93C1A)
+    "graphite"->if(dark)Color(0xFF9EA8BC) else Color(0xFF434C5E)
     else->if(dark)Color(DesignTokens.Dark.primary) else Color(DesignTokens.Light.primary)
 }
 
 @Composable
 fun Modifier.glass(radius:Dp=DesignTokens.Radius.medium.dp,frosted:Boolean=false):Modifier {
     val colors=MaterialTheme.colorScheme
-    val canBlur=frosted && !LocalPowerSave.current && !LocalReduceMotion.current
-    val enabled=canBlur && LocalGlass.current
+    val style = LocalGlassStyle.current
+    val glassOn = LocalGlass.current && style.enabled
+    val canBlur=frosted && !LocalPowerSave.current && !LocalReduceMotion.current && style.tier != "none" && style.blurPx > 0
+    val enabled=canBlur && glassOn
     val shape=RoundedCornerShape(radius)
     val border = colors.onSurface.copy(alpha = .10f)
     if (!frosted) return this.clip(shape).background(colors.surface)
-    val blur by androidx.compose.animation.core.animateDpAsState(if(enabled)14.dp else 0.dp,tween(290,easing=LiquidEase),label="glass-blur")
-    val tint by androidx.compose.animation.core.animateFloatAsState(if(enabled).78f else 1f,tween(290,easing=LiquidEase),label="glass-tint")
+    val targetBlur = when {
+        !enabled -> 0.dp
+        style.tier == "ultra" -> style.blurPx.dp
+        else -> (style.blurPx * 0.7f).dp
+    }
+    val targetAlpha = if (glassOn) (1f - (style.opacity / 100f) * 0.72f).coerceIn(0.24f, 0.96f) else 1f
+    val blur by androidx.compose.animation.core.animateDpAsState(targetBlur,tween(290,easing=LiquidEase),label="glass-blur")
+    val tint by androidx.compose.animation.core.animateFloatAsState(targetAlpha,tween(290,easing=LiquidEase),label="glass-tint")
     return this.clip(shape).then(if(canBlur && (enabled || blur>0.dp))Modifier.hazeEffect(LocalBackdrop.current,HazeStyle(
         backgroundColor=colors.surface,tint=HazeTint(colors.surface.copy(alpha=tint)),blurRadius=blur,
-        noiseFactor=0f,fallbackTint=HazeTint(colors.surface))) else Modifier.background(colors.surface))
+        noiseFactor=0f,fallbackTint=HazeTint(colors.surface))) else Modifier.background(colors.surface.copy(alpha = tint)))
         .border(1.dp,border,shape)
 }
 

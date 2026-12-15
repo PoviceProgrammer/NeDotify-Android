@@ -49,9 +49,49 @@ object LiquidIcons {
             addPath(pathData=PathParser().parsePathString("M4.7 5.1v13.8").toNodes(),fill=null,stroke=SolidColor(Color.Black),strokeLineWidth=2.6f,strokeLineCap=StrokeCap.Round,strokeLineJoin=StrokeJoin.Round)
         }.build()
     }
+    internal val SkipDouble: ImageVector by lazy {
+        ImageVector.Builder("LiquidSkipDouble", 24.dp, 24.dp, 24f, 24f).apply {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M2 6.8Q2 5.5 3.1 6.2l7.2 5q1.1.8 0 1.6l-7.2 5Q2 18.5 2 17.2ZM12 6.8q0-1.3 1.1-.6l7.2 5q1.1.8 0 1.6l-7.2 5q-1.1.7-1.1-.6Z",
+                ).toNodes(),
+                fill = SolidColor(Color.Black),
+            )
+        }.build()
+    }
+    internal val LyricsSettings: ImageVector by lazy {
+        ImageVector.Builder("LiquidLyricsSettings", 24.dp, 24.dp, 24f, 24f).apply {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M2.5 7.5h9m5 0h5M2.5 16.5h4m5 0h10M11.5 7.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0ZM6.5 16.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0Z",
+                ).toNodes(),
+                stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round,
+            )
+        }.build()
+    }
     val Favorite:ImageVector by lazy {
         ImageVector.Builder(name="LiquidFavorite",defaultWidth=24.dp,defaultHeight=24.dp,viewportWidth=24f,viewportHeight=24f,autoMirror=false).apply {
             addPath(pathData=PathParser().parsePathString("M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z").toNodes(),fill=null,stroke=SolidColor(Color.Black),strokeLineWidth=1.9f,strokeLineCap=StrokeCap.Round,strokeLineJoin=StrokeJoin.Round)
+        }.build()
+    }
+    internal val Dislike: ImageVector by lazy {
+        ImageVector.Builder("LiquidDislike", 24.dp, 24.dp, 24f, 24f).apply {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M12 21S2.8 15.5 2.8 8.8A5.2 5.2 0 0 1 12 5.5a5.2 5.2 0 0 1 9.2 3.3C21.2 15.5 12 21 12 21ZM12 5.5l-2.4 4 4.5 3.2-3.1 3.8 1 4.5",
+                ).toNodes(),
+                stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            )
+        }.build()
+    }
+
+    internal val LyricsLetter: ImageVector by lazy {
+        ImageVector.Builder("LiquidLyricsLetter", 24.dp, 24.dp, 24f, 24f).apply {
+            addPath(
+                pathData = PathParser().parsePathString("M5 4h14v2.3h-5.8V20h-2.4V6.3H5Z").toNodes(),
+                fill = SolidColor(Color.Black),
+            )
         }.build()
     }
     val More:ImageVector by lazy {
@@ -190,6 +230,7 @@ object LiquidIcons {
     val ProfilePrivacy by outline("ProfilePrivacy", "M12 3l8 3v5c0 4.5-3 8-8 10-5-2-8-5.5-8-10V6l8-3Z")
     val ProfileInfo by outline("ProfileInfo", "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM12 11v5m0-8h.1")
     val ProfileTransfers by outline("ProfileTransfers", "M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4")
+    val Bell by outline("LiquidBell", "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0")
 
     private fun outline(name: String, path: String) = lazy {
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {

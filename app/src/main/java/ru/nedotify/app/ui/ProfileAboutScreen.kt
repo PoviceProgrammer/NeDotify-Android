@@ -51,7 +51,8 @@ internal fun ProfileAboutContent(onLicenses: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Image(painterResource(R.drawable.ic_nedotify), null, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
                 Column {
-                    Text("Soneth", style = MaterialTheme.typography.titleLarge)
+                    val wordmark = sonethWordmark(MaterialTheme.typography.titleLarge)
+                    Text("Soneth", style = wordmark, maxLines = 1, autoSize = sonethHeadingAutoSize(wordmark.fontSize))
                     ProfileNote("Музыка всегда с тобой")
                 }
             }
@@ -76,8 +77,9 @@ internal fun ProfileAboutContent(onLicenses: () -> Unit) {
 }
 
 private val bundledLicenses = listOf("Soneth" to "Soneth.txt", "Fluent" to "Fluent.txt", "Heroicons" to "Heroicons.txt",
-    "Iconoir" to "Iconoir.txt", "Lucide" to "Lucide.txt", "Material Symbols" to "MaterialSymbols.txt",
-    "Phosphor" to "Phosphor.txt", "Remix Icon" to "Remix.txt", "Tabler" to "Tabler.txt")
+    "Iconoir" to "Iconoir.txt", "Inter" to "Inter.txt", "Lucide" to "Lucide.txt", "Material Symbols" to "MaterialSymbols.txt",
+    "Phosphor" to "Phosphor.txt", "Remix Icon" to "Remix.txt", "Riff Mobile" to "RiffMobile.txt", "Tabler" to "Tabler.txt",
+    "Unbounded" to "Unbounded.txt")
 
 @Composable
 internal fun ProfileLicensesScreen() {

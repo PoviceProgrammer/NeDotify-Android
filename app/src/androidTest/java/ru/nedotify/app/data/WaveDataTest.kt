@@ -89,6 +89,25 @@ class WaveDataTest {
         }
     }
 
+    @Test fun playlistReuploadsAreFamiliarButQueuedDiscoveriesAreNot(): Unit = runBlocking {
+        withLibrary { dao ->
+            val saved = Track("saved", "Glass", "Lumen", durationMs = 180_000, source = "soundcloud", sourceId = "1")
+            val alias = saved.copy(id = "alias", source = "youtube", sourceId = "Z1234567890", title = "Glass (Official Video)")
+            val newTrack = saved.copy(id = "discovery", title = "Second Song", sourceId = "2")
+            dao.putPlaylist(Playlist("mix", "Saved mix"))
+            dao.addToPlaylist("mix", saved)
+            dao.ensureTracks(listOf(newTrack))
+            val savedRecording = dao.registerWaveRecording(saved, 1)
+            val aliasRecording = dao.registerWaveRecording(alias, 2)
+            val newRecording = dao.registerWaveRecording(newTrack, 3)
+            assertEquals(savedRecording, aliasRecording)
+            assertEquals(setOf(savedRecording), dao.familiarWaveRecordings().toSet())
+            assertFalse(HomeRecordingIndex(dao.familiarWaveTracks()).contains(newTrack))
+            dao.rememberSession(newTrack, ListeningSession("new-listen", newTrack.id, 4, 1500, false))
+            assertEquals(setOf(savedRecording, newRecording), dao.familiarWaveRecordings().toSet())
+        }
+    }
+
     @Test fun measuredEventsAreTimestampedAndCheckpointsAreIdempotent(): Unit = runBlocking {
         withLibrary { dao ->
             val track = Track("wave-events", "Events", "Lumen", durationMs = 180_000, source = "soundcloud")
@@ -106,6 +125,40 @@ class WaveDataTest {
             assertEquals(1L, events.single { it.kind == "SHOW" }.occurredAt)
             assertEquals("finished", events.single { it.kind == "FINISH" }.sessionId)
             assertEquals(1, events.map { it.recordingId }.distinct().size)
+        }
+    }
+
+    @Test fun memoryReopensAndForgetsRemovedHistoryWithoutUnblockingCopies(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "wave-memory-${java.util.UUID.randomUUID()}"
+        suspend fun withReopenedDatabase(action: suspend (LibraryDatabase) -> Unit) {
+            val database = Room.databaseBuilder(context, LibraryDatabase::class.java, name).build()
+            try { action(database) } finally { database.close() }
+        }
+        val now = System.currentTimeMillis()
+        val track = Track("memory:a", "Glass", "Lumen", durationMs = 180_000, source = "local")
+        val copy = track.copy(id = "memory:b", source = "youtube", sourceId = "Z1234567890")
+        val session = ListeningSession("wave:one", track.id, now - 86_400_000, 45_000, false)
+        val config = WaveRankingConfig()
+        withReopenedDatabase { db ->
+            val dao = db.library()
+            dao.ensureTracks((1..12).map { track.copy(id = "prepared:$it", title = "Song $it") } + track + copy)
+            assertTrue(dao.waveLibrary(now, config).memory.records.isEmpty())
+            dao.rememberSession(track, session)
+            dao.dislikeForWave(track, now)
+        }
+        withReopenedDatabase { db ->
+            val dao = db.library()
+            val id = dao.registerWaveRecording(copy, now)
+            val snapshot = dao.waveLibrary(now, config, listOf(session))
+            assertEquals(1, snapshot.sessions.size)
+            assertFalse(snapshot.memory.allowed(id, now))
+            assertTrue(id in snapshot.blocked)
+            dao.deleteTrackHistory(track.id)
+            assertTrue(dao.waveLibrary(now, config).memory.allowed(id, now))
+            assertTrue(id in dao.waveLibrary(now, config).blocked)
+            dao.undoWaveDislike(id, now)
+            assertFalse(id in dao.waveLibrary(now, config).blocked)
         }
     }
 

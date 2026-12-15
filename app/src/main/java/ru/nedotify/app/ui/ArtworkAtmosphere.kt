@@ -28,6 +28,7 @@ import coil3.size.Scale
 import coil3.toBitmap
 import kotlinx.coroutines.*
 import ru.nedotify.app.data.Appearance
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 internal data class CoverAtmosphere(
@@ -42,23 +43,50 @@ internal data class PlayerArtworkPalette(val base: Color, val upper: Color, val 
 internal object CoverAtmospheres {
     private const val SampleSize=112
     private const val BlurRadius=4
-    private val cache=object:LruCache<String,CoverAtmosphere>(16){}
+    private val cache=object:LruCache<String,CoverAtmosphere>(24){}
+    private val inFlight = ConcurrentHashMap<String, Deferred<CoverAtmosphere?>>()
     fun cached(uri: String, radius: Int = BlurRadius): CoverAtmosphere? = cache.get("$radius:$uri")
     suspend fun load(context:Context,uri:String, radius: Int = BlurRadius):CoverAtmosphere? {
         val key = "$radius:$uri"
         cache.get(key)?.let {return it}
-        return try {
-            val result=context.imageLoader.execute(ImageRequest.Builder(context).data(uri)
-                .size(SampleSize,SampleSize).scale(Scale.FIT).allowHardware(false).build())
-            if(result !is SuccessResult)return null
-            val atmosphere=withContext(Dispatchers.Default){
-                val (width,height)=sampleDimensions(result.image.width,result.image.height)
-                fromBitmap(result.image.toBitmap(width,height), radius)
+        val existing = inFlight[key]
+        if (existing != null) {
+            return try {
+                existing.await()
+            } catch (_: CancellationException) {
+                if (currentCoroutineContext().isActive) null else throw CancellationException()
             }
-            cache.put(key,atmosphere)
-            atmosphere
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){null}
+        }
+        return coroutineScope {
+            val created = async(Dispatchers.IO) {
+                try {
+                    val result = context.imageLoader.execute(
+                        ImageRequest.Builder(context).data(uri)
+                            .size(SampleSize, SampleSize).scale(Scale.FIT).allowHardware(false).build(),
+                    )
+                    if (result !is SuccessResult) return@async null
+                    val atmosphere = withContext(Dispatchers.Default) {
+                        val (width, height) = sampleDimensions(result.image.width, result.image.height)
+                        fromBitmap(result.image.toBitmap(width, height), radius)
+                    }
+                    cache.put(key, atmosphere)
+                    atmosphere
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    inFlight.remove(key)
+                }
+            }
+            val prev = inFlight.putIfAbsent(key, created)
+            if (prev != null) {
+                created.cancel()
+                prev.await()
+            } else {
+                created.await()
+            }
+        }
     }
 
     private fun sampleDimensions(width:Int,height:Int):Pair<Int,Int> {
@@ -185,9 +213,12 @@ internal fun rememberCoverAtmosphere(
         return atmosphere
     }
     val model=rememberArtworkModel(artwork,offline)
-    val atmosphere = remember(context, model) { mutableStateOf<CoverAtmosphere?>(null) }
-    LaunchedEffect(atmosphere) {
-        atmosphere.value = model?.let { CoverAtmospheres.load(context, it) }
+    val initialCached = remember(model) { model?.let { CoverAtmospheres.cached(it) } }
+    val atmosphere = remember(context, model) { mutableStateOf(initialCached) }
+    LaunchedEffect(atmosphere, model) {
+        if (atmosphere.value == null && model != null) {
+            atmosphere.value = CoverAtmospheres.load(context, model)
+        }
     }
     return atmosphere.value
 }
@@ -225,9 +256,15 @@ internal fun LiquidBackdrop(
         ) { bitmap ->
             val image = remember(bitmap) { bitmap?.asImageBitmap() }
             if (image != null) {
-                val imageModifier = Modifier.fillMaxSize()
+                val extraBlur = LocalGlassStyle.current.backgroundBlurPx
+                val blurDp = if (prominentArtwork) (28 + extraBlur).dp else extraBlur.dp
+                val imageModifier = if (blurDp > 0.dp && !LocalPowerSave.current && !reduced) {
+                    Modifier.fillMaxSize().blur(blurDp, BlurredEdgeTreatment.Rectangle)
+                } else {
+                    Modifier.fillMaxSize()
+                }
                 Image(image, null,
-                    if (prominentArtwork) imageModifier.blur(28.dp, BlurredEdgeTreatment.Rectangle) else imageModifier,
+                    imageModifier,
                     contentScale = ContentScale.Crop,
                     alpha = artworkOpacity, filterQuality = FilterQuality.Low)
             }
@@ -243,5 +280,8 @@ internal fun LiquidBackdrop(
     }
 }
 
-internal fun appearanceIsDark(appearance: Appearance, systemDark: Boolean = false): Boolean =
-    appearance.mode != "light"
+internal fun appearanceIsDark(appearance: Appearance, systemDark: Boolean = false): Boolean = when (appearance.mode) {
+    "light" -> false
+    "system" -> systemDark
+    else -> true
+}

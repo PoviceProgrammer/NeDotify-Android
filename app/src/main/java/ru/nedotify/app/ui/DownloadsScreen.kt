@@ -26,7 +26,7 @@ import java.util.Locale
 
 @Composable
 fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>,
-    number: Int? = null, active: Boolean = false, playing: Boolean = false) {
+    number: Int? = null, active: Boolean = false, playing: Boolean = false, onFavorite: (() -> Unit)? = null) {
     val item=row.download;val track=row.track
     val exporting by model.exporting.collectAsStateWithLifecycle()
     val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
@@ -52,7 +52,8 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
             .semantics { selected = true }
         else -> Modifier
     }
-    SwipeToPlayNext(playNext) {
+    val enqueue: (() -> Unit)? = if (item.state == "complete") ({ playback.addToQueue(track) }) else null
+    LibraryTrackSwipe(track.id, true, playNext, enqueue, onFavorite) {
         Column(Modifier.fillMaxWidth().then(surface).clickable(enabled=item.state=="complete"){playback.play(track,queue)}
             .then(resize).padding(
                 horizontal = if (number == null) DesignTokens.Spacing.md.dp else 0.dp,

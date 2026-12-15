@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -286,21 +287,40 @@ class LiquidUiPolishNativeTest {
         compose.onNodeWithTag("liquid-navigation").assertIsDisplayed()
     }
 
-    @Test fun compactPlayerKeepsQueueAndLyricsReachableAtDoubleFontScale() {
+    @Test fun compactPlayerFitsTransportAndActionCapsulesAtDoubleFontScale() {
         var queue = 0
         var lyrics = 0
+        var added = 0
+        var shared = 0
         screen(fontScale = 2f) {
-            val now = LiquidNativeFixtures.now().copy(
+            val now = LiquidNativeFixtures.now(playing = false).copy(
                 title = "Длинное название музыкальной записи для маленького экрана",
                 artist = "Имя исполнителя",
             )
             LiquidPlayerContent(now, true, {}, {}, {}, {}, {}, {}, { queue++ }, { lyrics++ }, {},
-                timeline = { PlayerTimelineContent(now.id, 1000L, now.duration, {}) },
-                artworkPainter = LiquidNativeFixtures.painter())
+                timeline = { PlayerTimelineContent(now.id, rememberUpdatedState(1000L), now.duration, {}) },
+                artworkPainter = LiquidNativeFixtures.painter(),
+                trackActions = TrackActions(onAddToPlaylist = { added++ }, onShare = { shared++ }))
         }
-        compose.onNodeWithText("Очередь").performScrollTo().performClick()
-        compose.onNodeWithText("Текст").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(listOf(1, 1), listOf(queue, lyrics)) }
+        compose.onNodeWithTag("liquid-full-artwork").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Позиция воспроизведения").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Воспроизвести").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Добавить в плейлист").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Текст песни").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Действия с текущим треком").performClick()
+        val sheet = compose.onNodeWithTag("track-action-sheet")
+        sheet.assertIsDisplayed().assertHeightIsEqualTo(280.dp)
+        compose.onNodeWithText("Вкус по треку").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Поделиться треком").performClick()
+        compose.onNodeWithTag("track-action-sheet").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Действия с текущим треком").performClick()
+        sheet.performScrollToNode(hasText("Таймер сна"))
+        compose.onNodeWithContentDescription("Поделиться треком").assertIsDisplayed()
+        compose.onNodeWithText("Таймер сна").performClick()
+        compose.onNodeWithText("Таймер не установлен").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть").performClick()
+        compose.onNodeWithContentDescription("Открыть очередь").performClick()
+        compose.runOnIdle { assertEquals(listOf(1, 1, 1, 1), listOf(queue, lyrics, added, shared)) }
     }
 
     private fun homeActions(

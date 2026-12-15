@@ -33,50 +33,55 @@ internal val LocalChromeBackdrop = staticCompositionLocalOf<ChromeBackdrop?> { n
 internal fun ChromeGlass(
     radius: Dp,
     modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = remember(radius) { RoundedCornerShape(radius) },
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val backdrop = LocalChromeBackdrop.current
+    val style = LocalGlassStyle.current
+    val glassOn = LocalGlass.current && style.enabled
     val dark = colors.background.luminance() < .4f
     val branded = LocalUiStyle.current == UiStyle.Branded
     val neutral = when {
-        branded && dark -> Color(0xFF13141A)
-        branded -> Color(0xFFF6F7FA)
+        branded && dark -> colors.surfaceContainerLow
+        branded -> colors.surface
         dark -> Color(0xFF111214)
         else -> Color(0xFFF8F9FA)
     }
-    val tint = neutral.copy(
-        alpha = when {
-            branded && dark -> .66f
-            branded -> .74f
-            dark -> .56f
-            else -> .58f
-        }
-    )
-    val fallback = if (LocalGlass.current) neutral.copy(alpha = if (branded) .78f else .64f) else colors.surface
-    val shape = remember(radius) { RoundedCornerShape(radius) }
-    val rim = remember(dark, branded) {
+    // opacity = 0 means opaque (alpha ~0.95), opacity = 100 means maximum translucency (alpha ~0.22).
+    val translucencyAlpha = (1f - (style.opacity / 100f) * 0.74f).coerceIn(0.22f, 0.96f)
+    val tint = neutral.copy(alpha = if (glassOn) translucencyAlpha else 1f)
+    val fallback = if (glassOn) neutral.copy(alpha = translucencyAlpha.coerceAtLeast(0.32f)) else colors.surface
+    val blurEnabled = backdrop != null && glassOn && style.tier != "none" && style.blurPx > 0
+    val blurRadius = when {
+        !blurEnabled -> 0.dp
+        backdrop!!.lightweight -> (style.blurPx * 0.25f).dp.coerceAtLeast(2.dp)
+        style.tier == "ultra" -> style.blurPx.dp
+        else -> (style.blurPx * 0.55f).dp.coerceAtLeast(2.dp)
+    }
+    val hazeScale = if (style.tier == "ultra") HazeInputScale.Fixed(0.85f) else HazeInputScale.Fixed(0.42f)
+    val rim = remember(dark, branded, colors.onSurface) {
         when {
-            branded && dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .14f), Color.White.copy(alpha = .06f), Color.White.copy(alpha = .09f)))
-            branded -> Brush.verticalGradient(listOf(Color.Black.copy(alpha = .08f), Color.Black.copy(alpha = .05f), Color.Black.copy(alpha = .09f)))
+            branded && dark -> Brush.verticalGradient(listOf(colors.onSurface.copy(alpha = .14f), colors.onSurface.copy(alpha = .06f), colors.onSurface.copy(alpha = .09f)))
+            branded -> Brush.verticalGradient(listOf(colors.onSurface.copy(alpha = .08f), colors.onSurface.copy(alpha = .05f), colors.onSurface.copy(alpha = .09f)))
             dark -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .30f), Color.White.copy(alpha = .10f), Color.White.copy(alpha = .19f)))
             else -> Brush.verticalGradient(listOf(Color.White.copy(alpha = .82f), Color.Black.copy(alpha = .09f), Color.Black.copy(alpha = .19f)))
         }
     }
     val borderWidth = if (branded) 1.dp else Dp.Hairline
     Box(modifier.clip(shape).border(borderWidth, rim, shape)) {
-        if (backdrop == null) {
+        if (!blurEnabled) {
             Box(Modifier.matchParentSize().background(fallback))
         } else {
             // Both surfaces read one source. Only their bounded background layers are filtered.
-            Box(Modifier.matchParentSize().hazeEffect(backdrop.state, HazeStyle(
+            Box(Modifier.matchParentSize().hazeEffect(backdrop!!.state, HazeStyle(
                 backgroundColor = colors.background,
                 tint = HazeTint(tint),
-                blurRadius = if (backdrop.lightweight) 4.dp else 7.dp,
+                blurRadius = blurRadius,
                 noiseFactor = 0f,
                 fallbackTint = HazeTint(fallback),
             )) {
-                inputScale = HazeInputScale.Fixed(.40f)
+                inputScale = hazeScale
             })
         }
         content()

@@ -58,8 +58,8 @@ internal fun AnnualListeningContent(state: AnnualReportState, onYear: (Int) -> U
     var rulesOpen by rememberSaveable { mutableStateOf(false) }
     val date = annualDateFormat
     LazyColumn(
-        Modifier.fillMaxSize().padding(bottom = chromeBottomPadding()),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp),
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp + chromeBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (year != null) item(key = "period") {

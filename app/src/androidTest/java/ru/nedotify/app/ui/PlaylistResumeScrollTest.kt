@@ -27,6 +27,25 @@ class PlaylistResumeScrollTest {
 
     @Test fun brandedPlaylistRestoresTheTrackThatStartedInBackground() = restorePlaylist(UiStyle.Branded)
 
+    @Test fun queueOpensAtCurrentTrackAfterRestoreAndAfterReturningFromAnotherPage() {
+        val queue = List(100) { QueueRow("queue-$it", "Очередь $it") }
+        val shown = mutableStateOf(NowPlaying())
+        val active = mutableStateOf(true)
+        compose.setContent {
+            NeDotifyTheme(true, uiStyle = UiStyle.Branded) {
+                PlaybackQueueList(shown.value, Modifier.fillMaxSize(), active.value, { shown.value }, {}) { _, item, _ ->
+                    Text(item.title, Modifier.height(76.dp))
+                }
+            }
+        }
+        compose.runOnIdle { shown.value = NowPlaying(id = queue[40].id, activeIndex = 40, queue = queue) }
+        compose.onNodeWithText("Очередь 40").assertIsDisplayed()
+        compose.runOnIdle { active.value = false }
+        compose.runOnIdle { shown.value = shown.value.copy(id = queue[72].id, activeIndex = 72) }
+        compose.runOnIdle { active.value = true }
+        compose.onNodeWithText("Очередь 72").assertIsDisplayed()
+    }
+
     @Test fun queueWaitsForTheUpdatedTimelineAndUsesTheActiveOccurrence() {
         val queue = List(500) { QueueRow("queue-$it", "Очередь $it") }
         val initial = NowPlaying(id = queue.first().id, activeIndex = 0, queue = queue)

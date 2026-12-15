@@ -36,8 +36,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.DailyMix
+import ru.nedotify.app.data.HomeCollection
+import ru.nedotify.app.data.HomeDiscoveryItem
+import ru.nedotify.app.data.HomeReleaseItem
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.WaveMode
+import ru.nedotify.app.data.WaveMood
+import ru.nedotify.app.data.WaveSettings
+import ru.nedotify.app.data.WaveStatus
 import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
@@ -52,6 +60,20 @@ data class LiquidHomeState(
     val dailyMixes:List<DailyMix> = emptyList(),val recommendationDescription:String="",
     val currentTrack: NowPlaying? = null, val emptyLibrary: Boolean = false, val artworkBackground: Boolean = false,
     val recommendationTitle: String = "Для тебя",
+    val waveStarting: Boolean = false,
+    val waveActive: Boolean = false,
+    val waveSettings: WaveSettings = WaveSettings(),
+    val waveStatus: WaveStatus = WaveStatus.IDLE,
+    val waveStatusMessage: String? = null,
+    val waveAheadCount: Int = 0,
+    val forYouCollections: List<HomeCollection> = emptyList(),
+    val discoveries: List<HomeDiscoveryItem> = emptyList(),
+    val newReleases: List<HomeReleaseItem> = emptyList(),
+    val isColdStart: Boolean = false,
+    val hasPersonalizationData: Boolean = false,
+    val backgroundRefreshing: Boolean = false,
+    val offline: Boolean = false,
+    val totalPlaylistCount: Int = quickPlaylists.size,
 )
 data class LiquidHomeActions(
     val play:(Track,List<Track>)->Unit,val openPlaylist:(String)->Unit,val openLibrary:(String)->Unit,
@@ -60,6 +82,19 @@ data class LiquidHomeActions(
     val openCurrent: () -> Unit = {},
     val resumeCurrent: () -> Unit = {},
     val startWave: (() -> Unit)? = null,
+    val toggleWave: (() -> Unit)? = null,
+    val setWaveMode: ((WaveMode) -> Unit)? = null,
+    val setWaveMood: ((WaveMood) -> Unit)? = null,
+    val setWaveSettings: ((WaveSettings) -> Unit)? = null,
+    val resetWaveSettings: (() -> Unit)? = null,
+    val retryWave: (() -> Unit)? = null,
+    val openArtist: ((CatalogKey) -> Unit)? = null,
+    val openAlbum: ((CatalogKey) -> Unit)? = null,
+    val openWaveTuning: (() -> Unit)? = null,
+    val openWaveBlocked: (() -> Unit)? = null,
+    val playPlaylist: ((String) -> Unit)? = null,
+    val renamePlaylist: ((String, String) -> Unit)? = null,
+    val deletePlaylist: ((String) -> Unit)? = null,
 )
 data class LiquidLibraryState(
     val playlists:List<LiquidPlaylistCard>,val sortLabel:String="Недавно созданные",val grid:Boolean=true
@@ -107,7 +142,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
     val featuredId = state.currentTrack?.id ?: state.hero?.id
     val recent = remember(state.continueTracks, featuredId) { state.continueTracks.filterNot { it.id == featuredId } }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
-        actions.startWave?.let { start -> item(key = "my-wave") { WaveStartButton(start) } }
+        actions.startWave?.let { start -> item(key = "my-wave") { WaveStartButton(start, state.waveStarting) } }
         if (featuredId != null) item(key = "hero") {
             LiquidSectionHeading("Продолжить слушать")
             LiquidHomeHero(state, actions, cover)
@@ -155,11 +190,15 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
 }
 
 @Composable
-internal fun WaveStartButton(onStart: () -> Unit) {
-    BrandedButton(onStart, Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 48.dp)) {
-        AnimatedIcon(AppIcons.Wave, null, Modifier.size(20.dp))
+internal fun WaveStartButton(onStart: () -> Unit, starting: Boolean) {
+    BrandedButton(onStart, Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 48.dp), enabled = !starting) {
+        if (starting) CircularProgressIndicator(Modifier.size(20.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+        else AnimatedIcon(AppIcons.Wave, null, Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
-        Text("Моя волна")
+        val style = if (!starting && LocalUiStyle.current == UiStyle.Branded) {
+            MaterialTheme.typography.headlineSmall.copy(fontSize = 17.sp, lineHeight = 22.sp)
+        } else LocalTextStyle.current
+        Text(if (starting) "Запускаем «Мою волну»…" else "Моя волна", style = style)
     }
 }
 
@@ -302,7 +341,8 @@ internal fun LiquidTrackCoverCard(
         Box(Modifier.clip(RoundedCornerShape(11.dp))) {
             cover(track.coverUrl, Modifier.size(artworkSize.width, artworkSize.height))
         }
-        Text(track.title,fontSize=13.sp,lineHeight=17.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
+        Text(track.title, style = sonethCardTitle(13.sp, 17.sp), maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
         Text(track.artist,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=4.dp))
     }
 }
@@ -341,7 +381,8 @@ internal fun LiquidMixCard(title:String,subtitle:String,coverUrls:List<String>,o
                 cover(covers.firstOrNull().orEmpty(),Modifier.fillMaxSize())
             }
         }
-        Text(title,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
+        Text(title, style = sonethCardTitle(14.sp, 18.sp), maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 9.dp))
         if(subtitle.isNotBlank())Text(subtitle,fontSize=12.sp,lineHeight=16.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=3.dp))
     }
 }
@@ -356,7 +397,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
     val columns=if(!state.grid || LocalDensity.current.fontScale>=1.6f)1 else 2
     val sizeMotion = if (LocalReduceMotion.current) Modifier
         else Modifier.animateContentSize(tween(220, easing = LiquidEase))
-    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
+    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize().then(sizeMotion),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
         horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
         if (header != null) item(key="setup",span={GridItemSpan(maxLineSpan)}) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { header() }
@@ -379,7 +420,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
         }
         items(state.playlists,key={"playlist:${it.id}"}) {card->
             val movement = if (LocalReduceMotion.current) Modifier else Modifier.animateItem(LiquidItemIn,LiquidPlacement,LiquidItemOut)
-            Column(movement.fillMaxWidth().then(sizeMotion)) {
+            Column(movement.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().combinedClickable(role=Role.Button,onClickLabel="Открыть плейлист ${card.title}",onLongClickLabel="Действия с плейлистом ${card.title}",
                     onClick={actions.openPlaylist(card.id)},onLongClick={actions.playlistMore(card.id)})) {
                     Box(Modifier.fillMaxWidth().aspectRatio(if(columns==1 && !state.grid)2.1f else 1f).clip(RoundedCornerShape(12.dp))) {cover(card.coverUrl,Modifier.matchParentSize())}

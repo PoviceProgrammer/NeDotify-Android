@@ -71,6 +71,11 @@ internal object AppIcons {
         shape("M10 14 21 3", filled = false)
         shape("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", filled = false)
     }
+    val Share: ImageVector by vector("Share", defaultStroke = 1.8f) {
+        shape("M8.6 10.6 15.4 6.7M8.6 13.4l6.8 3.9", filled = false)
+        shape("M9 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM21 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM21 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+            filled = false)
+    }
 
     // Tabler
     val Sort: ImageVector by vector("Sort", defaultStroke = 2f) {

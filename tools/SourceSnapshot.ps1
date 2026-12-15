@@ -39,7 +39,7 @@ function Get-ReviewSources([string]$ProjectRoot) {
         # that describe it.
         $extension = $_.Extension.ToLowerInvariant()
         if ($extension -in @('.kt', '.java', '.xml', '.gradle', '.properties', '.toml', '.ps1',
-                '.bat', '.pro', '.jar', '.py', '.md', '.json', '.png', '.yml', '.yaml',
+                '.bat', '.pro', '.jar', '.py', '.md', '.json', '.png', '.yml', '.yaml', '.ttf',
                 '.txt', '.lockfile', '.html', '.css', '.js', '.mjs', '.svg', '.jpg', '.jpeg', '.aac', '.m4a') -or
             $_.Name -in @('.gitignore', '.gitattributes') -or
             $relative -like 'app/schemas/*.json' -or $relative -eq 'gradlew' -or

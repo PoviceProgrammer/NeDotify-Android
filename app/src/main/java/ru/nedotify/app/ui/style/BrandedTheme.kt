@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -21,22 +22,65 @@ import ru.nedotify.app.ui.glass
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /**
- * Semantic names over the Branded graphite palette; glass is reserved for floating layers
+ * Semantic names over the Branded palette; glass is reserved for floating layers
  * (mini-player, bottom bar, toasts), matte for in-place cards and controls.
  */
 internal enum class BrandedSurfaceLevel { Flat, Matte, Raised, Glass }
 
-/** Graphite surface hierarchy for the Branded visual voice, independent of Material You. */
-internal fun brandedColorScheme(dark: Boolean, primary: Color, onPrimary: Color): ColorScheme {
-    val background = if (dark) Color(0xFF0F1014) else Color(0xFFF3F4F6)
-    val surface = if (dark) Color(0xFF17181E) else Color(0xFFFFFFFF)
-    val surfaceLow = if (dark) Color(0xFF131419) else Color(0xFFFAFAFC)
-    val surfaceRaised = if (dark) Color(0xFF23252E) else Color(0xFFE7E9EE)
-    val surfaceHighest = if (dark) Color(0xFF2B2D38) else Color(0xFFDFE2E9)
-    val ink = if (dark) Color(0xFFF5F6F8) else Color(0xFF14151A)
-    val muted = if (dark) Color(0xFFA2A6B3) else Color(0xFF565A66)
-    val outline = if (dark) Color(0xFF3E4250) else Color(0xFF707582)
-    val outlineVariant = if (dark) Color(0xFF282A34) else Color(0xFFE0E2E9)
+/**
+ * Branded surface hierarchy. Chromatic themes pass [surfaceTint] so the entire
+ * background/card/control surface hierarchy harmonizes with the chosen theme
+ * (e.g. deep burgundy/pastel blush for Floral, deep forest/pastel mint for Mint),
+ * while Neutral/System keep graphite and AMOLED uses pitch black in dark mode.
+ */
+internal fun brandedColorScheme(
+    dark: Boolean,
+    primary: Color,
+    onPrimary: Color,
+    amoled: Boolean = false,
+    surfaceTint: Color? = null,
+): ColorScheme {
+    fun tinted(base: Color, amount: Float): Color =
+        if (surfaceTint != null && !amoled) lerp(base, surfaceTint, amount) else base
+
+    val background = when {
+        dark && amoled -> Color(0xFF000000)
+        dark -> tinted(Color(0xFF0F1014), 0.09f)
+        else -> tinted(Color(0xFFFDFDFE), 0.055f).let { if (surfaceTint == null) Color(0xFFF3F4F6) else it }
+    }
+    val surfaceLow = when {
+        dark && amoled -> Color(0xFF070709)
+        dark -> tinted(Color(0xFF131419), 0.115f)
+        else -> tinted(Color(0xFFFAFBFD), 0.085f).let { if (surfaceTint == null) Color(0xFFFAFAFC) else it }
+    }
+    val surface = when {
+        dark && amoled -> Color(0xFF0C0C10)
+        dark -> tinted(Color(0xFF17181E), 0.145f)
+        else -> tinted(Color(0xFFF7F8FA), 0.125f).let { if (surfaceTint == null) Color(0xFFFFFFFF) else it }
+    }
+    val surfaceRaised = when {
+        dark && amoled -> Color(0xFF17171E)
+        dark -> tinted(Color(0xFF23252E), 0.19f)
+        else -> tinted(Color(0xFFECEEF2), 0.18f).let { if (surfaceTint == null) Color(0xFFE7E9EE) else it }
+    }
+    val surfaceHighest = when {
+        dark && amoled -> Color(0xFF22222B)
+        dark -> tinted(Color(0xFF2B2D38), 0.23f)
+        else -> tinted(Color(0xFFE1E4EA), 0.23f).let { if (surfaceTint == null) Color(0xFFDFE2E9) else it }
+    }
+    val ink = if (dark) tinted(Color(0xFFF5F6F8), 0.04f) else tinted(Color(0xFF14151A), 0.06f)
+    // The dark muted ink keeps >= 4.5:1 contrast on every chromatic surfaceContainerHigh tint.
+    val muted = if (dark) tinted(Color(0xFFB0B4C0), 0.13f) else tinted(Color(0xFF565A66), 0.12f)
+    val outline = when {
+        dark && amoled -> Color(0xFF34343F)
+        dark -> tinted(Color(0xFF3E4250), 0.24f)
+        else -> tinted(Color(0xFF707582), 0.18f)
+    }
+    val outlineVariant = when {
+        dark && amoled -> Color(0xFF1D1D24)
+        dark -> tinted(Color(0xFF282A34), 0.20f)
+        else -> tinted(Color(0xFFE0E2E9), 0.20f)
+    }
     val container = primary.copy(alpha = if (dark) .22f else .14f).compositeOver(surface)
     val secondary = if (dark) Color(0xFFB3B8C6) else Color(0xFF474C59)
     val tertiary = if (dark) Color(0xFFD1B7C8) else Color(0xFF6B4C62)

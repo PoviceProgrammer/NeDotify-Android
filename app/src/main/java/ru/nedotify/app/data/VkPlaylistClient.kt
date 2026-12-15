@@ -979,7 +979,8 @@ private class ParsedVkPageBuilder(
                         current.optInt("totalCount").takeIf { it > 0 }?.let { if (totalCount == null) totalCount = it }
                         current.optInt("count").takeIf { it > 0 }?.let { if (totalCount == null) totalCount = it }
                         current.optInt("nextOffset").takeIf { it > 0 }?.let { nextOffset = maxOf(nextOffset ?: 0, it) }
-                        if (current.optBoolean("hasMore")) hasMore = true
+                        // Guest load_section responses encode this flag as 1 or 0.
+                        if (current.optBoolean("hasMore") || current.optInt("hasMore") == 1) hasMore = true
                         current.optText("accessHash").ifBlank { current.optText("access_hash") }
                             .takeIf { it.isNotBlank() && accessHash.isBlank() }?.let { accessHash = it }
                     }

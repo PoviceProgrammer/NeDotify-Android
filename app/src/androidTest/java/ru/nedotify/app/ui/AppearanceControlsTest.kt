@@ -168,6 +168,168 @@ class AppearanceControlsTest {
             assertEquals(expectedBackground,background);assertEquals(expectedSurface,actualSurface);assertEquals(expectedOnSurface,actualOnSurface)
         }
     }
+
+    @Test fun appearanceNavigationLabelsToggleUpdatesStateIndependently() {
+        val appearance = mutableStateOf(Appearance())
+        compose.setContent {
+            NeDotifyTheme(appearance.value, appearanceIsDark(appearance.value, systemDark = true), null) {
+                AppearanceScreen(
+                    appearance = appearance.value,
+                    onMode = {},
+                    onAccent = {},
+                    onTabStyle = {},
+                    onShowPlatforms = {},
+                    onShowNavLabels = { appearance.value = appearance.value.copy(navLabels = it) },
+                    onFontFamily = {},
+                    onFontSizeSp = {},
+                    onGlass = {},
+                    onGlassTier = {},
+                    onGlassOpacity = {},
+                    onGlassBlurPx = {},
+                    onBackgroundBlurPx = {},
+                    onBackground = {},
+                    onReduceMotion = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Подписи вкладок").performScrollTo().assertIsOn()
+        compose.onNodeWithText("Подписи вкладок").performClick()
+        compose.runOnIdle { assertEquals(false, appearance.value.navLabels) }
+        compose.onNodeWithText("Подписи вкладок").assertIsOff().performClick()
+        compose.runOnIdle { assertEquals(true, appearance.value.navLabels) }
+        compose.runOnIdle {
+            assertEquals(true, appearance.value.showPlatforms)
+            assertEquals("floating", appearance.value.tabStyle)
+        }
+    }
+
+    @Test fun appearanceScreenShowsAllRealControlsAndUpdatesStateIndependently() {
+        val appearance = mutableStateOf(
+            Appearance(
+                mode = "dark",
+                accent = "cyan",
+                glass = true,
+                background = true,
+                reduceMotion = false,
+                tabStyle = "floating",
+                showPlatforms = true,
+                fontFamily = "default",
+                fontSizeSp = 16,
+                glassTier = "balanced",
+                glassOpacity = 49,
+                glassBlurPx = 20,
+                backgroundBlurPx = 0,
+            ),
+        )
+        val resetCount = mutableStateOf(0)
+        val backCount = mutableStateOf(0)
+        compose.setContent {
+            NeDotifyTheme(appearance.value, appearanceIsDark(appearance.value, systemDark = true), null) {
+                AppearanceScreen(
+                    appearance = appearance.value,
+                    onMode = { appearance.value = appearance.value.copy(mode = it) },
+                    onAccent = { appearance.value = appearance.value.copy(accent = it) },
+                    onTabStyle = { appearance.value = appearance.value.copy(tabStyle = it) },
+                    onShowPlatforms = { appearance.value = appearance.value.copy(showPlatforms = it) },
+                    onShowNavLabels = { appearance.value = appearance.value.copy(navLabels = it) },
+                    onFontFamily = { appearance.value = appearance.value.copy(fontFamily = it) },
+                    onFontSizeSp = { appearance.value = appearance.value.copy(fontSizeSp = it) },
+                    onGlass = { appearance.value = appearance.value.copy(glass = it) },
+                    onGlassTier = { appearance.value = appearance.value.copy(glassTier = it) },
+                    onGlassOpacity = { appearance.value = appearance.value.copy(glassOpacity = it) },
+                    onGlassBlurPx = { appearance.value = appearance.value.copy(glassBlurPx = it) },
+                    onBackgroundBlurPx = { appearance.value = appearance.value.copy(backgroundBlurPx = it) },
+                    onBackground = { appearance.value = appearance.value.copy(background = it) },
+                    onReduceMotion = { appearance.value = appearance.value.copy(reduceMotion = it) },
+                    onBack = { backCount.value++ },
+                    onReset = {
+                        resetCount.value++
+                        appearance.value = Appearance()
+                    },
+                )
+            }
+        }
+        compose.onNodeWithTag("appearance-topbar").assertIsDisplayed()
+        compose.onNodeWithText("Внешний вид").assertIsDisplayed()
+        compose.onNodeWithTag("appearance-preview-card").assertDoesNotExist()
+        compose.onNodeWithTag("appearance-blur-preview").assertDoesNotExist()
+
+        // 3 theme modes: Системная / Тёмная / Светлая
+        compose.onNodeWithText("Тёмная").assertIsSelected()
+        compose.onNodeWithText("Системная").performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("system", appearance.value.mode) }
+        compose.onNodeWithText("Светлая").performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("light", appearance.value.mode) }
+
+        // Dynamic theme swatch selection (AMOLED, Цветочная, Трек, etc.)
+        compose.onNodeWithText("Цветовая тема").assertIsDisplayed()
+        compose.onNodeWithText("Цветочная").assertExists()
+        compose.onNodeWithTag("appearance-accent-amoled").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("amoled", appearance.value.accent) }
+        compose.onNodeWithTag("appearance-accent-floral").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("floral", appearance.value.accent) }
+
+        // Interface controls: Inline tab style segmented control, Show platforms, Font family sheet, Font size stepper
+        compose.onNodeWithTag("appearance-tab-style-compact").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("compact", appearance.value.tabStyle) }
+        compose.onNodeWithTag("appearance-tab-style-dots").performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("dots", appearance.value.tabStyle) }
+        compose.onNodeWithTag("appearance-tab-style-standard").performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals("standard", appearance.value.tabStyle) }
+
+        compose.onNodeWithText("Подписи вкладок").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(false, appearance.value.navLabels) }
+        compose.onNodeWithText("Показывать площадки").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(false, appearance.value.showPlatforms) }
+
+        compose.onNodeWithText("Шрифт").performScrollTo().performClick()
+        awaitText("С засечками")
+        compose.onNodeWithText("С засечками").performClick()
+        compose.runOnIdle { assertEquals("serif", appearance.value.fontFamily) }
+
+        compose.onNodeWithContentDescription("Увеличить размер шрифта").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(17, appearance.value.fontSizeSp) }
+        compose.onNodeWithContentDescription("Уменьшить размер шрифта").performClick()
+        compose.runOnIdle { assertEquals(16, appearance.value.fontSizeSp) }
+
+        // Glass controls: Transparency toggle, Glass tier sheet with Apply, Atmosphere & Performance
+        compose.onNodeWithText("Тип стекла").performScrollTo().performClick()
+        awaitText("Ультра")
+        compose.onNodeWithText("Ультра").performClick()
+        compose.onNodeWithText("Применить").performClick()
+        compose.runOnIdle { assertEquals("ultra", appearance.value.glassTier) }
+
+        compose.onNodeWithText("Прозрачность").performScrollTo().performClick()
+        compose.onNodeWithText("Атмосферный фон").performScrollTo().performClick()
+        compose.onNodeWithText("Режим производительности").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(false, appearance.value.glass)
+            assertEquals(false, appearance.value.background)
+            assertEquals(true, appearance.value.reduceMotion)
+        }
+
+        // Top bar reset confirmation & back button
+        compose.onNodeWithTag("appearance-reset").performClick()
+        awaitText("Сбросить внешний вид?")
+        compose.onNodeWithText("Сбросить внешний вид?").assertIsDisplayed()
+        compose.onNodeWithText("Сбросить").performClick()
+        compose.runOnIdle {
+            assertEquals(1, resetCount.value)
+            assertEquals(Appearance(), appearance.value)
+        }
+        compose.onNodeWithTag("appearance-back").performClick()
+        compose.runOnIdle { assertEquals(1, backCount.value) }
+    }
+
+    /**
+     * Bottom sheets and dialogs live in their own window; on the low-RAM emulator the first
+     * frame after opening one can take well over 15 seconds while it composes and draws.
+     */
+    private fun awaitText(text: String) {
+        compose.waitUntil(60_000) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 }
 
 @androidx.compose.runtime.Composable

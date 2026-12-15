@@ -37,17 +37,22 @@ internal fun Modifier.swipeAppTabs(
     val reduced = LocalReduceMotion.current
     val forwardDragSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1 else 1
     val scope = rememberCoroutineScope()
-    return pointerInput(motion, reduced, forwardDragSign) {
+    val region = rememberGestureWindow()
+    return then(region.placement).pointerInput(motion, reduced, forwardDragSign, region) {
         var settle: Job? = null
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            if (!region.accepts(down.position)) return@awaitEachGesture
             val origin = latest
             var target: AppNavigationState? = null
             var step = 0
             var travelled = 0f
             val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
                 step = if (overSlop * forwardDragSign > 0) 1 else -1
-                target = origin.adjacentChromeSection(step)
+                // A gesture must not reset a scene already moving after a tap or cancelled drag.
+                if (latest == origin && motion.currentState == origin && motion.targetState == origin) {
+                    target = origin.adjacentChromeSection(step)
+                }
                 if (target != null) {
                     travelled = overSlop * step * forwardDragSign
                     change.consume()
@@ -58,11 +63,10 @@ internal fun Modifier.swipeAppTabs(
             settle?.cancel()
 
             val commitDistance = minOf(size.width * .20f, 76.dp.toPx())
-            val previewDistance = size.width.coerceAtLeast(1).toFloat()
+            val previewDistance = minOf(size.width * .55f, 190.dp.toPx()).coerceAtLeast(1f)
             val samples = if (reduced) null else Channel<Float>(Channel.CONFLATED)
             val preview = samples?.let { progress ->
                 scope.launch {
-                    if (motion.currentState != origin || motion.targetState != origin) motion.snapTo(origin)
                     for (fraction in progress) {
                         if (latest != origin) break
                         motion.seekTo(fraction, destination)

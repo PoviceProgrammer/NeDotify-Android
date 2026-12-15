@@ -2,7 +2,7 @@ package ru.nedotify.app.data
 
 import java.util.Locale
 
-enum class WaveEventKind { SHOW, EARLY_SKIP, FINISH, LIKE, UNLIKE, DISLIKE, UNBLOCK }
+enum class WaveEventKind { SHOW, LISTEN, EARLY_SKIP, FINISH, LIKE, UNLIKE, DISLIKE, UNBLOCK }
 
 internal enum class WaveLinkReason { NEW, PROVIDER_ID, MUSICBRAINZ, ISRC, METADATA }
 

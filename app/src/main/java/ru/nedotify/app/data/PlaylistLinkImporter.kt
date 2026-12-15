@@ -1,13 +1,17 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
 internal enum class PlaylistPlatform(val label: String) {
-    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"), YANDEX("Яндекс Музыка"), SOUNDCLOUD("SoundCloud")
+    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"), YANDEX("Яндекс Музыка"), SOUNDCLOUD("SoundCloud"),
+    DEEZER("Deezer")
 }
 
 private val youTubeTrackId = Regex("youtube:([A-Za-z0-9_-]{11})")
@@ -167,6 +171,14 @@ internal sealed interface PlaylistLink {
 
 internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
     suspend fun preview(url: String, platform: PlaylistPlatform? = null, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
+        // Deezer links are deliberately not part of PlaylistLink.parse (see deezerPreview);
+        // a URL pasted into any other platform's field is still recognised as Deezer.
+        if (deezerPlaylistIdFromUrl(url) != null) {
+            if (platform != null && platform != PlaylistPlatform.DEEZER) {
+                throw SourceFailure("Ссылка относится к платформе ${PlaylistPlatform.DEEZER.label}")
+            }
+            return deezerPreview(url, onExtracted)
+        }
         val link = PlaylistLink.parse(url)
         if (platform != null && link.platform != platform) throw SourceFailure("Ссылка относится к платформе ${link.platform.label}")
         if (repository.preferences.appearance.first().offline) throw SourceFailure("Для проверки ссылки отключите офлайн-режим")
@@ -235,6 +247,58 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
         catch (error: SourceFailure) { throw spotifyFailure(error) }
         return parseSpotifyEmbed(html, onExtracted)
     }
+
+    // The repository's shared client: one budget permit/cooldown and cache
+    // across search and preview, instead of a second isolated budget.
+    private val deezerPlaylists by lazy { repository.deezerPlaylists }
+
+    /**
+     * Preview for a public Deezer playlist URL or bare numeric id, resolved to
+     * catalogue tracks the import controller then matches to playable audio.
+     * Not routed through [PlaylistLink.parse]: the strict deezer URL parser
+     * above is the only accepted shape. Search hits reach this via
+     * [preview]'s DEEZER short-circuit and the "deezer" source mapping in
+     * ConnectionsViewModel.previewSearchPlaylist.
+     */
+    internal suspend fun deezerPreview(raw: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
+        if (repository.preferences.appearance.first().offline) throw SourceFailure("Для проверки ссылки отключите офлайн-режим")
+        val id = deezerPlaylistIdFromUrl(raw) ?: raw.trim().takeIf { validExtraTrackId("deezer", it) }
+            ?: throw SourceFailure("Вставьте ссылку на плейлист Deezer")
+        val metadata = deezerPlaylists.playlist(id)
+            ?: throw SourceFailure("Плейлист Deezer не найден или недоступен")
+        val tracks = linkedMapOf<String, Track>()
+        var index = 0
+        while (true) {
+            val page = try {
+                deezerPlaylists.tracksPage(id, limit = 100, index = index)
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw SourceFailure("Deezer не ответил вовремя. Повторите попытку")
+            }
+            for (track in page.items) {
+                if (tracks.putIfAbsent(track.id, track) == null) onExtracted(tracks.size)
+                if (tracks.size >= CatalogImportController.MAX_ITEMS) break
+            }
+            val next = page.nextIndex ?: break
+            if (tracks.size >= CatalogImportController.MAX_ITEMS || next <= index) break
+            index = next
+        }
+        return playlistPreview("deezer", metadata.title, tracks.values.map(Track::asCatalogTrack), metadata.trackCount,
+            coverUrl = metadata.artwork, author = metadata.owner)
+    }
+}
+
+/** Accepts https://www.deezer.com/playlist/{id} (optional locale segment, query/fragment ignored). */
+internal fun deezerPlaylistIdFromUrl(raw: String): String? {
+    val value = raw.trim()
+    if (value.length > 1_000 || value.any(Char::isISOControl)) return null
+    val url = value.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    if (url.host !in setOf("www.deezer.com", "deezer.com")) return null
+    val parts = url.pathSegments.filter(String::isNotEmpty)
+    val rest = if (parts.firstOrNull()?.matches(Regex("[a-zA-Z]{2}(?:-[a-zA-Z]{2})?")) == true) parts.drop(1) else parts
+    if (rest.size != 2 || rest[0] != "playlist") return null
+    return rest[1].takeIf { validExtraTrackId("deezer", it) }
 }
 
 internal fun parsePublicYandexPlaylist(raw: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {

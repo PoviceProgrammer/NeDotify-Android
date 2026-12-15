@@ -65,6 +65,7 @@ internal sealed interface SearchBatch {
         val hits: List<MusicSearchHit>,
         val suggestedQuery: String? = null,
         val local: Boolean = false,
+        val artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
     ) : SearchBatch
     data class Continuation(val previous: SearchCursor?, val next: SearchCursor?) : SearchBatch
     data object Unavailable : SearchBatch
@@ -164,8 +165,12 @@ internal suspend fun publishAvailableSearchHits(
     batcher.join()
 }
 
-internal fun rankMusicSearch(query: String, hits: List<MusicSearchHit>): List<MusicSearchHit> =
-    SmartSearchRanker(query).rank(hits)
+internal fun rankMusicSearch(
+    query: String,
+    hits: List<MusicSearchHit>,
+    artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+): List<MusicSearchHit> =
+    SmartSearchRanker(query).rank(hits, artistVerdicts = artistVerdicts)
 
 private val searchSeparators = Regex("[^\\p{L}\\p{N}]+")
 

@@ -12,13 +12,17 @@ enum class AppPage {
     PROFILE_HOME, PROFILE_SECTION, PROFILE_STATS, PROFILE_ANNUAL, PROFILE_MONTHLY, PROFILE_LICENSES,
 }
 
-internal enum class ProfileSection(val title: String) {
+internal enum class ProfileSection(val title: String, val subtitle: String? = null) {
     GENERAL("Основные"),
     AUDIO("Аудио"),
     PLAYBACK("Воспроизведение"),
     STORAGE("Кэш и хранилище"),
-    APPEARANCE("Внешний вид"),
+    APPEARANCE("Внешний вид", "Тема, акцент, стекло и эффекты"),
+    PLAYER("Плеер", "Стиль, фон, ползунок и элементы плеера"),
+    MINI_PLAYER("Мини-плеер", "Стиль, фон, обложка и прогресс"),
+    GESTURES("Жесты", "Действия свайпов и тапов"),
     GLASS("Стеклянные панели и фон"),
+    YOUR_SOUND("Твой звук", "Твой музыкальный профиль"),
     SERVICES("Музыкальные сервисы"),
     PLAYLIST_IMPORT("Импорт плейлистов"),
     LOCAL_MUSIC("Локальная музыка"),

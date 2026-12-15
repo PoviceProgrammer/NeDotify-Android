@@ -1,14 +1,30 @@
 package ru.nedotify.app.ui
 
 import android.graphics.Color as AndroidColor
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,38 +34,62 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import ru.nedotify.app.data.AudioToolsSettings
+import ru.nedotify.app.ui.state.LyricsViewModel
+import ru.nedotify.app.ui.state.SettingsViewModel
+import ru.nedotify.app.ui.style.BrandedMotion
+import ru.nedotify.app.ui.tokens.DesignTokens
 
-private val lyricsBase = Color(0xFF121717)
+private val LyricsBase = Color(0xFF161416)
 internal val LyricsInk = Color(0xFFFAF9F3)
 internal val LyricsMeasure = 688.dp
+private const val LyricsControlsIdleMillis = 4_000L
 
 @Composable
 internal fun LyricsPanel(
@@ -68,166 +108,327 @@ internal fun LyricsPanel(
     onNext: () -> Unit,
     onShuffle: () -> Unit,
     onRepeat: () -> Unit,
+    onAutoScroll: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    insets: PaddingValues = PaddingValues(0.dp),
+    soundSettings: SettingsViewModel? = null,
+    lyricsModel: LyricsViewModel? = null,
+    active: Boolean = true,
+    trackActions: TrackActions = TrackActions(),
+    externalDialogOpen: Boolean = false,
 ) {
-    val reducedMotion = LocalReduceMotion.current
-    val artworkTone = remember(artworkColor) {
+    val reduced = LocalReduceMotion.current
+    var soundOpen by remember { mutableStateOf(false) }
+    val menu = remember(now.id) { MutableTransitionState(false) }
+    val menuPresent = menu.currentState || menu.targetState
+    var idle by remember { mutableStateOf(false) }
+    var activityCount by remember { mutableIntStateOf(0) }
+    var pointerDown by remember { mutableStateOf(false) }
+    var wakeOnlyGesture by remember { mutableStateOf(false) }
+    val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        LyricsControlsIdleMillis, containsIcons = true, containsText = true, containsControls = true,
+    ) ?: LyricsControlsIdleMillis
+    fun wakeControls() {
+        idle = false
+        activityCount++
+    }
+    LaunchedEffect(now.id, active) {
+        if (active) wakeControls()
+    }
+    LaunchedEffect(active, activityCount, pointerDown, menuPresent, soundOpen, externalDialogOpen, timeout) {
+        if (active && !pointerDown && !menuPresent && !soundOpen && !externalDialogOpen) {
+            delay(timeout)
+            idle = true
+        }
+    }
+    BackHandler(enabled = active && (soundOpen || menu.targetState)) {
+        if (menu.targetState) menu.targetState = false else soundOpen = false
+    }
+    val fallbackAccent = MaterialTheme.colorScheme.primary
+    val toneTarget = remember(artworkColor, fallbackAccent) {
         val hsv = FloatArray(3)
-        AndroidColor.colorToHSV((artworkColor ?: Color(0xFF748E88)).toArgb(), hsv)
-        Color.hsv(hsv[0], (hsv[1] * 2.4f).coerceAtMost(0.76f), 0.48f)
+        AndroidColor.colorToHSV((artworkColor ?: lerp(LyricsBase, fallbackAccent, .25f)).toArgb(), hsv)
+        Color.hsv(hsv[0], (hsv[1] * 1.5f).coerceAtMost(.72f), .40f)
     }
     val tone by animateColorAsState(
-        artworkTone,
-        if (reducedMotion) snap() else tween(360, easing = LiquidEase),
-        label = "lyrics-artwork-tone",
+        toneTarget,
+        if (reduced) snap() else tween(DesignTokens.MotionBranded.palette, easing = LiquidEase),
+        label = "lyrics-palette",
     )
-    val start = lerp(lyricsBase, tone, 0.66f)
-    val end = lerp(lyricsBase, tone, 0.18f)
-    val accent = lerp(tone, LyricsInk, 0.76f)
-    val palette = darkColorScheme(
-        primary = accent, onPrimary = lyricsBase,
-        background = end, surface = end,
-        onBackground = LyricsInk, onSurface = LyricsInk, onSurfaceVariant = Color(0xFFCDD1CF),
-        surfaceContainerLow = end, surfaceContainerHigh = start,
-        outlineVariant = LyricsInk.copy(alpha = 0.18f),
+    val palette = remember(tone) {
+        val upper = lerp(LyricsBase, tone, .62f)
+        val lower = lerp(LyricsBase, tone, .14f)
+        darkColorScheme(
+            primary = lerp(tone, LyricsInk, .76f), onPrimary = LyricsBase,
+            background = lower, surface = lower,
+            onBackground = LyricsInk, onSurface = LyricsInk,
+            onSurfaceVariant = lerp(LyricsInk, upper, .21f),
+            surfaceContainerLow = lower, surfaceContainer = lerp(lower, upper, .48f), surfaceContainerHigh = upper,
+            outlineVariant = LyricsInk.copy(alpha = .19f),
+        )
+    }
+    val background = remember(palette) {
+        Brush.verticalGradient(0f to palette.surfaceContainerHigh, .67f to palette.surfaceContainer, 1f to palette.background)
+    }
+    val seek = remember(now.id) { PlaybackSeekState() }
+    ObservePlaybackSeek(seek) { position.value }
+    val displayPosition = rememberPlaybackDisplayPosition(
+        now.id, { position.value }, now.playing && !now.buffering, now.playbackSpeed, now.duration, seek,
     )
+
     MaterialTheme(colorScheme = palette) {
-        CompositionLocalProvider(LocalContentColor provides palette.onSurface, LocalReduceMotion provides reducedMotion) {
-            BoxWithConstraints(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(start, end)))) {
-                val compact = maxWidth < 340.dp
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    LyricsHeader(now, lyrics.loading, onBack, onQueue, onClose, onRetry, onShuffle, onRepeat,
-                        compact, onPrevious, onNext)
+        CompositionLocalProvider(LocalContentColor provides palette.onSurface) {
+            BoxWithConstraints(
+                modifier.fillMaxSize().background(background).padding(insets).testTag("lyrics-panel")
+                    .onPreviewKeyEvent {
+                        wakeControls()
+                        false
+                    }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressed = event.changes.any { it.pressed }
+                                if (pressed && !pointerDown) {
+                                    wakeOnlyGesture = idle
+                                    wakeControls()
+                                } else if (event.type == PointerEventType.Scroll) {
+                                    wakeControls()
+                                }
+                                pointerDown = pressed
+                                if (!pressed && wakeOnlyGesture) {
+                                    // Let the lyric row handle this up event before clearing the guard.
+                                    awaitPointerEvent(PointerEventPass.Final)
+                                    wakeOnlyGesture = false
+                                }
+                            }
+                        }
+                    }
+                    .semantics {
+                        if (idle) customActions = listOf(CustomAccessibilityAction("Показать управление") {
+                            wakeControls()
+                            true
+                        })
+                    },
+            ) {
+                val compact = maxWidth < 340.dp || maxHeight < 440.dp
+                val audioHeight = (maxHeight - if (compact) 150.dp else 190.dp).coerceIn(0.dp, 520.dp)
+                Box(
+                    Modifier.fillMaxSize().then(
+                        if (menuPresent) Modifier.semantics { hideFromAccessibility() } else Modifier,
+                    ),
+                ) {
                     LyricsContent(
                         state = lyrics, trackId = now.id, position = 0, duration = now.duration,
-                        autoScroll = autoScroll, modifier = Modifier.weight(1f).fillMaxWidth(),
-                        onSeek = onSeek, onRetry = onRetry, positionUpdates = position,
-                        playing = now.playing, playbackSpeed = now.playbackSpeed,
+                        autoScroll = autoScroll, modifier = Modifier.fillMaxSize(),
+                        onSeek = onSeek, onRetry = onRetry, playing = now.playing && !now.buffering,
+                        sharedSeek = seek, displayPosition = displayPosition,
+                        showBrowseControl = !idle, topChromeInset = 60.dp,
+                        bottomChromeInset = if (compact) 118.dp else 144.dp,
+                        canSeekLine = { !wakeOnlyGesture },
+                        onDismissTranslationStatus = { lyricsModel?.dismissTranslationStatus() },
                     )
-                    LyricsPlaybackBar(now, position, onSeek, onPrevious, onToggle, onNext, compact)
+                    LyricsChrome(!idle, atTop = true, modifier = Modifier.align(Alignment.TopCenter)) {
+                        LyricsHeader(now, onBack, onMenu = { menu.targetState = true })
+                    }
+                    LyricsChrome(!idle, atTop = false, modifier = Modifier.align(Alignment.BottomCenter)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            AnimatedVisibility(
+                                soundOpen, Modifier.weight(1f, fill = false).padding(horizontal = 12.dp),
+                                enter = if (reduced) EnterTransition.None else expandVertically(
+                                    BrandedMotion.dialog(reduced), expandFrom = Alignment.Bottom,
+                                ) + fadeIn(BrandedMotion.dialog(reduced)),
+                                exit = if (reduced) ExitTransition.None else shrinkVertically(
+                                    BrandedMotion.menu(reduced), shrinkTowards = Alignment.Bottom,
+                                ) + fadeOut(BrandedMotion.menu(reduced)),
+                            ) {
+                                val panel = Modifier.widthIn(max = 512.dp).fillMaxWidth().heightIn(max = audioHeight)
+                                val closeSound = { soundOpen = false }
+                                if (soundSettings != null) {
+                                    LyricsAudioTools(soundSettings, autoScroll, now.id.isNotBlank(), panel, closeSound, lyricsModel = lyricsModel)
+                                } else {
+                                    LyricsAudioToolsContent(AudioToolsSettings(), null, autoScroll, now.id.isNotBlank(),
+                                        onAutoScroll, onChange = {}, modifier = panel, onClose = closeSound)
+                                }
+                            }
+                            LyricsControls(
+                                now, displayPosition, seek, compact, soundOpen, { soundOpen = !soundOpen }, onSeek,
+                                onQueue, onPrevious, onToggle, onNext,
+                            )
+                        }
+                    }
                 }
+                TrackActionSheet(
+                    menu, now, trackActions, onShuffle, onRepeat, onClose,
+                    onRetryLyrics = onRetry, lyricsLoading = lyrics.loading,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LyricsHeader(
-    now: NowPlaying,
-    loading: Boolean,
-    onBack: () -> Unit,
-    onQueue: () -> Unit,
-    onClose: () -> Unit,
-    onRetry: () -> Unit,
-    onShuffle: () -> Unit,
-    onRepeat: () -> Unit,
-    compact: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
-    val hasTrack = now.id.isNotBlank()
+private fun LyricsChrome(visible: Boolean, atTop: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    val reduced = LocalReduceMotion.current
+    val direction = if (atTop) -1 else 1
+    val nearEdge = if (atTop) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.background
+    AnimatedVisibility(
+        visible, modifier,
+        enter = if (reduced) EnterTransition.None else fadeIn(BrandedMotion.state(false)) +
+            slideInVertically(BrandedMotion.select()) { direction * it / 7 },
+        exit = if (reduced) ExitTransition.None else fadeOut(BrandedMotion.menu(false)) +
+            slideOutVertically(BrandedMotion.menu(false)) { direction * it / 7 },
+    ) {
+        Box(
+            Modifier.fillMaxWidth().then(if (visible) Modifier else Modifier.semantics { hideFromAccessibility() }),
+            contentAlignment = Alignment.Center,
+        ) {
+            val edge = nearEdge.copy(alpha = .94f)
+            val brush = if (atTop) Brush.verticalGradient(0f to edge, .72f to edge, 1f to Color.Transparent)
+            else Brush.verticalGradient(0f to Color.Transparent, .42f to edge, 1f to edge)
+            Box(Modifier.matchParentSize().background(brush))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun LyricsHeader(now: NowPlaying, onBack: () -> Unit, onMenu: () -> Unit) {
     Row(
-        Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp),
+        Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onBack) { AnimatedIcon(AppIcons.Back, "К плееру", Modifier.size(24.dp)) }
-        Text(
-            "Текст песни",
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
-            fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.titleMedium,
-        )
-        IconButton(onQueue) { AnimatedIcon(AppIcons.Queue, "Открыть очередь", Modifier.size(24.dp)) }
-        Box {
-            IconButton({ menu = true }) {
-                AnimatedIcon(AppIcons.More, "Действия с текстом песни", Modifier.size(24.dp))
-            }
-            LiquidMenu(menu, { menu = false }) {
-                LiquidMenuAction("Повторить поиск текста", { menu = false; onRetry() },
-                    AppIcons.Refresh, enabled = hasTrack && !loading)
-                LiquidMenuDivider()
-                if (compact) {
-                    LiquidMenuAction("Предыдущий трек", { menu = false; onPrevious() }, AppIcons.Previous, enabled = hasTrack)
-                    LiquidMenuAction("Следующий трек", { menu = false; onNext() }, AppIcons.Next, enabled = now.canSkipNext)
+        LyricsButton("К плееру", onBack) {
+            AnimatedIcon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(28.dp))
+        }
+        Box(Modifier.weight(1f).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.widthIn(max = 264.dp).fillMaxWidth()
+                    .background(LyricsInk.copy(alpha = .15f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("lyrics-track-capsule"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Cover(now.artwork, Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        now.title.ifBlank { "Трек не выбран" }, Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (now.artist.isNotBlank()) {
+                        Text(
+                            now.artist, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                LiquidMenuAction("Перемешивание", { menu = false; onShuffle() },
-                    AppIcons.Shuffle, enabled = hasTrack, selected = now.shuffle)
-                val repeatLabel = when (now.repeat) {
-                    1 -> "Повтор одного трека"
-                    2 -> "Повтор всей очереди"
-                    else -> "Повтор выключен"
-                }
-                LiquidMenuAction(repeatLabel, { menu = false; onRepeat() },
-                    AppIcons.Repeat, enabled = hasTrack, selected = now.repeat != 0)
-                LiquidMenuAction("Свернуть плеер", { menu = false; onClose() }, AppIcons.Close)
             }
+        }
+        LyricsButton("Действия с текстом песни", onMenu) {
+            AnimatedIcon(LiquidIcons.MoreVertical, null, Modifier.size(24.dp))
         }
     }
 }
 
 @Composable
-private fun LyricsPlaybackBar(
+private fun LyricsControls(
     now: NowPlaying,
     position: State<Long>,
+    seek: PlaybackSeekState,
+    compact: Boolean,
+    soundOpen: Boolean,
+    onSound: () -> Unit,
     onSeek: (Long) -> Unit,
+    onQueue: () -> Unit,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
     onNext: () -> Unit,
-    compact: Boolean,
 ) {
-    val palette = MaterialTheme.colorScheme
+    val colors = MaterialTheme.colorScheme
     val hasTrack = now.id.isNotBlank()
-    Column(Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 12.dp)) {
+    val pause = now.playing || now.buffering && now.playWhenReady
+    Column(
+        Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = if (compact) 16.dp else 24.dp)
+            .padding(bottom = if (compact) 8.dp else 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         now.error?.let { message ->
-            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(bottom = 8.dp),
-                color = palette.error, style = MaterialTheme.typography.bodySmall)
+            Text(
+                message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.error, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
-        HorizontalDivider(color = palette.outlineVariant)
-        LyricsTimeline(now, position, onSeek)
+        PlaybackSeekBar(now.duration, position, seek, onSeek)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier.widthIn(max = 460.dp).fillMaxWidth().padding(top = if (compact) 12.dp else 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
         ) {
-            Cover(now.artwork, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    now.title.ifBlank { "Трек не выбран" },
-                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (now.artist.isNotBlank()) Text(
-                    now.artist, color = palette.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            LyricsButton("Открыть очередь", onQueue) {
+                AnimatedIcon(AppIcons.Queue, null, Modifier.size(24.dp))
+            }
+            LyricsButton("Предыдущий трек", onPrevious, enabled = now.canSkipPrevious) {
+                AnimatedIcon(LiquidIcons.SkipDouble, null, Modifier.size(30.dp).scale(-1f, 1f))
+            }
+            LyricsButton(
+                toggleLabel(now.playing, now.buffering, now.playWhenReady), onToggle,
+                enabled = hasTrack, size = if (compact) 56.dp else 64.dp,
+                background = if (hasTrack) colors.primary else colors.onSurface.copy(alpha = .13f),
+                modifier = Modifier.semantics { if (now.buffering) stateDescription = "Буферизация" },
+            ) {
+                TransportGlyph(
+                    pause, now.buffering, if (hasTrack) colors.onPrimary else colors.onSurfaceVariant,
+                    29.dp, 41.dp, playIcon = AppIcons.Play, pauseIcon = LiquidIcons.Pause,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!compact) IconButton(onPrevious, enabled = hasTrack) {
-                    AnimatedIcon(AppIcons.Previous, "Предыдущий трек", Modifier.size(20.dp))
-                }
-                IconButton(onToggle, enabled = hasTrack) {
-                    val pause = now.playing || now.buffering && now.playWhenReady
-                    Box(
-                        Modifier.size(40.dp).background(
-                            if (hasTrack) palette.primary else palette.onSurface.copy(alpha = 0.12f), CircleShape,
-                        ).semantics {
-                            contentDescription = toggleLabel(now.playing, now.buffering, now.playWhenReady)
-                        },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TransportGlyph(pause, now.buffering, palette.onPrimary, 20.dp, 32.dp)
-                    }
-                }
-                if (!compact) IconButton(onNext, enabled = now.canSkipNext) {
-                    AnimatedIcon(AppIcons.Next, "Следующий трек", Modifier.size(20.dp))
-                }
+            LyricsButton("Следующий трек", onNext, enabled = now.canSkipNext) {
+                AnimatedIcon(LiquidIcons.SkipDouble, null, Modifier.size(30.dp))
+            }
+            LyricsButton("Настройки звука", onSound, modifier = Modifier.semantics { selected = soundOpen },
+                background = if (soundOpen) colors.primary.copy(alpha = .14f) else Color.Transparent) {
+                AnimatedIcon(LiquidIcons.LyricsSettings, null, Modifier.size(24.dp),
+                    tint = if (soundOpen) colors.primary else colors.onSurface)
             }
         }
     }
 }
 
 @Composable
-private fun LyricsTimeline(now: NowPlaying, position: State<Long>, onSeek: (Long) -> Unit) {
-    val current = position.value
-    PlayerTimelineContent(now.id, current, now.duration, onSeek)
+private fun LyricsButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = 48.dp,
+    background: Color = Color.Transparent,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val reduce = LocalReduceMotion.current
+    val scale = animateFloatAsState(
+        if (pressed && !reduce) BrandedMotion.PressScale else 1f,
+        if (pressed || reduce) BrandedMotion.press(reduce) else BrandedMotion.select(),
+        label = "lyrics-button-press",
+    )
+    val pressTint = animateFloatAsState(
+        if (pressed) BrandedMotion.PressTintAlpha else 0f, BrandedMotion.press(reduce),
+        label = "lyrics-button-tint",
+    )
+    val ink = MaterialTheme.colorScheme.onSurface
+    Box(
+        modifier.size(size).semantics { contentDescription = label }
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+                .background(background, CircleShape)
+                .background(ink.copy(alpha = pressTint.value), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            CompositionLocalProvider(LocalContentColor provides if (enabled) ink else ink.copy(alpha = .38f), content = content)
+        }
+    }
 }

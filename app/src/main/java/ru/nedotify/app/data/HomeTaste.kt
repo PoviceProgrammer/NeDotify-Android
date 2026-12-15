@@ -32,8 +32,12 @@ private data class TasteArtist(val recordings: List<TasteRecording>) {
     val recent = recordings.map { it.recent }.sortedDescending().take(3).sum()
 }
 
-internal fun homeTaste(candidates: List<DiscoveryCandidate>, now: Long): RiffTasteProfile {
-    val evidence = candidates.mapNotNull { it.tasteRecording(now) }
+internal fun homeTaste(
+    candidates: List<DiscoveryCandidate>,
+    now: Long,
+    artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+): RiffTasteProfile {
+    val evidence = candidates.mapNotNull { it.tasteRecording(now, artistFrequencies) }
     // Imports are a starting point until we can anchor recommendations in user activity.
     val preferred = evidence.filter { it.stable > 0.0 || it.recent > 0.0 }.ifEmpty { evidence }
     val seen = HomeRecordingIndex()
@@ -71,9 +75,19 @@ internal fun homeTaste(candidates: List<DiscoveryCandidate>, now: Long): RiffTas
     )
 }
 
-private fun DiscoveryCandidate.tasteRecording(now: Long): TasteRecording? {
+private fun DiscoveryCandidate.tasteRecording(
+    now: Long,
+    artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+): TasteRecording? {
     val artist = RiffTrackIdentity.normalizedPrimaryArtist(track.artist)
     if (artist in unknownArtists || track.title.isBlank()) return null
+    val waveKey = HomeRecordingIdentity.artistKey(track)
+    val frequencyFactor = when (artistFrequencies[waveKey]) {
+        ArtistTasteFrequency.MORE -> 1.5
+        ArtistTasteFrequency.LESS -> 0.4
+        ArtistTasteFrequency.NEVER -> return null
+        else -> 1.0
+    }
 
     val saved = (if (track.favorite) 4.0 else 0.0) + (if (playlistSaved) 2.5 else 0.0)
     val played = if (meaningfulPlays > 0) 0.75 + 1.5 * (listeningDays - 1).coerceIn(0, 4) else 0.0
@@ -96,7 +110,8 @@ private fun DiscoveryCandidate.tasteRecording(now: Long): TasteRecording? {
         else -> 0.58
     }
     if (stable + recent + imported == 0.0) return null
-    return TasteRecording(track, artist, stable * skipFactor, recent * skipFactor, imported * skipFactor)
+    val factor = skipFactor * frequencyFactor
+    return TasteRecording(track, artist, stable * factor, recent * factor, imported * factor)
 }
 
 private fun TasteRecording.seed() = RiffTasteSeed(

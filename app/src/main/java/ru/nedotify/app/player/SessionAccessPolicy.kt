@@ -73,9 +73,13 @@ internal sealed class MediaItemsDecision {
 internal object SessionAccessPolicy {
     private val appCustomActions = setOf(
         START_WAVE_ACTION,
+        SET_WAVE_MODE_ACTION,
         DETACH_OFFLINE_ACTION,
         REMOVE_TRACK_ACTION,
         PLAY_NEXT_ACTION,
+        ADD_TO_QUEUE_ACTION,
+        REMOVE_QUEUE_ROW_ACTION,
+        UNDO_QUEUE_ROW_ACTION,
     )
 
     private val allowedInAppUriSchemes = setOf(
@@ -157,7 +161,7 @@ internal object SessionAccessPolicy {
         if (trust != SessionCallerTrust.IN_APP) {
             return CustomCommandDecision.Denied(SessionError.ERROR_PERMISSION_DENIED)
         }
-        if (action == START_WAVE_ACTION) return CustomCommandDecision.Allowed(action, "")
+        if (action == START_WAVE_ACTION || action == SET_WAVE_MODE_ACTION || action == UNDO_QUEUE_ROW_ACTION) return CustomCommandDecision.Allowed(action, "")
         val normalizedId = trackId?.trim().orEmpty()
         if (normalizedId.isEmpty()) {
             return CustomCommandDecision.Invalid(SessionError.ERROR_BAD_VALUE)
@@ -361,7 +365,11 @@ internal object SessionAccessPolicy {
                     add(DETACH_OFFLINE_COMMAND)
                     add(REMOVE_TRACK_COMMAND)
                     add(PLAY_NEXT_COMMAND)
+                    add(ADD_TO_QUEUE_COMMAND)
+                    add(REMOVE_QUEUE_ROW_COMMAND)
+                    add(UNDO_QUEUE_ROW_COMMAND)
                     add(START_WAVE_COMMAND)
+                    add(SET_WAVE_MODE_COMMAND)
                 }
             }.build()
         } else {

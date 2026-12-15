@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
@@ -134,17 +135,18 @@ class ProfilePlayerComponentsTest {
             val colors = PlayerFrostColors(Color.White, Color.LightGray, Color.Yellow, lightweight = true)
             CompositionLocalProvider(LocalPlayerFrost provides colors.takeIf { frosted.value }) {
                 LiquidPlayerContent(now, false, {}, {}, {}, {}, {}, {}, {}, {}, {},
-                    timeline = {}, artworkPainter = LiquidNativeFixtures.painter(), onArtistClick = { opens++ })
+                    timeline = {}, artworkPainter = LiquidNativeFixtures.painter(),
+                    trackActions = TrackActions(onArtist = { opens++ }))
             }
         }
         compose.onNodeWithText(now.title).assertHasNoClickAction()
         val artist = compose.onNodeWithText(now.artist)
-        artist.assertHasClickAction().performScrollTo().performTouchInput { click() }
+        artist.assertHasClickAction().performTouchInput { click() }
         compose.runOnIdle {
             assertEquals(1, opens)
             frosted.value = true
         }
-        artist.assertHasClickAction().performScrollTo().performTouchInput { click() }
+        artist.assertHasClickAction().performTouchInput { click() }
         compose.runOnIdle { assertEquals(2, opens) }
     }
 
@@ -200,13 +202,20 @@ class ProfilePlayerComponentsTest {
                         onPrevious = {}, onToggle = { now = now.copy(playing = !now.playing) }, onNext = {},
                         onRepeat = { now = now.copy(repeat = (now.repeat + 1) % 3) },
                         onQueue = { queueOpened = true }, onLyrics = { lyricsOpened = true }, onClose = {},
-                        timeline = { PlayerTimelineContent(now.id, 0, now.duration, { seekPosition = it }, flatTrack = true) },
+                        timeline = { PlayerTimelineContent(now.id, rememberUpdatedState(0L), now.duration, { seekPosition = it }) },
                         artworkPainter = LiquidNativeFixtures.painter(), sourceLabel = "VK Музыка",
                     )
                 }
             }
         }
         compose.onNodeWithText("VK Музыка").assertIsDisplayed()
+        val seekBounds = compose.onNodeWithTag("playback-seek").getUnclippedBoundsInRoot()
+        val elapsed = compose.onNodeWithText("0:00").getUnclippedBoundsInRoot()
+        val duration = compose.onNodeWithText("2:30").getUnclippedBoundsInRoot()
+        assertEquals(48f, (seekBounds.bottom - seekBounds.top).value, 1f)
+        assertTrue("Both times should be below the seek bar", elapsed.top >= seekBounds.bottom && duration.top >= seekBounds.bottom)
+        assertEquals(seekBounds.left.value, elapsed.left.value, 1f)
+        assertEquals(seekBounds.right.value, duration.right.value, 1f)
         val togglePixels = compose.onNodeWithTag("liquid-full-toggle").captureToImage().toPixelMap()
         assertEquals("The area around the play icon shows the player backdrop", Color(0xFF202127),
             togglePixels[togglePixels.width / 6, togglePixels.height / 6])
@@ -220,8 +229,8 @@ class ProfilePlayerComponentsTest {
         compose.onNodeWithContentDescription("Позиция воспроизведения")
             .performSemanticsAction(SemanticsActions.SetProgress) { it(60_000f) }
         compose.onNodeWithContentDescription("В избранное").performClick()
-        compose.onNodeWithText("Очередь").performClick()
-        compose.onNodeWithText("Текст").performClick()
+        compose.onNodeWithContentDescription("Открыть очередь").performClick()
+        compose.onNodeWithContentDescription("Текст песни").performClick()
         compose.runOnIdle {
             assertEquals(60_000L, seekPosition)
             assertTrue(queueOpened && lyricsOpened && favorite)

@@ -80,7 +80,7 @@ data class PlaylistCover(val playlistId:String,val coverUrl:String)
 data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
     val links:List<PlaylistTrack>,val history:List<ListeningSession>,val smartPlaylists:List<SmartPlaylist> = emptyList(),
     val localAliases:List<LocalTrackAlias> = emptyList(),val totalSessions:Int=history.size)
-data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0)
+data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0, val requestedQuality: String? = null)
 data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="",val source:String="local",val coverUrl:String="")
 
 data class SearchLibraryEntry(
@@ -145,6 +145,32 @@ interface LibraryDao {
     @Query("SELECT * FROM wave_recordings WHERE blockedAt IS NOT NULL ORDER BY blockedAt DESC, id DESC")
     fun observeWaveBlocked(): kotlinx.coroutines.flow.Flow<List<WaveRecording>>
 
+    @Query("""SELECT r.id AS recordingId, r.title, r.artist, r.artistKey, COALESCE(r.blockedAt, 0) AS blockedAt,
+        (SELECT l.trackId FROM wave_recording_links l WHERE l.recordingId=r.id ORDER BY l.linkedAt DESC LIMIT 1) AS trackId,
+        COALESCE((SELECT t.coverUrl FROM wave_recording_links l JOIN tracks t ON t.id=l.trackId
+            WHERE l.recordingId=r.id AND TRIM(t.coverUrl)!='' ORDER BY l.linkedAt DESC LIMIT 1), '') AS coverUrl,
+        EXISTS(SELECT 1 FROM wave_recording_links l JOIN tracks t ON t.id=l.trackId
+            LEFT JOIN offline_downloads d ON d.trackId=t.id AND d.state='complete'
+            WHERE l.recordingId=r.id AND (t.localUri!='' OR d.trackId IS NOT NULL)) AS downloaded
+        FROM wave_recordings r
+        WHERE r.blockedAt IS NOT NULL
+        ORDER BY r.blockedAt DESC, r.id DESC""")
+    fun observeDislikedTracks(): kotlinx.coroutines.flow.Flow<List<DislikedTrackRow>>
+
+    @RawQuery(observedEntities = [Track::class, ListeningSession::class, PlaylistTrack::class, WaveRecording::class, WaveEvent::class])
+    fun observeYourSoundChanges(query: androidx.sqlite.db.SupportSQLiteQuery): kotlinx.coroutines.flow.Flow<Int>
+
+    @Query("""SELECT t.* FROM tracks t WHERE t.favorite=1 OR t.importedPlayCount>0
+        OR EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.trackId=t.id)
+        OR EXISTS(SELECT 1 FROM history h WHERE h.trackId=t.id AND h.listenedMs>0)""")
+    suspend fun familiarWaveTracks(): List<Track>
+
+    @Query("""SELECT DISTINCT w.recordingId FROM wave_recording_links w JOIN tracks t ON t.id=w.trackId
+        WHERE t.favorite=1 OR t.importedPlayCount>0
+        OR EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.trackId=t.id)
+        OR EXISTS(SELECT 1 FROM history h WHERE h.trackId=t.id AND h.listenedMs>0)""")
+    suspend fun familiarWaveRecordings(): List<Long>
+
     @Query("""SELECT DISTINCT t.* FROM playlist_tracks seed
         JOIN playlist_tracks nearby ON nearby.playlistId=seed.playlistId
             AND nearby.position BETWEEN seed.position-5 AND seed.position+5 AND nearby.trackId!=seed.trackId
@@ -153,6 +179,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM wave_recordings WHERE id=:id")
     suspend fun waveRecording(id: Long): WaveRecording?
+
+    @Query("SELECT * FROM wave_recordings WHERE id IN (:ids)")
+    suspend fun waveRecordings(ids: List<Long>): List<WaveRecording>
 
     @Query("SELECT * FROM wave_recordings WHERE artistKey=:artistKey AND titleKey=:titleKey ORDER BY id")
     suspend fun matchingWaveRecordings(artistKey: String, titleKey: String): List<WaveRecording>
@@ -167,12 +196,43 @@ interface LibraryDao {
     @Insert suspend fun insertWaveRecordingLink(link: WaveRecordingLink)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertWaveEvent(event: WaveEvent)
 
+    // Only the wave needs this projection. Avoid walking every historical play during a refill.
+    @Query("""SELECT t.*, EXISTS(SELECT 1 FROM offline_downloads d WHERE d.trackId=t.id AND d.state='complete') AS downloaded,
+        EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.trackId=t.id AND p.savedByUser=1) AS playlistSaved,
+        EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.trackId=t.id) AS playlistLinked,
+        MAX(t.importedLastPlayed, COALESCE((SELECT MAX(h.startedAt) FROM history h
+            WHERE h.trackId=t.id AND h.startedAt<=:now AND h.listenedMs>0), 0)) AS lastPlayed,
+        0 AS listenedMs, 0 AS playCount, 0 AS meaningfulPlays, 0 AS listeningDays, 0 AS recentMeaningfulPlays,
+        0 AS lastMeaningfulPlay, 0 AS manualReplays, 0 AS recentEarlySkips
+        FROM tracks t ORDER BY t.favorite DESC, t.addedAt DESC, t.id""")
+    suspend fun waveRows(now: Long): List<DiscoveryCandidate>
+
+    @Query("SELECT * FROM history WHERE startedAt BETWEEN :since AND :now AND listenedMs>0 ORDER BY startedAt,id")
+    suspend fun waveSessions(since: Long, now: Long): List<ListeningSession>
+
+    @Query("SELECT w.* FROM wave_recording_links w JOIN tracks t ON w.trackId=t.id")
+    suspend fun libraryWaveLinks(): List<WaveRecordingLink>
+
+    @Transaction suspend fun linkWaveLibrary(tracks: List<Track>, at: Long): Map<String, Long> {
+        val ids = libraryWaveLinks().associate { it.trackId to it.recordingId }
+        return ensureWaveLibraryLinks(tracks, ids, at)
+    }
+
+    @Transaction suspend fun ensureWaveLibraryLinks(tracks: List<Track>, known: Map<String, Long>, at: Long): Map<String, Long> {
+        val added = mutableMapOf<String, Long>()
+        for (track in tracks) if (track.id !in known && track.id !in added) {
+            added[track.id] = registerWaveRecording(track, at)
+        }
+        return if (added.isEmpty()) known else known + added
+    }
+
     @Query("SELECT * FROM wave_events WHERE occurredAt >= :since ORDER BY occurredAt, id")
     suspend fun waveEventsSince(since: Long): List<WaveEvent>
 
-    @Query("""SELECT e.recordingId, r.artistKey, e.kind, e.occurredAt AS atMs, h.listenedMs FROM wave_events e
+    @Query("""SELECT e.recordingId, r.artistKey, e.kind, e.occurredAt AS atMs, h.listenedMs, e.id, e.sessionId,
+        e.trackId FROM wave_events e
         JOIN wave_recordings r ON r.id=e.recordingId LEFT JOIN history h ON h.id=e.sessionId
-        WHERE e.occurredAt>=:since AND e.kind IN ('LIKE','UNLIKE','EARLY_SKIP','FINISH')
+        WHERE e.occurredAt>=:since AND e.kind IN ('LIKE','UNLIKE','EARLY_SKIP','FINISH','LISTEN') AND (e.sessionId IS NULL OR h.id IS NOT NULL)
         ORDER BY e.occurredAt DESC, e.id LIMIT 200""")
     fun observeWaveFeedback(since: Long): kotlinx.coroutines.flow.Flow<List<WaveFeedbackRow>>
 
@@ -185,7 +245,7 @@ interface LibraryDao {
     @Query("UPDATE wave_recordings SET blockedAt=NULL WHERE id=:id AND blockedAt IS NOT NULL")
     suspend fun unblockWaveRecording(id: Long): Int
 
-    @Query("DELETE FROM wave_events WHERE trackId=:id AND kind IN ('SHOW','EARLY_SKIP','FINISH','LIKE','UNLIKE')")
+    @Query("DELETE FROM wave_events WHERE trackId=:id AND kind IN ('SHOW','LISTEN','EARLY_SKIP','FINISH','LIKE','UNLIKE')")
     suspend fun deleteWaveTrackActivity(id: String)
 
     @Transaction suspend fun registerWaveRecording(
@@ -246,6 +306,12 @@ interface LibraryDao {
             insertWaveEvent(WaveEvent(UUID.randomUUID().toString(), id, null, null, WaveEventKind.UNBLOCK.name, at))
         }
     }
+
+    @Transaction suspend fun reblockWaveRecording(id: Long, at: Long) {
+        if (blockWaveRecording(id, at) != 0) {
+            insertWaveEvent(WaveEvent(UUID.randomUUID().toString(), id, null, null, WaveEventKind.DISLIKE.name, at))
+        }
+    }
     @Query("SELECT EXISTS(SELECT 1 FROM tracks LIMIT 1) OR EXISTS(SELECT 1 FROM playlists LIMIT 1)")
     suspend fun hasUserData(): Boolean
 
@@ -269,10 +335,11 @@ interface LibraryDao {
     @Transaction suspend fun rememberSession(track:Track,session:ListeningSession) {
         if(DeletedTracks.isDeleted(track.id) || !DeletedTracks.accepts(session))return
         remember(track);putSession(session)
-        val listenThreshold = if (track.durationMs > 0) (track.durationMs / 2).coerceIn(3_000, 30_000) else 30_000L
+        val listenThreshold = meaningfulWaveMs(track.durationMs)
         val kind = when {
             session.earlySkip -> WaveEventKind.EARLY_SKIP
             session.completed && session.listenedMs >= listenThreshold -> WaveEventKind.FINISH
+            session.id.startsWith("wave:") && session.listenedMs >= listenThreshold -> WaveEventKind.LISTEN
             else -> null
         }
         if (kind != null) {

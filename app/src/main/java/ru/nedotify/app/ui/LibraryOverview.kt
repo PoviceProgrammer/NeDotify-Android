@@ -377,10 +377,10 @@ private fun BrandedLibraryOverview(
                     }
                 }
             } else {
-                item(key = "transfer-progress") { header() }
+                item(key = "transfer-progress") { Box(liquidItemMotion()) { header() } }
                 if (onImportPlaylists != null) {
                     item(key = "import-banner") {
-                        BrandedImportPlaylistsBanner(onClick = onImportPlaylists)
+                        BrandedImportPlaylistsBanner(onClick = onImportPlaylists, modifier = liquidItemMotion())
                     }
                 }
                 LibraryCategory.entries.chunked(columns).forEach { categories ->
@@ -397,12 +397,14 @@ private fun BrandedLibraryOverview(
                     }
                 }
                 item(key = "playlists-heading") {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(liquidItemMotion().fillMaxWidth().padding(top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Ваши плейлисты",
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 2,
+                            autoSize = sonethHeadingAutoSize(21.sp, 14.sp),
                         )
                         onCreate?.let { create ->
                             BrandedIconButton(create, contentDescription = "Создать плейлист", modifier = Modifier.size(48.dp)) {
@@ -426,14 +428,14 @@ private fun BrandedLibraryOverview(
                 }
                 if (playlists.size > 5) {
                     item(key = "all-playlists-link") {
-                        BrandedTextButton({ onSection("playlists") }, Modifier.fillMaxWidth()) {
+                        BrandedTextButton({ onSection("playlists") }, liquidItemMotion().fillMaxWidth()) {
                             Text("Все плейлисты (${playlists.size})")
                         }
                     }
                 }
                 if (onCreate != null) {
                     item(key = "no-playlists") {
-                        BrandedReveal(playlists.isEmpty()) {
+                        BrandedReveal(playlists.isEmpty(), modifier = liquidItemMotion()) {
                             if (playlists.isEmpty()) {
                                 BrandedLibraryNoticeCard(
                                     title = "Здесь появятся ваши плейлисты",
@@ -602,7 +604,7 @@ private fun BrandedCategoryTile(category: LibraryCategory, modifier: Modifier, o
             .heightIn(min = 58.dp)
             .brandedSurface(BrandedSurfaceLevel.Matte, radius, contour = true, backgroundColor = background)
             .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -612,7 +614,8 @@ private fun BrandedCategoryTile(category: LibraryCategory, modifier: Modifier, o
             Modifier.weight(1f),
             style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
             color = colors.onSurface,
-            maxLines = 2,
+            maxLines = 1,
+            autoSize = sonethHeadingAutoSize(15.sp, 12.sp),
             overflow = TextOverflow.Ellipsis,
         )
         AnimatedIcon(LiquidIcons.Chevron, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant.copy(alpha = .75f))

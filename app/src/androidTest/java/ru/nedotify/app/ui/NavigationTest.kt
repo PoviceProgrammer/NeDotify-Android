@@ -3,6 +3,8 @@ package ru.nedotify.app.ui
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import ru.nedotify.app.data.SearchSection
@@ -42,7 +45,7 @@ import ru.nedotify.app.ui.style.UiStyle
 class NavigationTest {
     @get:Rule val compose=createComposeRule()
 
-    @Test fun brandedNavigationUsesIconsWithAccessibleTabNames() {
+    @Test fun brandedNavigationShowsLabelsUnderIconsWithAccessibleTabNames() {
         compose.setContent {
             var tab by rememberSaveable { mutableStateOf(RootTab.HOME) }
             var profile by rememberSaveable { mutableStateOf(false) }
@@ -51,9 +54,28 @@ class NavigationTest {
                     onTab = { tab = it; profile = false }, onSettings = { profile = true }) {}
             }
         }
-        for (name in listOf("Главная", "Поиск", "Библиотека", "Профиль")) {
-            compose.onNodeWithText(name, useUnmergedTree = true).assertDoesNotExist()
+        for (name in listOf("Главная", "Поиск", "Медиатека", "Профиль")) {
+            compose.onNodeWithText(name, useUnmergedTree = true).assertExists()
             compose.onNodeWithContentDescription(name).assertIsDisplayed().performClick().assertIsSelected()
+        }
+    }
+    @Test fun brandedNavigationCanHideLabelsWhileKeepingAccessibleTabNames() {
+        val showLabels = mutableStateOf(false)
+        compose.setContent {
+            NeDotifyTheme(true, uiStyle = UiStyle.Branded) {
+                CompositionLocalProvider(LocalNavLabels provides showLabels.value) {
+                    LiquidAppChrome(RootTab.HOME, showHeader = false, onTab = {}) {}
+                }
+            }
+        }
+        for (name in listOf("Главная", "Поиск", "Медиатека", "Профиль")) {
+            compose.onNodeWithText(name, useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription(name).assertIsDisplayed()
+        }
+        compose.runOnIdle { showLabels.value = true }
+        for (name in listOf("Главная", "Поиск", "Медиатека", "Профиль")) {
+            compose.onNodeWithText(name, useUnmergedTree = true).assertExists()
+            compose.onNodeWithContentDescription(name).assertIsDisplayed()
         }
     }
     @Test fun bottomNavigationChangesTheSelectedRootAndRestoresItAfterRecreation() {
@@ -126,15 +148,15 @@ class NavigationTest {
         page.performTouchInput { up() }
         compose.onNodeWithContentDescription("Поиск").assertIsSelected()
         compose.onNodeWithText("SEARCH_RESULTS").assertIsDisplayed()
-        page.performTouchInput { swipeLeft() }
-        compose.onNodeWithContentDescription("Библиотека").assertIsSelected()
-        page.performTouchInput { swipeLeft() }
+        page.performTouchInput { swipeLeft(startX = width * .82f, endX = width * .18f) }
+        compose.onNodeWithContentDescription("Медиатека").assertIsSelected()
+        page.performTouchInput { swipeLeft(startX = width * .82f, endX = width * .18f) }
         compose.onNodeWithContentDescription("Профиль").assertIsSelected()
-        page.performTouchInput { swipeLeft() }
+        page.performTouchInput { swipeLeft(startX = width * .82f, endX = width * .18f) }
         compose.onNodeWithContentDescription("Профиль").assertIsSelected()
-        page.performTouchInput { swipeRight() }
-        compose.onNodeWithContentDescription("Библиотека").assertIsSelected()
-        page.performTouchInput { swipeRight() }
+        page.performTouchInput { swipeRight(startX = width * .18f, endX = width * .82f) }
+        compose.onNodeWithContentDescription("Медиатека").assertIsSelected()
+        page.performTouchInput { swipeRight(startX = width * .18f, endX = width * .82f) }
         compose.onNodeWithText("SEARCH_RESULTS").assertIsDisplayed()
     }
 
@@ -154,6 +176,59 @@ class NavigationTest {
         compose.runOnIdle { check(firstItem < 2) }
     }
 
+    @Test fun tabSwipeKeepsHeaderAndBodyTogetherAndReturnsAfterCancellation() {
+        compose.setContent {
+            SwipeFixture(AppNavigationState()) {
+                Text(it.current.page.name, Modifier.testTag("body-${it.current.page}"))
+            }
+        }
+        val page = compose.onNodeWithTag("swipe-page")
+        val header = compose.onNodeWithTag("header-HOME")
+        val body = compose.onNodeWithTag("body-HOME")
+        val initialHeader = header.getUnclippedBoundsInRoot()
+        val initialBody = body.getUnclippedBoundsInRoot()
+        page.performTouchInput {
+            down(Offset(width * .82f, center.y))
+            moveTo(Offset(width * .70f, center.y))
+        }
+        val slidingHeader = header.getUnclippedBoundsInRoot()
+        val slidingBody = body.getUnclippedBoundsInRoot()
+        assertTrue(initialBody.left - slidingBody.left in 1.dp..24.dp)
+        assertEquals(initialHeader.left - slidingHeader.left, initialBody.left - slidingBody.left)
+        assertEquals(initialBody.top, slidingBody.top)
+        compose.onNodeWithTag("header-SEARCH", useUnmergedTree = true).assertExists()
+        page.performTouchInput { up() }
+        compose.onNodeWithContentDescription("Главная").assertIsSelected()
+        assertEquals(initialBody, body.getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("header-SEARCH", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun rapidTabTapsUseABoundedSlideAndSettleOnTheLastTab() {
+        compose.setContent {
+            SwipeFixture(AppNavigationState()) {
+                Text(it.current.page.name, Modifier.testTag("body-${it.current.page}"))
+            }
+        }
+        val home = compose.onNodeWithTag("body-HOME", useUnmergedTree = true)
+        val initial = home.getUnclippedBoundsInRoot()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithContentDescription("Поиск").performClick()
+            compose.mainClock.advanceTimeBy(80)
+            val search = compose.onNodeWithTag("body-SEARCH", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(search.left - initial.left in 0.dp..32.dp)
+            compose.onNodeWithContentDescription("Медиатека").performClick()
+            compose.mainClock.advanceTimeBy(48)
+            compose.onNodeWithContentDescription("Главная").performClick()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithContentDescription("Главная").assertIsSelected()
+        assertEquals(initial, home.getUnclippedBoundsInRoot())
+        compose.onNodeWithTag("body-SEARCH", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("body-LIBRARY", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Composable
     private fun SwipeFixture(initial: AppNavigationState, content: @Composable (AppNavigationState) -> Unit) {
         var navigation by remember { mutableStateOf(initial) }
@@ -167,8 +242,12 @@ class NavigationTest {
                 onSettings = { navigation = navigation.openProfile() }) {
                 transition.LiquidSwap(navigation, Modifier.fillMaxSize().testTag("swipe-page")
                     .swipeAppTabs(navigation, state, true) { navigation = it },
-                    direction = ::chromeNavigationDirection, contentKey = { it.current }, motion = ::chromeNavigationMotion,
-                    content = content)
+                    direction = ::chromeNavigationDirection, contentKey = { it.current }, motion = ::chromeNavigationMotion) {
+                    LiquidRouteScene(header = {
+                        Box(Modifier.fillMaxWidth().height(if (it.current.page == AppPage.HOME) 72.dp else 40.dp)
+                            .testTag("header-${it.current.page}"))
+                    }) { content(it) }
+                }
             }
         }
     }

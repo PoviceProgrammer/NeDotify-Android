@@ -25,9 +25,15 @@ internal object CatalogVersionTags {
     val slowed = listOf("slowed", "замедленн*")
     val nightcore = listOf("nightcore")
     val reverb = listOf("reverb")
+    val radioEdit = listOf("radio edit", "radio version")
+    val extended = listOf("extended", "extended version", "расширен*")
 
-    /** Editions that should not outrank the original when the query does not ask for them. */
-    val penalizedGroups = listOf(remix, cover, spedUp, slowed, nightcore, karaoke, live, acoustic, instrumental, reverb)
+    /**
+     * Editions that should not outrank the original when the query does not ask for them.
+     * Used only by search ranking; catalog matching distinguishes editions via [all] below.
+     * "remastered" is deliberately absent: it is a decorative suffix, not an alternate edition.
+     */
+    val penalizedGroups = listOf(remix, cover, spedUp, slowed, nightcore, karaoke, live, acoustic, instrumental, reverb, radioEdit, extended)
 
     /** Every alternate-edition group catalog matching distinguishes. */
     val all = listOf(
@@ -35,7 +41,8 @@ internal object CatalogVersionTags {
         listOf("remaster", "remastered"), nightcore, listOf("vip"),
         listOf("bootleg"), reverb, listOf("8d"), listOf("bass boosted"), listOf("mashup"),
         listOf("edit"), listOf("acapella", "a cappella", "acappella"),
-        listOf("demo", "демо"), listOf("extended", "расширен*"), listOf("lofi", "lo fi"),
+        radioEdit,
+        listOf("demo", "демо"), extended, listOf("lofi", "lo fi"),
         listOf("unplugged"), listOf("rework"),
     )
 

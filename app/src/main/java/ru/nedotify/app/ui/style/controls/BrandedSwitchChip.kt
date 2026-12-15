@@ -77,17 +77,21 @@ internal fun BrandedSwitch(
         if (checked) 24.dp else 4.dp,
         if (reduced) snap() else BrandedMotion.runner(), label = "switch-thumb-x")
 
+    val toggleModifier = if (onCheckedChange != null) {
+        Modifier.toggleable(
+            value = checked,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onCheckedChange,
+        ).semantics { stateDescription = if (checked) "Включено" else "Выключено" }
+    } else {
+        Modifier
+    }
+
     Box(
-        modifier.heightIn(min = DesignTokens.Layout.touchTarget.dp)
-            .toggleable(
-                value = checked,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled && onCheckedChange != null,
-                role = Role.Switch,
-                onValueChange = { onCheckedChange?.invoke(it) },
-            )
-            .semantics { stateDescription = if (checked) "Включено" else "Выключено" },
+        modifier.heightIn(min = DesignTokens.Layout.touchTarget.dp).then(toggleModifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -125,16 +129,16 @@ internal fun BrandedChip(
     val wash by animateColorAsState(
         if (pressed) brandedPressTint() else Color.Transparent,
         BrandedMotion.press(reduced), label = "chip-wash")
-    val scale by animateFloatAsState(
-        if (selected) 1f else .98f,
-        if (reduced) snap() else BrandedMotion.select(), label = "chip-scale")
-    val background =
-        if (selected) palette.primary.copy(alpha = .18f).compositeOver(palette.surface) else palette.surfaceContainerLow
-    val contentColor = if (selected) palette.primary else palette.onSurfaceVariant
+    val background by animateColorAsState(
+        if (selected) palette.primary.copy(alpha = .18f).compositeOver(palette.surface) else palette.surfaceContainerLow,
+        BrandedMotion.switch(reduced), label = "chip-bg")
+    val contentColor by animateColorAsState(
+        if (selected) palette.primary else palette.onSurfaceVariant,
+        BrandedMotion.switch(reduced), label = "chip-fg")
     val visual = DesignTokens.Radius.small.dp
 
     Box(
-        modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+        modifier
             .heightIn(min = DesignTokens.Layout.touchTarget.dp)
             .clickable(interaction, rememberBrandedIndication(), enabled = enabled, role = Role.Checkbox, onClick = onClick)
             .semantics { this.selected = selected }

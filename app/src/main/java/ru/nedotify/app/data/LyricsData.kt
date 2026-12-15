@@ -4,7 +4,13 @@ import org.json.JSONObject
 
 data class LyricWord(val timeMs:Long,val endTimeMs:Long=-1L,val text:String)
 data class LrcLine(val timeMs:Long,val text:String,val endTimeMs:Long=-1L,val words:List<LyricWord> = emptyList())
-data class LyricsResult(val plain:String="",val lines:List<LrcLine> = emptyList(),val instrumental:Boolean=false,val source:String="")
+data class LyricsResult(
+    val plain: String = "",
+    val lines: List<LrcLine> = emptyList(),
+    val instrumental: Boolean = false,
+    val source: String = "",
+    val manual: Boolean = false,
+)
 
 private const val MAX_LYRICS_CHARS = 256_000
 private const val MAX_LYRICS_LINES = 20_000

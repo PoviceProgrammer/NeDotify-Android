@@ -4,11 +4,18 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.*
 import java.time.YearMonth
+
+data class YourSoundUiState(
+    val loading: Boolean = true,
+    val profile: YourSoundProfile = YourSoundProfile(),
+    val error: String? = null,
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
@@ -23,6 +30,37 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     private val recapMonth = savedState.getStateFlow<String?>("recap_month", null)
     private val recapRetry = MutableStateFlow(0)
     private val summaryRetry = MutableStateFlow(0)
+    private val yourSoundRefresh = MutableStateFlow(0)
+    private val _artistAvatars = MutableStateFlow<Map<String, ResolvedArtistAvatar>>(emptyMap())
+    val artistAvatars: StateFlow<Map<String, ResolvedArtistAvatar>> = _artistAvatars.asStateFlow()
+    private val inFlightAvatars = mutableSetOf<String>()
+
+    val dislikedTracks: StateFlow<List<DislikedTrackRow>> = repository.dao.observeDislikedTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val yourSound: StateFlow<YourSoundUiState> = combine(
+        repository.dao.observeYourSoundChanges(SimpleSQLiteQuery("SELECT 1")).conflate(),
+        repository.preferences.tasteArtistFrequencies,
+        yourSoundRefresh,
+    ) { _, frequencies, _ -> frequencies }
+        .mapLatest { frequencies ->
+            val now = System.currentTimeMillis()
+            val config = WaveRankingConfig()
+            val waveLibrary = repository.dao.waveLibrary(now, config)
+            val candidates = repository.dao.allDiscoveryCandidates(now)
+            val profile = YourSoundCalculator.compute(waveLibrary, candidates, frequencies, now, config)
+            YourSoundUiState(loading = false, profile = profile)
+        }
+        .catch { error ->
+            emit(YourSoundUiState(loading = false, error = error.message ?: "Не удалось загрузить профиль вкуса"))
+        }
+        .flowOn(Dispatchers.IO)
+        .onEach { state ->
+            if (!state.loading && state.profile.shades.isNotEmpty()) {
+                warmArtistAvatars(state.profile.shades, forceRefresh = false)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), YourSoundUiState())
     val listeningSummary = summaryRetry.flatMapLatest {
         ListeningReports(repository.dao).observeSummary()
             .map { Result.success(it) }
@@ -95,4 +133,74 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     internal fun retryAnnualReport() { annualRetry.value++ }
     internal fun selectRecapMonth(month: YearMonth) { savedState["recap_month"] = month.toString() }
     internal fun retryMonthlyReport() { recapRetry.value++ }
+
+    fun setArtistFrequency(artistKey: String, frequency: ArtistTasteFrequency) = task {
+        repository.preferences.setArtistTasteFrequency(artistKey, frequency)
+    }
+
+    fun removeDislikedTrack(recordingId: Long) = task {
+        repository.dao.undoWaveDislike(recordingId, System.currentTimeMillis())
+    }
+
+    fun restoreDislikedTrack(recordingId: Long) = task {
+        repository.dao.reblockWaveRecording(recordingId, System.currentTimeMillis())
+    }
+
+    fun resetTastePreferences() = task {
+        repository.preferences.clearArtistTasteFrequencies()
+        events.postMessage("Настройки вкуса сброшены")
+    }
+
+    fun refreshYourSound() {
+        viewModelScope.launch {
+            repository.musicCatalog.clearArtistAvatarCache()
+            inFlightAvatars.clear()
+            _artistAvatars.value = emptyMap()
+            yourSoundRefresh.value++
+            val currentArtists = yourSound.value.profile.shades
+            if (currentArtists.isNotEmpty()) warmArtistAvatars(currentArtists, forceRefresh = true)
+            events.postMessage("Данные профиля обновлены")
+        }
+    }
+
+    suspend fun resolveArtistDestination(artist: YourSoundArtist): CatalogKey? {
+        _artistAvatars.value[artist.artistKey]?.catalogKey?.let { return it }
+        repository.musicCatalog.cachedArtistAvatar(artist.name)?.catalogKey?.let { return it }
+        val resolved = repository.musicCatalog.resolveArtistAvatar(artist.name)
+        if (resolved.avatarUrl.isNotBlank() || resolved.catalogKey != null) {
+            _artistAvatars.update { it + (artist.artistKey to resolved) }
+        }
+        if (resolved.catalogKey != null) return resolved.catalogKey
+        val trackId = artist.sampleTrackId ?: return null
+        return repository.musicCatalog.artistKeyForTrack(trackId, artist.name)
+    }
+
+    suspend fun artistTracksForFallbackPlayback(artistKey: String): List<Track> = withContext(Dispatchers.IO) {
+        repository.dao.allTracks().filter { HomeRecordingIdentity.artistKey(it) == artistKey }
+    }
+
+    private fun warmArtistAvatars(artists: List<YourSoundArtist>, forceRefresh: Boolean) {
+        val seed = mutableMapOf<String, ResolvedArtistAvatar>()
+        val missing = mutableListOf<YourSoundArtist>()
+        for (artist in artists) {
+            val cached = if (forceRefresh) null else repository.musicCatalog.cachedArtistAvatar(artist.name)
+            if (cached != null) {
+                seed[artist.artistKey] = cached
+            } else if (forceRefresh || (artist.artistKey !in _artistAvatars.value && artist.artistKey !in inFlightAvatars)) {
+                missing += artist
+            }
+        }
+        if (seed.isNotEmpty()) _artistAvatars.update { seed + it }
+        for (artist in missing) {
+            inFlightAvatars += artist.artistKey
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val resolved = repository.musicCatalog.resolveArtistAvatar(artist.name, forceRefresh = forceRefresh)
+                    _artistAvatars.update { it + (artist.artistKey to resolved) }
+                } finally {
+                    withContext(Dispatchers.Main.immediate) { inFlightAvatars -= artist.artistKey }
+                }
+            }
+        }
+    }
 }

@@ -40,7 +40,10 @@ class BrandedPlaylistPageTest {
             }
         }
         compose.onNodeWithText("Слушать").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Слушать вперемешку").assertIsNotEnabled()
+        val shuffles = compose.onAllNodesWithContentDescription("Слушать вперемешку")
+        shuffles.assertCountEquals(2)
+        shuffles[0].assertIsNotEnabled()
+        shuffles[1].assertIsNotEnabled()
         compose.onNodeWithContentDescription("Действия с плейлистом").assertDoesNotExist()
         val search = compose.onNodeWithContentDescription("Найти в разделе")
         search.performTextInput("soneth")
@@ -67,6 +70,11 @@ class BrandedPlaylistPageTest {
         }
         compose.onNodeWithTag("playlist-tracks").performScrollToIndex(28)
         compose.onNodeWithTag("playlist-compact-title").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Найти в плейлисте").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Поиск").performClick()
+        compose.waitUntil(5_000) {
+            runCatching { compose.onNodeWithContentDescription("Найти в плейлисте").assertIsDisplayed() }.isSuccess
+        }
         compose.onNodeWithContentDescription("Сортировка треков").assertIsDisplayed().performClick()
         val search = compose.onNodeWithContentDescription("Найти в плейлисте").assertIsDisplayed()
         search.performTextInput("  АРТИСТ 89  ")
@@ -80,32 +88,57 @@ class BrandedPlaylistPageTest {
         compose.onNodeWithTag("playlist-track-count").assertTextEquals("90")
     }
 
-    @Test fun mosaicUsesDistinctCoversAndFallsBackToSingleArtwork() {
-        val covers = listOf("a", "a", "b", "c", "d")
-        val tracks = covers.mapIndexed { index, cover ->
-            Track("cover-$index", "Песня $index", coverUrl = cover, source = "local")
+    @Test fun diagonalBackdropUsesFirstTwoDistinctCoversAndFallsBackToSingleArtwork() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val artworkDir = File(context.filesDir, "artwork").also { it.mkdirs() }
+        fun coverFile(key: String, color: Int): String {
+            val file = File(artworkDir, key.repeat(64) + ".img")
+            val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            return file.toURI().toString()
         }
+        val tracks = listOf(
+            Track("cover-0", "Песня 0", coverUrl = coverFile("a", AndroidColor.RED), source = "local"),
+            Track("cover-1", "Песня 1", coverUrl = coverFile("a", AndroidColor.RED), source = "local"),
+            Track("cover-2", "Песня 2", coverUrl = coverFile("b", AndroidColor.BLUE), source = "local"),
+            Track("cover-3", "Песня 3", coverUrl = coverFile("c", AndroidColor.GREEN), source = "local"),
+        )
         val artwork = mutableStateOf(tracks)
         var edited = 0
         var added = 0
         compose.setContent {
             NeDotifyTheme(false, uiStyle = UiStyle.Branded) {
-                LiquidPlaylistContent(LiquidPlaylistState("Обложки", artwork.value, artworkBackground = false),
-                    actions(edit = { edited++ }, add = { added++ }),
-                    cover = { key, modifier -> Box(modifier.testTag("art-$key")) },
-                    trackRow = { track, _ -> Text(track.title) })
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("playlist-page")) {
+                    LiquidPlaylistContent(LiquidPlaylistState("Обложки", artwork.value),
+                        actions(edit = { edited++ }, add = { added++ }),
+                        cover = { _, modifier -> Box(modifier) },
+                        trackRow = { track, _ -> Text(track.title) })
+                }
             }
         }
-        for (cover in covers.distinct()) compose.onAllNodesWithTag("art-$cover").assertCountEquals(1)
+        val page = compose.onNodeWithTag("playlist-page")
+        fun edges(): Pair<Color, Color> {
+            val pixels = page.captureToImage().toPixelMap()
+            val y = (pixels.height * .18f).toInt()
+            return pixels[2, y] to pixels[pixels.width - 4, y]
+        }
+        compose.waitUntil(7_000) {
+            val (left, right) = edges()
+            left.red > left.blue + .12f && right.blue > right.red + .12f
+        }
         compose.onNodeWithText("Изменить").performClick()
         compose.onNodeWithContentDescription("Добавить треки").performClick()
         compose.runOnIdle {
             assertEquals(1, edited)
             assertEquals(1, added)
-            artwork.value = tracks.take(3)
+            artwork.value = tracks.take(1)
         }
-        compose.onNodeWithTag("art-a").assertIsDisplayed()
-        compose.onNodeWithTag("art-b").assertDoesNotExist()
+        compose.waitUntil(7_000) {
+            val (left, right) = edges()
+            right.red > right.blue + .12f && left.red > left.blue + .12f
+        }
     }
 
     @Test fun activeRowShowsPlayAndPauseAndKeepsFavoriteAndSwipeActions() {
@@ -138,7 +171,7 @@ class BrandedPlaylistPageTest {
         compose.onNodeWithContentDescription("На паузе").assertIsDisplayed()
     }
 
-    @Test fun atmosphereUsesCurrentPlaylistArtworkAndFadesWithinTheHeader() {
+    @Test fun backdropIgnoresPlayingTrackAndRespectsPowerSave() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val artwork = File(context.filesDir, "artwork").also { it.mkdirs() }
         fun cover(key: String, color: Int): String {
@@ -156,7 +189,7 @@ class BrandedPlaylistPageTest {
         compose.setContent {
             CompositionLocalProvider(LocalPowerSave provides powerSave.value) {
                 NeDotifyTheme(true, uiStyle = UiStyle.Branded) {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("playlist-page")) {
                         LiquidPlaylistContent(LiquidPlaylistState("Плейлист", listOf(red, blue), currentTrackId = current.value),
                             actions(), cover = { _, modifier -> Box(modifier) },
                             trackRow = { track, _ -> Text(track.title) })
@@ -164,18 +197,71 @@ class BrandedPlaylistPageTest {
                 }
             }
         }
-        val hero = compose.onNodeWithTag("playlist-hero")
+        val page = compose.onNodeWithTag("playlist-page")
         fun edges(): Pair<Color, Color> {
-            val pixels = hero.captureToImage().toPixelMap()
+            val pixels = page.captureToImage().toPixelMap()
             val y = (pixels.height * .18f).toInt()
             return pixels[2, y] to pixels[pixels.width - 4, y]
         }
-        compose.waitUntil(7_000) { val (left, right) = edges(); right.blue > left.blue + .12f }
+        val diagonal: () -> Boolean = {
+            val (left, right) = edges()
+            left.red > left.blue + .12f && right.blue > right.red + .12f
+        }
+        compose.waitUntil(7_000, condition = diagonal)
         compose.runOnIdle { current.value = "unrelated" }
-        compose.waitUntil(7_000) { val (left, right) = edges(); right.red > left.red + .12f }
+        compose.runOnIdle { }
+        org.junit.Assert.assertTrue(diagonal())
         compose.runOnIdle { powerSave.value = true }
         val (left, right) = edges()
         assertEquals(left, right)
+    }
+
+    @Test fun collapsedTopBarUsesFirstCoverAndHidesMoreAction() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val artwork = File(context.filesDir, "artwork").also { it.mkdirs() }
+        fun cover(key: String, color: Int): String {
+            val file = File(artwork, key.repeat(64) + ".img")
+            val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            return file.toURI().toString()
+        }
+        val redUrl = cover("d", AndroidColor.RED)
+        val blueUrl = cover("e", AndroidColor.BLUE)
+        val tracks = (0 until 40).map { i ->
+            Track("c-$i", "Композиция $i", artist = "Soneth",
+                coverUrl = when (i) { 0 -> redUrl; 1 -> blueUrl; else -> "" }, source = "local")
+        }
+        val current = mutableStateOf(tracks[1].id)
+        compose.setContent {
+            NeDotifyTheme(false, uiStyle = UiStyle.Branded) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("playlist-page")) {
+                    LiquidPlaylistContent(
+                        LiquidPlaylistState("Свернутый", tracks, currentTrackId = current.value),
+                        actions(), cover = { _, modifier -> Box(modifier) },
+                        trackRow = { track, _ -> Text(track.title) },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("playlist-tracks").performScrollToIndex(18)
+        compose.onNodeWithTag("playlist-compact-title").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Действия с плейлистом").assertIsNotEnabled()
+        val page = compose.onNodeWithTag("playlist-page")
+        fun topStripEdges(): Pair<Color, Color> {
+            val pixels = page.captureToImage().toPixelMap()
+            val y = 6
+            return pixels[pixels.width / 4, y] to pixels[pixels.width * 3 / 4, y]
+        }
+        compose.waitUntil(7_000) {
+            val (left, right) = topStripEdges()
+            left.red > left.blue + .12f && right.red > right.blue + .12f
+        }
+        compose.runOnIdle { current.value = tracks[10].id }
+        compose.runOnIdle { }
+        val (left, right) = topStripEdges()
+        org.junit.Assert.assertTrue(left.red > left.blue + .12f && right.red > right.blue + .12f)
     }
 
     private fun actions(

@@ -60,6 +60,20 @@ data class CatalogAlbum(
     val artistLabel: String get() = artists.joinToString(", ") { it.name }
 }
 
-data class ArtistPage(val artist: CatalogArtist, val description: String, val tracks: List<Track>)
+data class ArtistPage(
+    val artist: CatalogArtist,
+    val description: String,
+    val tracks: List<Track>,
+    val banners: List<String> = emptyList(),
+    val audience: String = "",
+    val explicitTracks: Set<String> = emptySet(),
+)
+
+private val artistContactLine = Regex(
+    """(?i)(?:(?:e-?mail|contact|bookings?|management|inquiries|почта|контакты?|букинг)\s*[:–—-]\s*)?(?:mailto:)?[\w.%+!-]+@[\w-]+(?:\.[\w-]+)+""",
+)
+
+internal fun artistBio(raw: String): String = raw.take(12_000).lineSequence()
+    .filterNot { artistContactLine.matches(it.trim()) }.joinToString("\n").trim()
 
 data class AlbumPage(val album: CatalogAlbum, val tracks: List<Track>)

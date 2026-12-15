@@ -53,13 +53,15 @@ import kotlin.math.sin
 data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlists:List<PlaylistWithCount> = emptyList(),
     val downloadState:String?=null,val number:Int?=null,val showDuration:Boolean=false,val promoted:Boolean=false,
     val status: String? = null, val playlistLayout: Boolean = false, val playing: Boolean = false,
-    val coverSize: Dp? = null, val downloadPercent: Float? = null)
+    val coverSize: Dp? = null, val downloadPercent: Float? = null,
+    val explicit: Boolean = false, val verticalMenu: Boolean = false)
 data class TrackRowActions(
     val play:()->Unit,val favorite:()->Unit,val addToPlaylist:(String)->Unit,
     val download:(()->Unit)?=null,val chooseLocalFile:(()->Unit)?=null,
     val removeFromPlaylist:(()->Unit)?=null,val delete:(()->Unit)?=null,
     val downloadFile:(()->Unit)?=null,val playNext:(()->Unit)?=null,
     val dislikeForWave: (() -> Unit)? = null,
+    val addToQueue: (() -> Unit)? = null,
 )
 
 private class TrackRowSources(
@@ -95,9 +97,9 @@ internal fun WithTrackRowSources(
 fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsViewModel,playback:PlaybackConnection,
     queue:List<Track>,onPlay:(()->Unit)?=null,onRemoveFromPlaylist:(()->Unit)?=null,allowDelete:Boolean=false,number:Int?=null,
     showDuration:Boolean=false,promoted:Boolean=false,status: String? = null, playlistLayout: Boolean = false,
-    coverSize: Dp? = null) {
+    coverSize: Dp? = null, swipeToQueue: Boolean = true, explicit: Boolean = false, verticalMenu: Boolean = false) {
     val sources = LocalTrackRowSources.current ?: trackRowSources(library, downloads, playback)
-    val row by remember(sources, track, number, showDuration, promoted, status, playlistLayout, coverSize) {
+    val row by remember(sources, track, number, showDuration, promoted, status, playlistLayout, coverSize, explicit, verticalMenu) {
         derivedStateOf(structuralEqualityPolicy()) {
             val now = sources.playback.value
             val active = now.id == track.id
@@ -108,6 +110,7 @@ fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsView
                 active, downloadState = download, number = number, showDuration = showDuration, promoted = promoted,
                 status = status, playlistLayout = playlistLayout, playing = active && playlistLayout && now.playing,
                 coverSize = coverSize, downloadPercent = if (download == "downloading") sources.percentages.value[track.id] else null,
+                explicit = explicit, verticalMenu = verticalMenu,
             )
         }
     }
@@ -119,12 +122,24 @@ fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsView
         downloadFile=if(canDownloadTrack(track))({downloads.downloadAudioFile(track)}) else null,
         playNext=if(track.source!="local" || track.localUri.isNotBlank()) ({playback.playNext(track)}) else null,
         dislikeForWave = { library.dislikeForWave(track) },
-    ),playlistsFlow=library.playlists)
+        addToQueue=if(track.source!="local" || track.localUri.isNotBlank()) ({playback.addToQueue(track)}) else null,
+    ),playlistsFlow=library.playlists, swipeToQueue=swipeToQueue)
+}
+
+internal fun trackPlatformLabel(source: String): String? = when (source.lowercase()) {
+    "youtube" -> "YouTube"
+    "soundcloud" -> "SoundCloud"
+    "yandex" -> "Яндекс"
+    "vk" -> "VK"
+    "spotify" -> "Spotify"
+    "deezer" -> "Deezer"
+    "local" -> "Устройство"
+    else -> null
 }
 
 @Composable
 fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
-    playlistsFlow:StateFlow<List<PlaylistWithCount>>?=null) {
+    playlistsFlow:StateFlow<List<PlaylistWithCount>>?=null, swipeToQueue: Boolean = true) {
     val track=state.track
     val openYouTube = rememberYouTubeTrackOpener(track.id)
     var menu by remember {mutableStateOf(false)}
@@ -150,7 +165,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
         val start = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - thickness
         drawRect(palette.primary, Offset(start, (size.height - lineHeight) / 2), Size(thickness, lineHeight))
     } else Modifier
-    SwipeToPlayNext(actions.playNext) {
+    LibraryTrackSwipe(track.id, swipeToQueue, actions.playNext, actions.addToQueue, actions.favorite) {
         Row(Modifier.fillMaxWidth().heightIn(min=minHeight).clip(RoundedCornerShape(DesignTokens.Radius.small.dp))
             .then(card).background(highlight).then(accentLine).semantics { if (state.active) selected = true },verticalAlignment=Alignment.CenterVertically) {
             Row(Modifier.weight(1f).heightIn(min=minHeight).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=actions.play)
@@ -181,8 +196,27 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                             AnimatedIcon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
                         }
                     }
-                    Text(track.artist, maxLines=if (state.playlistLayout) 1 else 2, overflow=TextOverflow.Ellipsis, color=palette.onSurfaceVariant,
-                        style=MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (state.explicit) Text("E", Modifier.background(palette.surfaceContainerHigh, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp).semantics { contentDescription = "Ненормативная лексика" },
+                            color = palette.onSurface, style = MaterialTheme.typography.labelSmall)
+                        Text(track.artist, maxLines=if (state.playlistLayout) 1 else 2, overflow=TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                            color=palette.onSurfaceVariant, style=MaterialTheme.typography.bodySmall)
+                        if (LocalShowPlatforms.current) {
+                            trackPlatformLabel(track.source)?.let { platform ->
+                                Text(
+                                    platform,
+                                    Modifier
+                                        .background(palette.surfaceContainerHigh, RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    color = palette.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                     state.status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant) }
                     if (state.promoted) Text(if (track.durationMs > 0) "Трек · ${clock(track.durationMs)}" else "Трек",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,7 +253,9 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                 }
             }
             Box {
-                BrandedIconButton({menu=true},Modifier.size(48.dp),contentDescription="Действия с треком"){AnimatedIcon(AppIcons.More,null,Modifier.size(20.dp))}
+                BrandedIconButton({menu=true},Modifier.size(48.dp),contentDescription="Действия с треком") {
+                    AnimatedIcon(if (state.verticalMenu) LiquidIcons.MoreVertical else AppIcons.More, null, Modifier.size(20.dp))
+                }
                 LiquidMenu(menu,{menu=false}) {
                     LiquidMenuHeader(track.title, track.artist, artwork = track.coverUrl)
                     actions.playNext?.let { playNext ->
@@ -259,21 +295,33 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
     if(confirmDelete)LiquidAlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить трек из библиотеки?")},
         text={Text("${track.title} будет удалён из библиотеки, плейлистов, истории и очереди. Исходный аудиофайл останется на устройстве.")},
         confirmButton={WindowAction({actions.delete?.invoke();confirmDelete=false}, destructive = true, closeOnClick = true){Text("Удалить")}},dismissButton={WindowAction({confirmDelete=false}){Text("Отмена")}})
-    if(choosePlaylist)LiquidAlertDialog(onDismissRequest={choosePlaylist=false},title={Text("Выберите плейлист")},text={
-        Column(Modifier.fillMaxWidth()) {
-            val playlists=playlistsFlow?.collectAsStateWithLifecycle()?.value ?: state.playlists
-            if(playlists.isEmpty())Text("Создайте плейлист в библиотеке")
-            playlists.forEach {item->
-                LiquidMenuAction(item.playlist.name, {actions.addToPlaylist(item.playlist.id);choosePlaylist=false}, AppIcons.Library)
-            }
-        }
-    },confirmButton={WindowAction({choosePlaylist=false}, closeOnClick = true){Text("Закрыть")}})
+    if (choosePlaylist) {
+        val playlists = playlistsFlow?.collectAsStateWithLifecycle()?.value ?: state.playlists
+        TrackPlaylistPicker(playlists, onDismiss = { choosePlaylist = false }, onSelect = actions.addToPlaylist)
+    }
 }
 
 @Composable
+internal fun TrackPlaylistPicker(playlists: List<PlaylistWithCount>, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+    LiquidAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Выберите плейлист") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (playlists.isEmpty()) Text("Создайте плейлист в библиотеке")
+                playlists.forEach { item ->
+                    LiquidMenuAction(item.playlist.name, { onSelect(item.playlist.id); onDismiss() }, AppIcons.Library)
+                }
+            }
+        },
+        confirmButton = { WindowAction(onDismiss, closeOnClick = true) { Text("Закрыть") } },
+    )
+}
+@Composable
 internal fun PlaylistPlaybackMark(playing: Boolean) {
     val color = MaterialTheme.colorScheme.primary
-    if (!playing || LocalReduceMotion.current) {
+    val lifecycleStarted = rememberLifecycleStarted()
+    if (!playing || !lifecycleStarted || LocalReduceMotion.current || LocalPowerSave.current) {
         AnimatedIcon(LiquidIcons.Soundwave, if (playing) "Воспроизводится" else "На паузе", Modifier.size(16.dp), tint = color)
         return
     }

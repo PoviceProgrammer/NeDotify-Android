@@ -5,11 +5,14 @@ import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlin.time.Duration.Companion.milliseconds
+import ru.nedotify.app.data.ArtistCatalogVerdict
+import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.MusicSearchHit
 import ru.nedotify.app.data.SearchBatch
 import ru.nedotify.app.data.SearchCursor
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.SmartSearchRanker
+import ru.nedotify.app.data.mergeArtistVerdicts
 import ru.nedotify.app.data.searchSection
 import ru.nedotify.app.ui.SearchState
 
@@ -40,6 +43,7 @@ internal class SearchRequestController(
         val ranker by lazy { SmartSearchRanker(request.query) }
         val remote = mutableListOf<MusicSearchHit>()
         var local = emptyList<MusicSearchHit>()
+        val artistVerdicts = mutableMapOf<CatalogKey, ArtistCatalogVerdict>()
         var state = SearchState()
         val cursors = linkedSetOf<SearchCursor>()
         val consumed = mutableSetOf<SearchCursor>()
@@ -202,7 +206,10 @@ internal class SearchRequestController(
                 if (token != generation) return@collect
                 when (batch) {
                     is SearchBatch.Results -> {
-                        val changed = if (batch.local) {
+                        val verdictsChanged = if (batch.artistVerdicts.isNotEmpty()) {
+                            mergeArtistVerdicts(current.artistVerdicts, batch.artistVerdicts)
+                        } else false
+                        val hitsChanged = if (batch.local) {
                             if (localVersion == current.localVersion) {
                                 val hadLocal = current.local.isNotEmpty()
                                 current.local = batch.hits
@@ -215,7 +222,7 @@ internal class SearchRequestController(
                         if (!current.request.originalOnly && batch.suggestedQuery != null) {
                             update(current, current.state.copy(suggestedQuery = batch.suggestedQuery))
                         }
-                        if (changed) publishRows(current)
+                        if (hitsChanged || verdictsChanged) publishRows(current)
                     }
                     is SearchBatch.Continuation -> {
                         batch.previous?.let { current.cursors.remove(it); current.consumed.add(it) }
@@ -265,10 +272,21 @@ internal class SearchRequestController(
     private suspend fun publishRows(current: Session) {
         val version = ++rankingVersion
         val source = current.remote + current.local
-        val rows = withContext(rankingDispatcher) { current.ranker.rank(source, lyricsOnly = current.request.lyricsOnly) }
+        val verdicts = current.artistVerdicts.toMap()
+        val excludedArtists = verdicts.filterValues { it.excludesBestResult }.keys
+        val rows = withContext(rankingDispatcher) {
+            current.ranker.rank(source, lyricsOnly = current.request.lyricsOnly, artistVerdicts = verdicts)
+        }
         currentCoroutineContext().ensureActive()
         if (session === current && version == rankingVersion) {
-            update(current, current.state.copy(hits = rows, error = current.state.error.takeIf { rows.isEmpty() }))
+            update(
+                current,
+                current.state.copy(
+                    hits = rows,
+                    error = current.state.error.takeIf { rows.isEmpty() },
+                    excludedBestArtistKeys = excludedArtists,
+                ),
+            )
         }
     }
 

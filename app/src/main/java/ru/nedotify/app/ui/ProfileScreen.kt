@@ -43,9 +43,9 @@ internal fun ListeningStatsScreen(
     SideEffect { state.report?.let { previousReport = it } }
     val report = state.report ?: previousReport.takeIf { state.busy }
     val chromePadding = chromeBottomPadding()
-    LazyColumn(Modifier.fillMaxSize().padding(bottom = chromePadding),
+    LazyColumn(Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp,
-            bottom = 12.dp),
+            bottom = 24.dp + chromePadding),
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item(key = "monthly-listening") {
             ProfileShortcut("Итоги месяца", "Треки, исполнители и время за календарный месяц", AppIcons.Headphones, onMonthly)

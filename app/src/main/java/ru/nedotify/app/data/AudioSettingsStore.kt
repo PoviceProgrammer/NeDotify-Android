@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
@@ -117,6 +118,30 @@ class AudioSettingsStore internal constructor(
         emitAll(values.filterNotNull())
     }.distinctUntilChanged()
 
+    private class BandPreview(val index: Int, val gain: Float)
+    private val equalizerPreview = MutableStateFlow<BandPreview?>(null)
+
+    internal val playbackSettings: Flow<AudioSettings> = combine(settings, equalizerPreview) { saved, preview ->
+        if (preview != null && saved.eqEnabled) saved.withEqualizerBand(preview.index, preview.gain) else saved
+    }.distinctUntilChanged()
+
+    internal fun previewEqualizerBand(index: Int, gain: Float) {
+        if (index in AudioSettings.frequenciesHz.indices && gain.isFinite()) {
+            val current = equalizerPreview.value
+            if (current?.index != index || current.gain != gain) {
+                equalizerPreview.value = BandPreview(index, gain.coerceIn(-12f, 12f))
+            }
+        }
+    }
+
+    internal fun cancelEqualizerPreview() { equalizerPreview.value = null }
+
+    internal suspend fun saveEqualizerBand(index: Int, gain: Float) {
+        val preview = equalizerPreview.value?.takeIf { it.index == index && it.gain == gain }
+        try { update { it.withEqualizerBand(index, gain) } }
+        finally { if (preview != null) equalizerPreview.compareAndSet(preview, null) }
+    }
+
     /**
      * The limit of the streaming cache, read from the file.
      *
@@ -134,11 +159,20 @@ class AudioSettingsStore internal constructor(
                     // Every control patches the latest persisted model, never the stale UI snapshot.
                     val value = transform(read(it)).normalized()
                     it[EQ] = value.eqEnabled; BANDS.forEachIndexed { index, key -> it[key] = value.bandGainsDb[index] }
+                    value.equalizerPreset?.let { preset -> it[EQ_PRESET] = preset.name } ?: it.remove(EQ_PRESET)
                     it[BASS] = value.bassEnabled; it[BASS_STRENGTH] = value.bassStrength
                     it[VIRTUALIZER] = value.virtualizerEnabled; it[VIRTUALIZER_STRENGTH] = value.virtualizerStrength
                     it[CROSSFADE] = value.crossfadeSeconds; it[AUTOPLAY] = value.autoplay
                     it[QUALITY] = value.quality; it[CACHE_LIMIT] = value.cacheLimitMb
                     it[WIFI_ONLY_DOWNLOADS] = value.wifiOnlyDownloads
+                    val tools = value.tools
+                    val sliders = listOf(tools.speed, tools.linkedSpeed, tools.gain, tools.reverb, tools.echo,
+                        tools.distortion, tools.vocal, tools.air, tools.depth, tools.low, tools.mid, tools.high) + tools.equalizer
+                    TOOL_SLIDERS.forEachIndexed { index, key -> it[key] = sliders[index] }
+                    it[TOOL_PITCH] = tools.semitones
+                    it[TOOL_ENHANCER] = tools.enhancer.name
+                    it[TOOL_ENHANCER_ENABLED] = tools.enhancerEnabled
+                    it[TOOL_NORMALIZE] = tools.normalizeLoudness
                 }
                 publish(read(updated), confirmed = true)
             }
@@ -201,8 +235,24 @@ class AudioSettingsStore internal constructor(
         crossinline onMismatch: (Preferences.Key<*>) -> Unit,
     ): T? = valueOrNull(key) { onMismatch(key) }
 
-    private fun read(values: Preferences, onMismatch: (Preferences.Key<*>) -> Unit = {}) = AudioSettings(
+    private fun read(values: Preferences, onMismatch: (Preferences.Key<*>) -> Unit = {}): AudioSettings {
+        val sliders = TOOL_SLIDERS.map { values.setting(it, onMismatch) }
+        fun slider(index: Int, default: Float = 0f) = sliders[index] ?: default
+        val tools = AudioToolsSettings(
+            speed = slider(0, 1f), linkedSpeed = slider(1, 1f), gain = slider(2, 1f),
+            reverb = slider(3), echo = slider(4), distortion = slider(5),
+            vocal = slider(6), air = slider(7), depth = slider(8), low = slider(9), mid = slider(10), high = slider(11),
+            equalizer = AudioToolsSettings.frequencies.indices.map { slider(it + 12) },
+            semitones = values.setting(TOOL_PITCH, onMismatch) ?: 0,
+            enhancer = values.setting(TOOL_ENHANCER, onMismatch).let { name ->
+                AudioEnhancer.entries.firstOrNull { it.name == name } ?: AudioEnhancer.HARMONIC
+            },
+            enhancerEnabled = values.setting(TOOL_ENHANCER_ENABLED, onMismatch) ?: false,
+            normalizeLoudness = values.setting(TOOL_NORMALIZE, onMismatch) ?: false,
+        )
+        return AudioSettings(
         eqEnabled = values.setting(EQ, onMismatch) ?: false,
+        equalizerPreset = values.setting(EQ_PRESET, onMismatch)?.let { name -> EqualizerPreset.entries.firstOrNull { it.name == name } },
         bandGainsDb = BANDS.map { key -> values.setting(key, onMismatch) ?: 0f },
         bassEnabled = values.setting(BASS, onMismatch) ?: false,
         bassStrength = values.setting(BASS_STRENGTH, onMismatch) ?: .3f,
@@ -213,10 +263,13 @@ class AudioSettingsStore internal constructor(
         quality = values.setting(QUALITY, onMismatch) ?: "high",
         cacheLimitMb = values.setting(CACHE_LIMIT, onMismatch) ?: DEFAULT_CACHE_LIMIT_MB,
         wifiOnlyDownloads = values.setting(WIFI_ONLY_DOWNLOADS, onMismatch) ?: false,
-    ).normalized()
+        tools = tools,
+        ).normalized()
+    }
 
     companion object {
         private val EQ = booleanPreferencesKey("eq_enabled")
+        private val EQ_PRESET = stringPreferencesKey("eq_preset")
         private val BANDS = List(5) { floatPreferencesKey("eq_band_$it") }
         private val BASS = booleanPreferencesKey("bass_enabled")
         private val BASS_STRENGTH = floatPreferencesKey("bass_strength")
@@ -227,5 +280,12 @@ class AudioSettingsStore internal constructor(
         private val QUALITY = stringPreferencesKey("stream_quality")
         private val CACHE_LIMIT = intPreferencesKey("stream_cache_mb")
         private val WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
+        private val TOOL_SLIDERS = (listOf("speed", "linked_speed", "gain", "reverb", "echo", "distortion",
+            "vocal", "air", "depth", "low", "mid", "high") + AudioToolsSettings.frequencies.map { "eq_$it" })
+            .map { floatPreferencesKey("tools_$it") }
+        private val TOOL_PITCH = intPreferencesKey("tools_pitch")
+        private val TOOL_ENHANCER = stringPreferencesKey("tools_enhancer")
+        private val TOOL_ENHANCER_ENABLED = booleanPreferencesKey("tools_enhancer_enabled")
+        private val TOOL_NORMALIZE = booleanPreferencesKey("tools_normalize")
     }
 }

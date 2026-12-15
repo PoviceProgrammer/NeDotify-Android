@@ -7,21 +7,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import ru.nedotify.app.data.*
@@ -30,6 +29,8 @@ import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
 import ru.nedotify.app.ui.state.SearchViewModel
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.controls.BrandedButton
 import ru.nedotify.app.ui.style.controls.BrandedLinearProgress
 import ru.nedotify.app.ui.style.controls.BrandedOutlinedButton
@@ -86,96 +87,6 @@ internal fun LazyListScope.albumResultRows(
 }
 
 @Composable
-internal fun ArtistScreen(
-    key: CatalogKey, model: SearchViewModel, library: LibraryViewModel, downloads: DownloadsViewModel,
-    playback: PlaybackConnection, onSearch: () -> Unit, onAlbum: (CatalogKey) -> Unit,
-) {
-    val profile = rememberCatalogLoad(key) { model.artist(key) }
-    var showAlbums by rememberSaveable { mutableStateOf(false) }
-    var requestedReleases by rememberSaveable { mutableStateOf(false) }
-    var bioOpen by rememberSaveable { mutableStateOf(false) }
-    var expandedTracks by rememberSaveable { mutableStateOf(false) }
-    val page = profile.data
-    val releases = rememberCatalogLoad(key, page != null && (requestedReleases || showAlbums)) { model.artistReleases(key) }
-    val tracksScroll = rememberLazyListState()
-    val albumsScroll = rememberLazyListState()
-    fun selectTab(albums: Boolean) {
-        if (showAlbums == albums) return
-        val outgoing = if (showAlbums) albumsScroll else tracksScroll
-        val incoming = if (albums) albumsScroll else tracksScroll
-        val tabsIndex = if (page?.description.isNullOrBlank()) 2 else 3
-        if (outgoing.firstVisibleItemIndex < tabsIndex) {
-            incoming.requestScrollToItem(outgoing.firstVisibleItemIndex, outgoing.firstVisibleItemScrollOffset)
-        } else if (incoming.firstVisibleItemIndex < tabsIndex) {
-            incoming.requestScrollToItem(tabsIndex)
-        }
-        if (albums) requestedReleases = true
-        showAlbums = albums
-    }
-
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val columns = albumColumns(maxWidth)
-        LiquidSwap(showAlbums, Modifier.fillMaxSize(), label = "artist-section",
-            motion = { _, _ -> LiquidTransition.Fade }) { albumsTab ->
-            LazyColumn(
-                state = if (albumsTab) albumsScroll else tracksScroll,
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item(key = "search") { CatalogSearchLink(onSearch) }
-                if (page == null) item(key = "loading") { LiquidListItem { CatalogStatus(profile, "Не удалось открыть исполнителя") } }
-                else {
-                    item(key = "hero") { LiquidListItem { ArtistHero(page.artist, page.tracks, playback) } }
-                    if (page.description.isNotBlank()) item(key = "about") {
-                        Surface(onClick = { bioOpen = true }, modifier = liquidItemMotion(), shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .65f)) {
-                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Об исполнителе", style = MaterialTheme.typography.titleMedium)
-                                    Text(page.description, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                AnimatedIcon(AppIcons.Chevron, "Подробнее", Modifier.padding(start = 8.dp).size(24.dp))
-                            }
-                        }
-                    }
-                    stickyHeader(key = "tabs") {
-                        SecondaryTabRow(selectedTabIndex = if (albumsTab) 1 else 0,
-                            containerColor = MaterialTheme.colorScheme.surface) {
-                            Tab(!albumsTab, { selectTab(false) }, text = { Text("Треки") })
-                            Tab(albumsTab, { selectTab(true) }, text = { Text("Альбомы") })
-                        }
-                    }
-                    if (albumsTab) {
-                        val albums = releases.data
-                        when {
-                            albums == null -> item(key = "releases-load") { LiquidListItem { CatalogStatus(releases, "Не удалось загрузить релизы") } }
-                            albums.isEmpty() -> item(key = "releases-empty") {
-                                LiquidListItem { EmptyState("Альбомы не найдены", "В источнике нет доступных релизов.") }
-                            }
-                            else -> albumResultRows(albums, columns, { url, modifier -> Cover(url, modifier) }) { onAlbum(it.key) }
-                        }
-                    } else {
-                        val preview = key.source != "local" && page.tracks.size > 5 && !expandedTracks
-                        item(key = "heading") {
-                            LiquidListItem {
-                                LiquidSectionHeading(if (key.source == "local") "Треки на устройстве" else "Популярные треки",
-                                    action = "Показать больше".takeIf { preview }, onAction = { expandedTracks = true })
-                            }
-                        }
-                        catalogTrackRows(page.tracks, library, downloads, playback, if (preview) page.tracks.take(5) else page.tracks)
-                    }
-                }
-            }
-        }
-    }
-    if (bioOpen && page != null) LiquidAlertDialog(onDismissRequest = { bioOpen = false },
-        title = { Text("Об исполнителе") },
-        text = { Text(page.description) },
-        confirmButton = { WindowAction({ bioOpen = false }, closeOnClick = true) { Text("Закрыть") } })
-}
-
-@Composable
 internal fun AlbumScreen(
     key: CatalogKey, model: SearchViewModel, library: LibraryViewModel, downloads: DownloadsViewModel,
     playback: PlaybackConnection, onSearch: () -> Unit, onArtist: (CatalogKey) -> Unit,
@@ -209,27 +120,6 @@ private fun CatalogSearchLink(onSearch: () -> Unit) {
 }
 
 @Composable
-private fun ArtistHero(artist: CatalogArtist, tracks: List<Track>, playback: PlaybackConnection) {
-    val background = MaterialTheme.colorScheme.background
-    Column {
-        Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)) {
-            if (artist.artwork.isNotBlank()) {
-                Cover(artist.artwork, Modifier.fillMaxWidth().heightIn(max = 360.dp).aspectRatio(1.65f))
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(background.copy(alpha = 0f),
-                    background.copy(alpha = .16f), background))))
-            }
-            Row(Modifier.align(Alignment.BottomStart).padding(horizontal = 12.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(artist.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
-                if (artist.verified) VerifiedArtist(24.dp)
-            }
-        }
-        CatalogPlaybackButtons("Слушать", tracks, playback)
-    }
-}
-
-@Composable
 private fun AlbumHeader(
     page: AlbumPage,
     playback: PlaybackConnection,
@@ -242,31 +132,42 @@ private fun AlbumHeader(
         page.tracks.filter { track -> canScheduleDownload(track, downloadStates[track.id]) }
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val coverWidth = (maxWidth * .3f).coerceIn(80.dp, 168.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(album.artwork, Modifier.width(coverWidth).aspectRatio(1f).clip(MaterialTheme.shapes.large),
-                    "Обложка ${album.title}")
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(album.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-                    album.artists.forEach { artist ->
-                        val key = artist.key
-                        if (key == null) Text(artist.name, style = MaterialTheme.typography.titleMedium)
-                        else Text(artist.name, Modifier.clip(MaterialTheme.shapes.small)
-                            .clickable(role = Role.Button, onClickLabel = "Открыть исполнителя") { onArtist(key) }
-                            .padding(vertical = 5.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                    MetadataLine(album.metadata(), maxLines = 2)
-                    SourceLabel(album.key.source)
-                }
-            }
-        }
+        AlbumIdentity(album, onArtist)
         CatalogPlaybackButtons(
             label = if (album.type == ReleaseType.SINGLE || album.type == ReleaseType.EP) "Слушать релиз" else "Слушать альбом",
             tracks = page.tracks,
             playback = playback,
             onDownload = if (downloadable.isEmpty()) null else ({ downloads.downloadAll(downloadable) }),
         )
+    }
+}
+
+@Composable
+internal fun AlbumIdentity(album: CatalogAlbum, onArtist: (CatalogKey) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val largeText = LocalUiStyle.current == UiStyle.Branded && LocalDensity.current.fontScale >= 1.6f
+        val coverWidth = if (largeText) 68.dp else (maxWidth * .3f).coerceIn(80.dp, 168.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Cover(album.artwork, Modifier.width(coverWidth).aspectRatio(1f).clip(MaterialTheme.shapes.large),
+                "Обложка ${album.title}")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val branded = LocalUiStyle.current == UiStyle.Branded
+                val heading = if (branded) MaterialTheme.typography.headlineMedium.copy(lineHeight = 1.28.em)
+                else MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold)
+                val artistStyle = if (branded) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium
+                Text(album.title, style = heading, maxLines = if (branded) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                    autoSize = sonethHeadingAutoSize(heading.fontSize, 15.sp))
+                album.artists.forEach { artist ->
+                    val key = artist.key
+                    if (key == null) Text(artist.name, style = artistStyle)
+                    else Text(artist.name, Modifier.clip(MaterialTheme.shapes.small)
+                        .clickable(role = Role.Button, onClickLabel = "Открыть исполнителя") { onArtist(key) }
+                        .padding(vertical = 5.dp), style = artistStyle, color = MaterialTheme.colorScheme.primary)
+                }
+                MetadataLine(album.metadata(), maxLines = 2)
+                SourceLabel(album.key.source)
+            }
+        }
     }
 }
 
@@ -335,10 +236,10 @@ internal fun CatalogAlbum.metadata() = listOfNotNull(year?.let { "$it г." }, tr
         null -> null
     }).joinToString(" · ")
 
-private data class CatalogLoad<T>(val data: T? = null, val error: String? = null, val retry: () -> Unit = {})
+internal data class CatalogLoad<T>(val data: T? = null, val error: String? = null, val retry: () -> Unit = {})
 
 @Composable
-private fun <T> rememberCatalogLoad(key: CatalogKey, enabled: Boolean = true, load: suspend () -> T): CatalogLoad<T> {
+internal fun <T> rememberCatalogLoad(key: CatalogKey, enabled: Boolean = true, load: suspend () -> T): CatalogLoad<T> {
     val offline = LocalOffline.current
     var attempt by remember(key) { mutableIntStateOf(0) }
     var state by remember(key, offline) { mutableStateOf(CatalogLoad<T>()) }
@@ -357,7 +258,7 @@ private fun <T> rememberCatalogLoad(key: CatalogKey, enabled: Boolean = true, lo
 }
 
 @Composable
-private fun CatalogStatus(load: CatalogLoad<*>, title: String) {
+internal fun CatalogStatus(load: CatalogLoad<*>, title: String) {
     LiquidSwap(load.error, Modifier.fillMaxWidth(), label = "catalog-status",
         motion = { _, _ -> LiquidTransition.Fade }, resize = true) { error ->
         if (error != null) EmptyState(title, error, "Повторить", load.retry)

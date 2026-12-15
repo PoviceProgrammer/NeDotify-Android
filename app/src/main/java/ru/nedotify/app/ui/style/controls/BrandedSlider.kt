@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -28,9 +29,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -46,6 +49,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.ui.LocalReduceMotion
@@ -66,6 +70,13 @@ internal fun BrandedSlider(
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     steps: Int = 0,
+    showSteps: Boolean = true,
+    trackHeight: Dp = 6.dp,
+    inactiveTrackColor: Color? = null,
+    thumbColor: Color? = null,
+    thumbBorderColor: Color? = null,
+    thumbSize: Dp = 20.dp,
+    thumbElevation: Dp = 0.dp,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val palette = MaterialTheme.colorScheme
@@ -73,7 +84,8 @@ internal fun BrandedSlider(
     val span = valueRange.endInclusive - valueRange.start
     val fraction = if (span > 0f) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
     val stepFraction = if (steps > 0) 1f / (steps + 1) else .05f
-    val thumbPx = with(LocalDensity.current) { 20.dp.toPx() }
+    val thumbPx = with(LocalDensity.current) { thumbSize.toPx() }
+    val halfThumbPx = thumbPx / 2f
     val interaction = remember { MutableInteractionSource() }
     val dragged by interaction.collectIsDraggedAsState()
     var widthPx by remember { mutableIntStateOf(0) }
@@ -122,15 +134,15 @@ internal fun BrandedSlider(
             .focusable(enabled, interaction)
             .pointerInput(enabled, valueRange, steps) {
                 if (enabled) detectTapGestures { pos ->
-                    if (widthPx > 2 * thumbPx) {
-                        commitAndFinish((pos.x - thumbPx) / (widthPx - 2 * thumbPx))
+                    if (widthPx > thumbPx) {
+                        commitAndFinish((pos.x - halfThumbPx) / (widthPx - thumbPx))
                     }
                 }
             }
             .draggable(
                 rememberDraggableState { delta ->
-                    if (enabled && widthPx > 2 * thumbPx) {
-                        dragFraction = (dragFraction + delta / (widthPx - 2 * thumbPx)).coerceIn(0f, 1f)
+                    if (enabled && widthPx > thumbPx) {
+                        dragFraction = (dragFraction + delta / (widthPx - thumbPx)).coerceIn(0f, 1f)
                         commit(dragFraction)
                     }
                 },
@@ -142,19 +154,19 @@ internal fun BrandedSlider(
             ),
     ) {
         Canvas(Modifier.matchParentSize()) {
-            val trackHeight = 6.dp.toPx()
+            val trackPx = trackHeight.toPx()
             val cy = size.height / 2
-            val x0 = thumbPx
-            val x1 = size.width - thumbPx
-            val top = cy - trackHeight / 2
-            val radius = CornerRadius(trackHeight / 2)
+            val x0 = halfThumbPx
+            val x1 = size.width - halfThumbPx
+            val top = cy - trackPx / 2
+            val radius = CornerRadius(trackPx / 2)
             if (x1 > x0) {
-                drawRoundRect(palette.surfaceContainerHighest, Offset(x0, top), Size(x1 - x0, trackHeight), radius)
+                drawRoundRect(inactiveTrackColor ?: palette.surfaceContainerHighest, Offset(x0, top), Size(x1 - x0, trackPx), radius)
                 if (fraction > 0f) {
-                    drawRoundRect(palette.primary, Offset(x0, top), Size((x1 - x0) * fraction, trackHeight), radius)
+                    drawRoundRect(palette.primary, Offset(x0, top), Size((x1 - x0) * fraction, trackPx), radius)
                 }
             }
-            if (steps > 0 && x1 > x0) {
+            if (showSteps && steps > 0 && x1 > x0) {
                 repeat(steps) { i ->
                     val x = x0 + (x1 - x0) * ((i + 1) / (steps + 1f))
                     drawCircle(palette.onSurfaceVariant, 2.dp.toPx(), Offset(x, cy))
@@ -163,11 +175,13 @@ internal fun BrandedSlider(
         }
         Box(
             Modifier.align(Alignment.CenterStart)
-                .size(20.dp)
+                .size(thumbSize)
                 .offset { IntOffset(((widthPx - thumbPx) * fraction).roundToInt(), 0) }
                 .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
+                .then(if (thumbElevation > 0.dp) Modifier.shadow(thumbElevation, CircleShape) else Modifier)
                 .clip(CircleShape)
-                .background(palette.onSurface),
+                .background(thumbColor ?: palette.onSurface)
+                .then(if (thumbBorderColor != null) Modifier.border(1.dp, thumbBorderColor, CircleShape) else Modifier),
         )
     }
 }

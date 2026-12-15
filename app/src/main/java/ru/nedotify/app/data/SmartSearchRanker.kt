@@ -6,6 +6,7 @@ import kotlin.math.abs
 
 /** Metadata evidence is independent of playback resolution and provider result order. */
 internal class SmartSearchRanker(rawQuery: String) {
+    private val rawQueryText = rawQuery
     private val query = profile(rawQuery)
     private val rawQueryCompat = compatibleText(rawQuery)
     private val variants by lazy {
@@ -42,17 +43,57 @@ internal class SmartSearchRanker(rawQuery: String) {
         return best.suggestion
     }
 
-    fun rank(hits: List<MusicSearchHit>, lyricsOnly: Boolean = false): List<MusicSearchHit> =
-        uniqueHits(hits).map { hit ->
+    /**
+     * Refined intent for [hits] on the ranker score scale. For UI/controller
+     * use later: [rank] already applies confident promotions internally, this
+     * exposes the decision itself without re-running provider searches.
+     */
+    fun intent(
+        hits: List<MusicSearchHit>,
+        artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+    ): SearchIntent {
+        val excluded = artistVerdicts.filterValues { it.excludesBestResult }.keys
+        val available = artistVerdicts.filterValues { it == ArtistCatalogVerdict.AVAILABLE }.keys
+        val scored = dedupedHits(hits).map { ScoredSearchHit(it.hit, score(it.hit), it.sourceCount) }
+        return SearchIntent.refine(rawQueryText, scored, excluded, available)
+    }
+
+    /** Best single result for [hits] under [rank] (intent promotion included), if any. */
+    fun bestResult(
+        hits: List<MusicSearchHit>,
+        artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+    ): MusicSearchHit? {
+        val excluded = artistVerdicts.filterValues { it.excludesBestResult }.keys
+        return rank(hits, lyricsOnly = false, artistVerdicts = artistVerdicts).firstOrNull()?.takeUnless { hit ->
+            val artist = (hit as? MusicSearchHit.Catalog)?.entry as? CatalogArtist
+            artist != null && artist.key in excluded
+        }
+    }
+
+    fun rank(
+        hits: List<MusicSearchHit>,
+        lyricsOnly: Boolean = false,
+        artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+    ): List<MusicSearchHit> {
+        val excludedArtistKeys = artistVerdicts.filterValues { it.excludesBestResult }.keys
+        val availableArtistKeys = artistVerdicts.filterValues { it == ArtistCatalogVerdict.AVAILABLE }.keys
+        val sorted = dedupedHits(hits).map { deduped ->
+            val hit = deduped.hit
             val metadata = hit.metadata()
             val hitScore = if (lyricsOnly) (hit as? MusicSearchHit.Recording)?.lyricsConfidence ?: 0 else score(hit)
-            val verifiedExactArtist = !lyricsOnly && hit is MusicSearchHit.Catalog &&
-                (hit.entry as? CatalogArtist)?.verified == true && hitScore == 1000
+            val artistEntry = (hit as? MusicSearchHit.Catalog)?.entry as? CatalogArtist
+            val artistVerdict = artistEntry?.let { artistVerdicts[it.key] }
+            val excludedArtist = !lyricsOnly && artistVerdict?.excludesBestResult == true
+            val verifiedExactArtist = !lyricsOnly && !excludedArtist && artistEntry?.verified == true && hitScore == 1000
+            val baseEffective = if (lyricsOnly) hitScore else corroborationAdjusted(hitScore, deduped.sourceCount)
+            val effectiveScore = if (excludedArtist) (baseEffective - EXCLUDED_ARTIST_PENALTY).coerceAtLeast(0) else baseEffective
             Ranked(
                 hit = hit,
                 score = hitScore,
+                effectiveScore = effectiveScore,
+                sourceCount = deduped.sourceCount,
                 verifiedExactArtist = verifiedExactArtist,
-                reliability = reliability(hit),
+                reliability = reliability(hit, artistVerdict),
                 popularity = (hit as? MusicSearchHit.Recording)?.let { maxOf(it.popularity, it.track.importedPlayCount) } ?: 0,
                 sourceOrder = when (hit.source()) {
                     "local" -> 0
@@ -62,7 +103,7 @@ internal class SmartSearchRanker(rawQuery: String) {
                 titleLength = profile(metadata.title).normalized.length,
             )
         }.sortedWith(compareBy<Ranked> { (it.hit as? MusicSearchHit.Recording)?.externalOnly == true }
-            .thenByDescending { it.score }
+            .thenByDescending { it.effectiveScore }
             .thenByDescending { it.verifiedExactArtist }
             .thenByDescending { it.reliability }
             .thenByDescending { it.popularity }
@@ -70,7 +111,89 @@ internal class SmartSearchRanker(rawQuery: String) {
             .thenBy { if (it.hit.section == SearchSection.TRACKS) 0 else 1 }
             .thenBy { it.hit.section.ordinal }
             .thenBy { if (it.score >= 815 && it.score < STRONG) it.titleLength else 0 })
-            .map(Ranked::hit)
+            .toMutableList()
+
+        if (!lyricsOnly && sorted.isNotEmpty()) promoteByIntent(sorted, excludedArtistKeys, availableArtistKeys)
+        return sorted.map(Ranked::hit)
+    }
+
+    /**
+     * Bounded multi-source corroboration: the same recording seen from several
+     * sources is slightly more trustworthy, on a tie-break scale only. It is
+     * never applied at/above [STRONG] and never lifts a sub-strong score to
+     * [STRONG], so it cannot overtake an exact (1000) or strong (>=900) match.
+     * Popularity likewise stays a pure tie-break below metadata score.
+     */
+    private fun corroborationAdjusted(score: Int, sourceCount: Int): Int {
+        if (score >= STRONG || sourceCount < 2) return score
+        val bonus = ((sourceCount - 1) * MULTI_SOURCE_BONUS_PER_SOURCE)
+            .coerceAtMost(MULTI_SOURCE_MAX_BONUS)
+        return minOf(score + bonus, STRONG - 1)
+    }
+
+    /**
+     * Moves the intent's best hit to the front; everything else keeps score
+     * order. AMBIGUOUS and below-threshold intents change nothing. Artist
+     * promotion requires a confirmed artist (see SearchIntent): a name match
+     * alone, or an exact-title recording plus an unconfirmed same-name artist,
+     * leaves the track first.
+     */
+    private fun promoteByIntent(
+        sorted: MutableList<Ranked>,
+        excludedArtistKeys: Set<CatalogKey> = emptySet(),
+        availableArtistKeys: Set<CatalogKey> = emptySet(),
+    ) {
+        val scored = sorted.map { ScoredSearchHit(it.hit, it.score, it.sourceCount) }
+        val refined = SearchIntent.refine(rawQueryText, scored, excludedArtistKeys, availableArtistKeys)
+        if (!refined.isConfident) return
+        val targetHit: MusicSearchHit? = when (refined.kind) {
+            // Promotion must never overtake a higher-scoring valid artist hit: a
+            // verified transliteration (937) cannot be promoted above an
+            // exact-spelling artist (1000) that merely lacks corroboration —
+            // unless that exact-spelling artist was confirmed empty/invalid.
+            IntentKind.ARTIST -> SearchIntent.confirmedArtists(scored, excludedArtistKeys, availableArtistKeys)
+                .firstOrNull()
+                ?.takeIf { confirmed ->
+                    val bestArtistScore = sorted.filter {
+                        val artist = (it.hit as? MusicSearchHit.Catalog)?.entry as? CatalogArtist
+                        artist != null && artist.key !in excludedArtistKeys
+                    }.maxOfOrNull { it.score } ?: 0
+                    confirmed.score >= bestArtistScore
+                }?.hit
+            // Non-artist kinds promote the concrete evidence hit refine()
+            // found (exact track / version-carrying cut / lyric match), not
+            // merely the first hit of the kind in score order — the evidence
+            // hit is often not that hit (e.g. a 968 artist-credit recording
+            // above a 920 phonetic exact title). Kind-based selection is
+            // only the fallback when refine() attached no evidence.
+            IntentKind.ALBUM -> refined.evidenceHit ?: sorted.firstOrNull {
+                (it.hit as? MusicSearchHit.Catalog)?.entry is CatalogAlbum
+            }?.hit
+            IntentKind.PLAYLIST -> refined.evidenceHit
+                ?: sorted.firstOrNull { it.hit is MusicSearchHit.Playlist }?.hit
+            // No recording carries the requested edition: do not promote a
+            // plain recording over other kinds on the version prior alone.
+            IntentKind.SPECIFIC_VERSION -> refined.evidenceHit ?: versionCarryingHit(sorted)
+            IntentKind.TRACK, IntentKind.TRACK_BY_ARTIST, IntentKind.LYRIC_FRAGMENT ->
+                refined.evidenceHit ?: firstRecordingHit(sorted)
+            IntentKind.AMBIGUOUS -> null
+        } ?: return
+        val index = sorted.indexOfFirst { it.hit == targetHit }
+        if (index > 0) sorted.add(0, sorted.removeAt(index))
+    }
+
+    private fun firstRecordingHit(sorted: List<Ranked>): MusicSearchHit? =
+        sorted.firstOrNull { it.hit is MusicSearchHit.Recording }?.hit
+
+    private fun versionCarryingHit(sorted: List<Ranked>): MusicSearchHit? {
+        val requested = CatalogVersionTags.penalizedGroups.filter { CatalogVersionTags.has(query.normalized, it) }
+        if (requested.isEmpty()) return null
+        return sorted.firstOrNull { ranked ->
+            val recording = ranked.hit as? MusicSearchHit.Recording ?: return@firstOrNull false
+            val title = profile(recording.track.title).normalized
+            requested.any { CatalogVersionTags.has(title, it) }
+        }?.hit
+    }
 
     private fun match(metadata: Metadata): Match = matches.getOrPut(metadata) { evaluate(metadata) }
 
@@ -155,35 +278,68 @@ internal class SmartSearchRanker(rawQuery: String) {
         val words = query.words
         if (words.size >= 2 && best.score < 820) {
             val available = title.words + artist.words + album.words
-            if (words.size <= available.size) {
-                var exactMatched = true
-                var matchedAll = true
-                var titleOverlap = 0
-                for (qWord in words) {
-                    var wordBest = 0
-                    for (cWord in available) {
-                        val quality = matchWord(qWord, cWord)
-                        if (quality > wordBest) wordBest = quality
-                        if (wordBest == 2) break
-                    }
-                    if (wordBest == 0) {
-                        matchedAll = false
-                        break
-                    }
-                    if (wordBest == 1) exactMatched = false
-                    if (title.words.any { matchWord(qWord, it) > 0 }) titleOverlap++
+            var exactMatched = true
+            var matchedAll = true
+            var titleOverlap = 0
+            var exactWords = 0
+            var titleExactWords = 0
+            for (qWord in words) {
+                var wordBest = 0
+                for (cWord in available) {
+                    val quality = matchWord(qWord, cWord)
+                    if (quality > wordBest) wordBest = quality
+                    if (wordBest == 2) break
                 }
-                if (matchedAll && titleOverlap > 0) {
-                    val penalty = if (exactMatched) 0 else 14
-                    best = best.prefer(Match(760 + 48 * titleOverlap / words.size - penalty))
+                if (wordBest == 0) matchedAll = false
+                if (wordBest == 1) exactMatched = false
+                if (wordBest == 2) {
+                    exactWords++
+                    if (title.words.any { it == qWord }) titleExactWords++
                 }
+                if (title.words.any { matchWord(qWord, it) > 0 }) titleOverlap++
+            }
+            if (matchedAll && words.size <= available.size && titleOverlap > 0) {
+                val penalty = if (exactMatched) 0 else 14
+                best = best.prefer(Match(760 + 48 * titleOverlap / words.size - penalty))
+            } else if (!matchedAll && exactWords >= 3 && exactWords * 2 >= words.size && titleExactWords > 0) {
+                // Partial exact coverage: a long natural or lyric-style query
+                // whose filler words name no field ("we watch silver lanterns
+                // under quiet bridges", "... after hours original version")
+                // still identifies the recording through the exact words it
+                // does carry. Exact-word evidence only (fuzzy/phonetic matches
+                // do not count), at least half the query and at least one title
+                // word, scored strictly below the strong band via prefer().
+                best = best.prefer(Match(740 + 60 * exactWords / words.size + 20 * titleExactWords / words.size))
             }
         }
-        // An alternate edition (remix/cover/sped up/...) must not outrank the
-        // original when the query does not ask for that edition. Per-tag:
-        // a tag present in the query disables the penalty for that tag only.
-        // Exact title/label matches above already imply the tag is in the query.
-        return if (CatalogVersionTags.hasUnrequestedPenalized(title.normalized, term)) {
+        // Version handling is symmetric. An alternate edition (remix/cover/
+        // slowed/sped up/radio edit/extended/...) must not outrank the original
+        // when the query does not ask for it (per-tag: a tag in the query
+        // disables the penalty for that tag only). Conversely, when the query
+        // does ask for an edition, candidates carrying that tag get a bounded
+        // boost and plain originals (or wrong editions) take the same penalty,
+        // so "Blinding Lights slowed" ranks the slowed cut first while plain
+        // "Blinding Lights" keeps the original first. Exact title/label
+        // matches above already imply any tag is in the query, and
+        // "remastered" stays decorative (never penalized here).
+        val requestedGroups = CatalogVersionTags.penalizedGroups.filter { CatalogVersionTags.has(term, it) }
+        return if (requestedGroups.isNotEmpty()) {
+            val carriesRequested = requestedGroups.any { CatalogVersionTags.has(title.normalized, it) }
+            val carriesOtherUnrequested = CatalogVersionTags.penalizedGroups.any { tags ->
+                tags !in requestedGroups && CatalogVersionTags.has(title.normalized, tags) &&
+                    !CatalogVersionTags.has(term, tags)
+            }
+            when {
+                carriesRequested && best.score > 0 -> {
+                    var adjusted = best.score + REQUESTED_VERSION_BOOST
+                    if (carriesOtherUnrequested) adjusted -= VERSION_PENALTY
+                    // Boosted partial matches must never manufacture an exact 1000.
+                    best.copy(score = adjusted.coerceIn(0, BOOSTED_SCORE_CAP))
+                }
+                carriesRequested -> best
+                else -> best.penalize(VERSION_PENALTY)
+            }
+        } else if (CatalogVersionTags.hasUnrequestedPenalized(title.normalized, term)) {
             best.penalize(VERSION_PENALTY)
         } else best
     }
@@ -290,9 +446,11 @@ internal class SmartSearchRanker(rawQuery: String) {
         val kind: SmartSearchText.VariantKind,
     )
     private data class Ranked(
-        val hit: MusicSearchHit, val score: Int, val verifiedExactArtist: Boolean, val reliability: Int,
+        val hit: MusicSearchHit, val score: Int, val effectiveScore: Int, val sourceCount: Int,
+        val verifiedExactArtist: Boolean, val reliability: Int,
         val popularity: Int, val sourceOrder: Int, val titleLength: Int,
     )
+    private data class DedupedHit(val hit: MusicSearchHit, val sourceCount: Int)
 
     private fun MusicSearchHit.metadata(): Metadata = when (this) {
         is MusicSearchHit.Recording -> Metadata(track.title, track.artist, track.album)
@@ -309,7 +467,20 @@ internal class SmartSearchRanker(rawQuery: String) {
     private fun MusicSearchHit.canConfirmMetadata(): Boolean =
         this !is MusicSearchHit.Recording || !externalOnly && cataloguePlayable != false
 
-    private fun uniqueHits(hits: List<MusicSearchHit>): List<MusicSearchHit> {
+    /**
+     * Dedup groups with their representative and distinct-source count. The
+     * count feeds only the bounded corroboration bonus and artist
+     * confirmation in [SearchIntent]; dedup behaviour itself is unchanged.
+     */
+    private fun dedupedHits(hits: List<MusicSearchHit>): List<DedupedHit> =
+        hitGroups(hits).map { group ->
+            DedupedHit(
+                hit = preferAvailable(group),
+                sourceCount = group.map { it.source() }.distinct().size.coerceAtLeast(1),
+            )
+        }
+
+    private fun hitGroups(hits: List<MusicSearchHit>): List<List<MusicSearchHit>> {
         val bySource = hits.groupBy { hit ->
             val id = when (hit) {
                 is MusicSearchHit.Catalog -> hit.entry.key.toString()
@@ -355,7 +526,7 @@ internal class SmartSearchRanker(rawQuery: String) {
                 groups.add(group)
             } else duplicate.add(hit)
         }
-        return groups.map(::preferAvailable)
+        return groups
     }
 
     private fun MusicSearchHit.Recording.isProvisionalListing() =
@@ -391,8 +562,14 @@ internal class SmartSearchRanker(rawQuery: String) {
             lyricEvidence = evidence)
     }
 
-    private fun reliability(hit: MusicSearchHit): Int = when (hit) {
-        is MusicSearchHit.Catalog -> if ((hit.entry as? CatalogArtist)?.verified == true) 3 else 2
+    private fun reliability(hit: MusicSearchHit, artistVerdict: ArtistCatalogVerdict? = null): Int = when (hit) {
+        is MusicSearchHit.Catalog -> when {
+            hit.entry is CatalogArtist && artistVerdict?.excludesBestResult == true -> 0
+            hit.entry is CatalogArtist && artistVerdict == ArtistCatalogVerdict.AVAILABLE ->
+                if (hit.entry.verified) 4 else 3
+            (hit.entry as? CatalogArtist)?.verified == true -> 3
+            else -> 2
+        }
         is MusicSearchHit.Playlist -> if (hit.url == null) 3 else 2
         is MusicSearchHit.Recording -> when {
             hit.track.localUri.isNotBlank() -> 5
@@ -405,7 +582,15 @@ internal class SmartSearchRanker(rawQuery: String) {
 
     companion object {
         const val RELEVANT = 670
+        private const val EXCLUDED_ARTIST_PENALTY = 400
         private const val VERSION_PENALTY = 120
+        /** Bounded boost for a candidate carrying the edition the query asked for. */
+        private const val REQUESTED_VERSION_BOOST = 70
+        /** A requested-version boost may approach but never reach an exact match. */
+        private const val BOOSTED_SCORE_CAP = 999
+        /** Multi-source corroboration: +10 per extra source, capped at +20 (tie-break scale). */
+        private const val MULTI_SOURCE_BONUS_PER_SOURCE = 10
+        private const val MULTI_SOURCE_MAX_BONUS = 20
         private const val STRONG = 900
         private const val CORRECTION = 825
         private val creditSeparator = Regex("(?i)\\s*(?:,|&|;|\\b(?:feat|ft)\\.?\\s+|\\s+x\\s+)\\s*")

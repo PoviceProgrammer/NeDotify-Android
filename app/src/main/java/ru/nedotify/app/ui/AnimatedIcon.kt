@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.hypot
 import kotlin.math.sin
 
 @Composable
@@ -62,23 +63,41 @@ internal fun AnimatedIcon(
         Icon(painter, contentDescription, modifier, tint)
         return
     }
-    val progress = remember(motion) { Animatable(if (selected == false) 1f else 0f) }
+    // Start settled unless explicitly transitioning into selected = true so list scrolling never replays icon entrances.
+    val progress = remember(motion) { Animatable(1f) }
     var press by remember { mutableIntStateOf(0) }
     var previousPress by remember { mutableIntStateOf(0) }
+    var previousSelected by remember { mutableStateOf(selected) }
+    var previousStateKey by remember { mutableStateOf(stateKey) }
     LaunchedEffect(motion, selected, stateKey, press) {
         val requested = press != previousPress
+        val becameSelected = selected == true && previousSelected != true
+        val stateChanged = stateKey != null && previousStateKey != stateKey
         previousPress = press
-        if (selected == false && !requested) {
-            progress.snapTo(1f)
-        } else {
+        previousSelected = selected
+        previousStateKey = stateKey
+        if (requested || becameSelected || stateChanged) {
             progress.snapTo(0f)
             progress.animateTo(1f, tween(280, easing = LiquidEase))
+        } else {
+            progress.snapTo(1f)
         }
     }
     val behavior = Modifier.pointerInput(Unit) {
+        val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            press++
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var exceededSlop = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                val dist = hypot(change.position.x - down.position.x, change.position.y - down.position.y)
+                if (dist > touchSlop) exceededSlop = true
+                if (!change.pressed) {
+                    if (!exceededSlop) press++
+                    break
+                }
+            }
         }
     }.drawWithContent {
         val content = this

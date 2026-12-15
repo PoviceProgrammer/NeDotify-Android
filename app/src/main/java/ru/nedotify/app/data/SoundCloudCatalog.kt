@@ -36,8 +36,23 @@ internal object SoundCloudCatalog {
         val artistName = row.optJSONObject("publisher_metadata")?.optText("artist").orEmpty()
         val credit = if (artistName.isBlank()) owner?.let { AlbumArtist(it.title, it.key) }
             else AlbumArtist(artistName, owner?.takeIf { it.title.equals(artistName, true) }?.key)
-        val year = row.optText("release_date").takeIf { it.matches(Regex("[12][0-9]{3}-.*")) }?.take(4)?.toIntOrNull()
-            ?: row.optInt("release_year").takeIf { it in 1000..2999 }
+        val releaseDate = row.optText("release_date")
+        val releaseYear = row.optInt("release_year").takeIf { it in 1000..2999 }
+        val parsedDate = if (releaseDate.isNotBlank() || releaseYear != null) {
+            WaveReleaseDateParser.parse(releaseDate, releaseYear)
+        } else null
+        val year = releaseDate.take(4).toIntOrNull()?.takeIf { it in 1000..2999 }
+            ?: releaseYear
+            ?: parsedDate?.year
+        if (parsedDate != null) {
+            WaveMetadataCache.putTrack(
+                "album:${key}",
+                WaveTrackMetadata(
+                    releaseDate = parsedDate.formatted,
+                    releaseTimestampMs = parsedDate.timestampMs,
+                ),
+            )
+        }
         return CatalogAlbum(key, title, artwork(row.optText("artwork_url")), listOfNotNull(credit), year,
             row.optInt("track_count", -1).takeIf { it >= 0 }, type)
     }

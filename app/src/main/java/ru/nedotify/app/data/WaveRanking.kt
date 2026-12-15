@@ -1,6 +1,5 @@
 package ru.nedotify.app.data
 
-import kotlin.math.pow
 import kotlin.random.Random
 
 internal data class WaveRankingConfig(
@@ -11,49 +10,124 @@ internal data class WaveRankingConfig(
     val readyValue: Double = 1.0,
     val verifiedValue: Double = 0.45,
     val mmrRelevance: Double = 0.75,
-    val exploration: Double = 0.10,
+    val preferredArtistGap: Int = 6,
+    val maximumDeficit: Double = 1.5,
+    val experimentMinimum: Double = 0.40,
+    val shares: Map<WaveCategory, Double> = mapOf(
+        WaveCategory.DIRECT to .40, WaveCategory.FAVORITE to .25, WaveCategory.FAMILIAR to .20,
+        WaveCategory.INDIRECT to .10, WaveCategory.EXPERIMENT to .05),
+    val tieJitter: Double = .004,
+    val reactionDelayMs: Long = 220,
+    val directionSkipCount: Int = 3,
     val sessionHalfLifeMs: Long = 20 * 60_000L,
     val minimumEarlySkipMs: Long = 1_000,
     val maximumEarlySkipMs: Long = 12_000,
+    val memoryMs: Long = 90 * 86_400_000L,
+    val showCooldownMs: Long = 30 * 60_000L,
+    val showPenalty: Double = 0.28,
+    val listenCooldownMs: Long = 72 * 3_600_000L,
+    val repeatSkipMs: Long = 30 * 86_400_000L,
+    val repeatSkipCount: Int = 3,
     val skipCooldownMs: Long = 24 * 60 * 60_000L,
     val artistGap: Int = 3,
     val recordingWindow: Int = 100,
     val likeSignal: Double = 0.85,
-    val unlikeSignal: Double = -0.15,
+    val listenSignal: Double = 0.18,
     val finishSignal: Double = 0.3,
     val skipSignal: Double = -0.35,
-    val favoriteTaste: Double = 0.30,
-    val playlistTaste: Double = 0.20,
-    val repeatedListenTaste: Double = 0.08,
-    val manualReplayTaste: Double = 0.12,
+    val favoritePoints: Double = 10.0,
+    val replayPoints: Double = 8.0,
+    val playlistPoints: Double = 6.0,
+    val finishPoints: Double = 4.0,
+    val listenPoints: Double = 2.0,
+    val skipPoints: Double = -4.0,
+    val tasteHalfLifeMs: Long = 30 * 86_400_000L,
+    val anchorLimit: Int = 8,
+    val finishRatio: Double = 0.9,
     val seedAffinity: Double = 1.0,
     val listenBrainzAffinity: Double = 0.85,
     val deezerAffinity: Double = 0.8,
     val historyAffinity: Double = 0.55,
     val youtubeAffinity: Double = 0.50,
     val secondHopAffinity: Double = 0.45,
-    val maximumRouteChecks: Int = 4,
+    val maximumRouteChecks: Int = 12,
+    val startTimeoutMs: Long = 4_500,
+    val onlineStartTimeoutMs: Long = 8_500,
 ) {
     init {
         require(sessionHalfLifeMs > 0 && skipCooldownMs >= 0)
         require(minimumEarlySkipMs >= 0 && maximumEarlySkipMs > minimumEarlySkipMs)
         require(artistGap >= 0 && recordingWindow >= artistGap)
         require(maximumRouteChecks >= 0)
-        require(exploration in 0.0..1.0 && mmrRelevance in 0.0..1.0)
+        require(mmrRelevance in 0.0..1.0 && tieJitter >= 0)
+        require(shares.keys.containsAll(WaveCategory.entries) && kotlin.math.abs(shares.values.sum() - 1) < 1e-6)
     }
 
     fun earlySkip(listenedMs: Long) = listenedMs in minimumEarlySkipMs until maximumEarlySkipMs
 
     fun recentSkip(event: WaveFeedback, nowMs: Long) = event.kind == WaveEventKind.EARLY_SKIP &&
         event.atMs in 0..nowMs && nowMs - event.atMs < skipCooldownMs &&
-        (event.listenedMs?.let(::earlySkip) ?: true)
+        (event.listenedMs?.let(::earlySkip) == true)
 
-    fun taste(row: DiscoveryCandidate): Double = (
-        (if (row.track.favorite) favoriteTaste else 0.0) +
-            (if (row.playlistSaved) playlistTaste else 0.0) +
-            row.listeningDays.coerceIn(0, 5) * repeatedListenTaste +
-            row.manualReplays.coerceIn(0, 2) * manualReplayTaste
-        ).coerceIn(0.0, 1.0)
+    fun adaptedFor(mode: WaveMode): WaveRankingConfig = when (mode) {
+        WaveMode.FOR_YOU -> this
+        WaveMode.NEW -> copy(
+            shares = mapOf(
+                WaveCategory.DIRECT to 0.45,
+                WaveCategory.FAVORITE to 0.25,
+                WaveCategory.FAMILIAR to 0.0,
+                WaveCategory.INDIRECT to 0.18,
+                WaveCategory.EXPERIMENT to 0.12,
+            ),
+            experimentMinimum = minOf(experimentMinimum, 0.25),
+        )
+        WaveMode.FAMILIAR -> copy(
+            shares = mapOf(
+                WaveCategory.FAMILIAR to 0.65,
+                WaveCategory.FAVORITE to 0.20,
+                WaveCategory.DIRECT to 0.10,
+                WaveCategory.INDIRECT to 0.03,
+                WaveCategory.EXPERIMENT to 0.02,
+            ),
+            tasteWeight = 0.55,
+            affinityWeight = 0.15,
+        )
+        WaveMode.MOOD -> copy(
+            shares = mapOf(
+                WaveCategory.DIRECT to 0.35,
+                WaveCategory.FAVORITE to 0.25,
+                WaveCategory.FAMILIAR to 0.15,
+                WaveCategory.INDIRECT to 0.15,
+                WaveCategory.EXPERIMENT to 0.10,
+            ),
+            experimentMinimum = minOf(experimentMinimum, 0.30),
+        )
+        WaveMode.ENERGY -> copy(
+            shares = mapOf(
+                WaveCategory.DIRECT to 0.35,
+                WaveCategory.FAVORITE to 0.25,
+                WaveCategory.FAMILIAR to 0.20,
+                WaveCategory.INDIRECT to 0.12,
+                WaveCategory.EXPERIMENT to 0.08,
+            ),
+            experimentMinimum = minOf(experimentMinimum, 0.30),
+        )
+        WaveMode.CALM -> copy(
+            shares = mapOf(
+                WaveCategory.DIRECT to 0.35,
+                WaveCategory.FAVORITE to 0.25,
+                WaveCategory.FAMILIAR to 0.20,
+                WaveCategory.INDIRECT to 0.12,
+                WaveCategory.EXPERIMENT to 0.08,
+            ),
+            experimentMinimum = minOf(experimentMinimum, 0.30),
+        )
+    }
+
+    companion object {
+        fun forMode(mode: WaveMode): WaveRankingConfig = WaveRankingConfig().adaptedFor(mode)
+    }
+
 }
 
 /** Route evidence is supplied by the playback resolver or an existing verified offline asset. */
@@ -64,6 +138,11 @@ internal data class WavePlaybackRoute(
     val stream: ResolvedStream? = null,
     val cacheKey: String? = null,
 )
+
+internal enum class WaveCategory(val label: String) {
+    DIRECT("Похожие исполнители"), FAVORITE("Новое у любимого исполнителя"),
+    FAMILIAR("Возвращение любимой записи"), INDIRECT("Открытие через соседей"), EXPERIMENT("Свободное открытие")
+}
 
 internal data class WaveCandidate(
     val recordingId: Long,
@@ -76,8 +155,28 @@ internal data class WaveCandidate(
     val origin: String = track.source,
     val lastPlayed: Long = 0L,
     val explanation: WaveExplanation? = null,
+    val familiar: Boolean = false,
+    val favoriteArtist: Boolean = false,
+    val returnReason: String? = null,
+    val indirect: Boolean = false,
+    val anchor: String? = null,
 ) {
-    fun exposure() = WaveExposure(recordingId, artistKey, relatedArtists)
+    val category: WaveCategory get() = when {
+        familiar -> WaveCategory.FAMILIAR
+        favoriteArtist -> WaveCategory.FAVORITE
+        indirect -> WaveCategory.INDIRECT
+        relatedArtists.isNotEmpty() -> WaveCategory.DIRECT
+        else -> WaveCategory.EXPERIMENT
+    }
+
+    fun suitable(config: WaveRankingConfig): Boolean = when (category) {
+        WaveCategory.FAMILIAR -> !returnReason.isNullOrBlank()
+        WaveCategory.EXPERIMENT -> track.title.isNotBlank() && artistKey.isNotBlank() &&
+            maxOf(taste, affinity, if (route?.ready == true) config.readyValue else config.verifiedValue) >= config.experimentMinimum
+        else -> true
+    }
+
+    fun exposure() = WaveExposure(recordingId, artistKey, relatedArtists, category)
 }
 
 internal data class WaveExplanation(
@@ -88,43 +187,110 @@ internal data class WaveExplanation(
     val diversityPenalty: Double,
     val explored: Boolean,
     val reserve: Boolean = false,
+    val exposurePenalty: Double = 0.0,
+    val fallback: WaveCategory? = null,
+    val fallbackReason: String? = null,
 )
 
-internal data class WaveExposure(val recordingId: Long, val artistKey: String, val relatedArtists: Set<String> = emptySet())
+internal data class WaveExposure(val recordingId: Long, val artistKey: String, val relatedArtists: Set<String> = emptySet(),
+    val category: WaveCategory? = null)
 internal data class WaveFeedback(
     val recordingId: Long,
     val artistKey: String,
     val kind: WaveEventKind,
     val atMs: Long,
     val listenedMs: Long? = null,
+    val id: String = "",
+    val sessionId: String? = null,
+    val groups: Set<String> = emptySet(),
 )
 
 data class WaveFeedbackRow(val recordingId: Long, val artistKey: String, val kind: String, val atMs: Long,
-    val listenedMs: Long?)
+    val listenedMs: Long?, val id: String, val sessionId: String?, val trackId: String? = null)
 
 internal data class WaveSelection(
     val history: List<WaveExposure> = emptyList(),
     val queued: List<WaveExposure> = emptyList(),
     val blocked: Set<Long> = emptySet(),
     val feedback: List<WaveFeedback> = emptyList(),
+    val memory: WaveMemory = WaveMemory(),
+    /** Anchors the current session asked to leave after three consecutive early skips. */
+    val avoidAnchors: Set<String> = emptySet(),
+    /** Artist frequency preferences chosen by the user in «Твой звук». */
+    val artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+    val settings: WaveSettings = WaveSettings(),
+    val trackSignals: Map<String, TrackMoodSignal> = emptyMap(),
+    val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
 )
 
 /** Commits an already ranked selection against the live timeline without drawing exploration again. */
 internal fun eligibleWaveChoice(rows: List<WaveCandidate>, selection: WaveSelection, now: Long, count: Int,
     config: WaveRankingConfig): List<WaveCandidate> {
+    if (count <= 0) return emptyList()
+    val mode = selection.settings.mode
+    val effectiveConfig = config.adaptedFor(mode)
     val recent = (selection.history + selection.queued).toMutableList()
-    val skipped = selection.feedback.filter { config.recentSkip(it, now) }.mapTo(mutableSetOf()) { it.recordingId }
+    val skipped = selection.feedback.filter { effectiveConfig.recentSkip(it, now) }.mapTo(mutableSetOf()) { it.recordingId }
     val excluded = selection.blocked + selection.queued.map { it.recordingId } + skipped
+    fun hardAdmits(row: WaveCandidate, relaxCooldown: Boolean): Boolean =
+        !DeletedTracks.isDeleted(row.track.id) &&
+            row.track.title.isNotBlank() &&
+            selection.memory.allowed(row.recordingId, now, recycle = relaxCooldown) &&
+            row.recordingId !in excluded &&
+            row.route?.let { it.source.isNotBlank() && it.validUntilMs > now } == true &&
+            selection.artistFrequencies[row.artistKey] != ArtistTasteFrequency.NEVER
+
+    fun strictAdmits(row: WaveCandidate, relaxCooldown: Boolean): Boolean {
+        val suitable = row.suitable(effectiveConfig) || (mode == WaveMode.FAMILIAR && row.familiar)
+        return suitable &&
+            hardAdmits(row, relaxCooldown) &&
+            recent.takeLast(effectiveConfig.recordingWindow).none { it.recordingId == row.recordingId } &&
+            recent.takeLast(effectiveConfig.artistGap).none { it.artistKey == row.artistKey }
+    }
+
+    val strictPool = rows.filter { strictAdmits(it, relaxCooldown = false) }
+    val pool = if (mode == WaveMode.FAMILIAR && strictPool.count { it.familiar } < count) {
+        rows.filter { strictAdmits(it, relaxCooldown = it.familiar) }
+    } else strictPool
+    val orderedPool = if (mode == WaveMode.NEW) {
+        val unheard = pool.filterNot { it.familiar }
+        if (unheard.size >= count) unheard else unheard + pool.filter { it.familiar }
+    } else pool
+
     val result = mutableListOf<WaveCandidate>()
-    for (row in rows) {
+    val chosenIds = mutableSetOf<Long>()
+    for (row in orderedPool) {
         if (result.size >= count) break
-        if (row.recordingId in excluded || row.route?.let { it.validUntilMs > now } != true ||
-            recent.takeLast(config.recordingWindow).any { it.recordingId == row.recordingId } ||
-            recent.takeLast(config.artistGap).any { it.artistKey == row.artistKey }) continue
+        if (row.recordingId in chosenIds) continue
+        if (recent.takeLast(effectiveConfig.recordingWindow).any { it.recordingId == row.recordingId } ||
+            recent.takeLast(effectiveConfig.artistGap).any { it.artistKey == row.artistKey }) continue
         result += row
+        chosenIds += row.recordingId
         recent += row.exposure()
     }
+    // Preserve tracks already admitted through controlled tiered fallback (never bypassing hard exclusions).
+    if (result.size < count) {
+        for (row in rows) {
+            if (result.size >= count) break
+            if (row.explanation?.reserve != true || row.recordingId in chosenIds) continue
+            if (!hardAdmits(row, relaxCooldown = true)) continue
+            if (recent.lastOrNull()?.recordingId == row.recordingId) continue
+            result += row
+            chosenIds += row.recordingId
+            recent += row.exposure()
+        }
+    }
     return result
+}
+
+/** Rebuild the deficit from committed occurrences, never from speculative batches. */
+internal fun wavePriorities(ordered: List<WaveExposure>, config: WaveRankingConfig): List<WaveCategory> {
+    val positions = ordered.mapNotNull { it.category }
+    val counts = positions.groupingBy { it }.eachCount()
+    return config.shares.keys.sortedByDescending { category ->
+        ((positions.size + 1) * config.shares.getValue(category) - (counts[category] ?: 0))
+            .coerceAtMost(config.maximumDeficit)
+    }
 }
 
 /** Deterministic with a session RNG. History and queued items are ordered oldest first. */
@@ -134,56 +300,193 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
         selection: WaveSelection,
         nowMs: Long,
         limit: Int,
+        allowFallback: Boolean = false,
     ): List<WaveCandidate> {
         if (limit <= 0) return emptyList()
-        val ordered = (selection.history.takeLast(config.recordingWindow) + selection.queued).toMutableList()
+        val mode = selection.settings.mode
+        val effectiveConfig = config.adaptedFor(mode)
+        val ordered = (selection.history.takeLast(effectiveConfig.recordingWindow) + selection.queued).toMutableList()
         val alreadyQueued = selection.queued.mapTo(mutableSetOf()) { it.recordingId }
         val pastFeedback = selection.feedback.filter { it.atMs in 0..nowMs }
-        val skipped = pastFeedback.filter { config.recentSkip(it, nowMs) }.mapTo(mutableSetOf()) { it.recordingId }
-        val eligible = candidates.filter { candidate ->
-            candidate.route?.let { it.source.isNotBlank() && it.validUntilMs > nowMs } == true &&
-                candidate.recordingId !in selection.blocked && candidate.recordingId !in skipped &&
-                candidate.recordingId !in alreadyQueued
+        val skipped = pastFeedback.filter { effectiveConfig.recentSkip(it, nowMs) }.mapTo(mutableSetOf()) { it.recordingId }
+        fun hardEligible(candidate: WaveCandidate, relaxCooldown: Boolean): Boolean =
+            !DeletedTracks.isDeleted(candidate.track.id) &&
+                candidate.track.title.isNotBlank() &&
+                candidate.route?.let { it.source.isNotBlank() && it.validUntilMs > nowMs } == true &&
+                selection.memory.allowed(candidate.recordingId, nowMs, recycle = relaxCooldown) &&
+                candidate.recordingId !in selection.blocked &&
+                candidate.recordingId !in skipped &&
+                candidate.recordingId !in alreadyQueued &&
+                selection.artistFrequencies[candidate.artistKey] != ArtistTasteFrequency.NEVER
+
+        fun baseEligible(relaxFamiliarCooldown: Boolean) = candidates.filter { candidate ->
+            val suitable = candidate.suitable(effectiveConfig) || (mode == WaveMode.FAMILIAR && candidate.familiar)
+            suitable && hardEligible(candidate, relaxCooldown = relaxFamiliarCooldown && candidate.familiar)
         }
-        val session = pastFeedback.groupBy { it.artistKey }.mapValues { (_, events) ->
-            events.sumOf { event ->
-                val signal = when (event.kind) {
-                    WaveEventKind.LIKE -> config.likeSignal
-                    WaveEventKind.UNLIKE -> config.unlikeSignal
-                    WaveEventKind.FINISH -> config.finishSignal
-                    WaveEventKind.EARLY_SKIP ->
-                        if (event.listenedMs?.let(config::earlySkip) != false) config.skipSignal else 0.0
-                    else -> 0.0
-                }
-                signal * 0.5.pow((nowMs - event.atMs).toDouble() / config.sessionHalfLifeMs)
-            }.coerceIn(-1.0, 1.0)
-        }
+        val strictEligible = baseEligible(relaxFamiliarCooldown = false)
+        val eligible = if (mode == WaveMode.FAMILIAR && strictEligible.count { it.familiar } < limit) {
+            baseEligible(relaxFamiliarCooldown = true)
+        } else strictEligible
+        val session = waveSignals(pastFeedback, nowMs, effectiveConfig)
         val result = mutableListOf<WaveCandidate>()
-        repeat(limit.coerceAtMost(eligible.size)) {
-            val recent = ordered.takeLast(config.recordingWindow)
-            val gapArtists = ordered.takeLast(config.artistGap).mapTo(mutableSetOf()) { it.artistKey }
+
+        fun scoreCandidate(
+            candidate: WaveCandidate,
+            recent: List<WaveExposure>,
+            category: WaveCategory,
+            priorityFirst: WaveCategory,
+            reserve: Boolean = false,
+            fallbackReason: String? = null,
+        ): Pair<WaveCandidate, Double> {
+            val readiness = if (requireNotNull(candidate.route).ready) effectiveConfig.readyValue else effectiveConfig.verifiedValue
+            val similarity = recent.maxOfOrNull { exposure -> similarity(candidate, exposure) } ?: 0.0
+            val why = WaveExplanation(
+                effectiveConfig.tasteWeight * candidate.taste,
+                effectiveConfig.sessionWeight * session.score(candidate),
+                effectiveConfig.affinityWeight * candidate.affinity,
+                if (ordered.size < 2) effectiveConfig.readinessWeight * readiness else 0.0,
+                (1 - effectiveConfig.mmrRelevance) * similarity,
+                category == WaveCategory.EXPERIMENT,
+                reserve = reserve,
+                exposurePenalty = selection.memory.penalty(candidate.recordingId, nowMs, effectiveConfig),
+                fallback = priorityFirst.takeIf { it != category },
+                fallbackReason = fallbackReason,
+            )
+            val preferenceBias = when (selection.artistFrequencies[candidate.artistKey]) {
+                ArtistTasteFrequency.MORE -> 0.22
+                ArtistTasteFrequency.LESS -> -0.35
+                else -> 0.0
+            }
+            val modeBias = if (mode == WaveMode.FOR_YOU) 0.0 else {
+                val signal = selection.trackSignals[candidate.track.id]
+                    ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
+                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal)
+            }
+            val score = effectiveConfig.mmrRelevance *
+                (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias -
+                why.diversityPenalty - why.exposurePenalty + random.nextDouble() * effectiveConfig.tieJitter
+            return candidate.copy(explanation = why) to score
+        }
+
+        // Strict primary selection pass (preserves exact category quotas, recording window, and artist gap).
+        while (result.size < limit && eligible.isNotEmpty()) {
+            val recent = ordered.takeLast(effectiveConfig.recordingWindow)
+            val gapArtists = ordered.takeLast(effectiveConfig.artistGap).mapTo(mutableSetOf()) { it.artistKey }
             val recentIds = recent.mapTo(mutableSetOf()) { it.recordingId }
-            val pool = eligible.filter {
+            val available = eligible.filter {
                 it.recordingId !in alreadyQueued && it.recordingId !in recentIds && it.artistKey !in gapArtists
             }
-            if (pool.isEmpty()) return result
-            val exploring = pool.size > 1 && random.nextDouble() < config.exploration
-            val explore = if (exploring) {
-                val counts = recent.groupingBy { it.artistKey }.eachCount()
-                val minimum = pool.minOf { counts[it.artistKey] ?: 0 }
-                pool.filter { (counts[it.artistKey] ?: 0) == minimum }
-            } else pool
-            val ranked = explore.map { candidate ->
-                val readiness = if (requireNotNull(candidate.route).ready) config.readyValue else config.verifiedValue
-                val similarity = recent.maxOfOrNull { exposure -> similarity(candidate, exposure) } ?: 0.0
-                val why = WaveExplanation(config.tasteWeight * candidate.taste,
-                    config.sessionWeight * (session[candidate.artistKey] ?: 0.0), config.affinityWeight * candidate.affinity,
-                    config.readinessWeight * readiness, (1 - config.mmrRelevance) * similarity, exploring)
-                candidate.copy(explanation = why) to (config.mmrRelevance *
-                    (why.taste + why.session + why.similarity + why.readiness) - why.diversityPenalty)
+            if (available.isEmpty()) break
+            val remaining = if (selection.avoidAnchors.isEmpty()) available else
+                available.filterNot { it.matchesAny(selection.avoidAnchors) }.ifEmpty { available }
+            val preferredGap = ordered.takeLast(effectiveConfig.preferredArtistGap).mapTo(hashSetOf()) { it.artistKey }
+            val balanced = when (mode) {
+                WaveMode.NEW -> remaining.filterNot { it.familiar }.ifEmpty { remaining }
+                WaveMode.FAMILIAR -> {
+                    val familiarOnly = remaining.filter { it.familiar }
+                    if (familiarOnly.isNotEmpty() &&
+                        ordered.count { it.category == WaveCategory.FAMILIAR } + 0.5 <=
+                        effectiveConfig.shares.getValue(WaveCategory.FAMILIAR) * (ordered.size + 1)
+                    ) familiarOnly else remaining
+                }
+                else -> {
+                    val familiarTarget = effectiveConfig.shares.getValue(WaveCategory.FAMILIAR) * (ordered.size + 1)
+                    val familiarDue = ordered.count { it.category == WaveCategory.FAMILIAR } + .5 <= familiarTarget
+                    if (!familiarDue || ordered.lastOrNull()?.category == WaveCategory.FAMILIAR || ordered.isEmpty())
+                        remaining.filterNot { it.familiar }.ifEmpty { remaining } else remaining
+                }
+            }
+            val options = balanced.filter { it.artistKey !in preferredGap }.ifEmpty { balanced }
+            val priority = wavePriorities(ordered, effectiveConfig)
+            val category = priority.first { desired -> options.any { it.category == desired } }
+            val ranked = options.filter { it.category == category }.map { candidate ->
+                scoreCandidate(candidate, recent, category, priority.first())
             }
             val next = ranked.maxWithOrNull(compareBy<Pair<WaveCandidate, Double>> { it.second }
-                .thenByDescending { it.first.recordingId }.thenByDescending { it.first.track.id })?.first ?: return result
+                .thenByDescending { it.first.recordingId }.thenByDescending { it.first.track.id })?.first ?: break
+            result += next
+            alreadyQueued += next.recordingId
+            ordered += next.exposure()
+        }
+
+        if (!allowFallback || result.size >= limit) return result
+
+        // Controlled tiered fallback: never bypasses blocked, NEVER artists, recent early skips, or queue uniqueness.
+        while (result.size < limit) {
+            val recent = ordered.takeLast(effectiveConfig.recordingWindow)
+            val recentIds = recent.mapTo(mutableSetOf()) { it.recordingId }
+            val lastArtist = ordered.lastOrNull()?.artistKey
+            val lastRecording = ordered.lastOrNull()?.recordingId
+            val priorityFirst = wavePriorities(ordered, effectiveConfig).first()
+
+            fun pickFrom(pool: List<WaveCandidate>, reason: String): WaveCandidate? {
+                if (pool.isEmpty()) return null
+                val modePreferred = when (mode) {
+                    WaveMode.NEW -> pool.filterNot { it.familiar }.ifEmpty { pool }
+                    WaveMode.FAMILIAR -> pool.filter { it.familiar }.ifEmpty { pool }
+                    else -> pool
+                }
+                val nonAdjacentArtist = if (lastArtist.isNullOrBlank()) modePreferred
+                else modePreferred.filter { it.artistKey != lastArtist }.ifEmpty { modePreferred }
+                val ranked = nonAdjacentArtist.map { candidate ->
+                    scoreCandidate(candidate, recent, candidate.category, priorityFirst, reserve = true, fallbackReason = reason)
+                }
+                return ranked.maxWithOrNull(
+                    compareBy<Pair<WaveCandidate, Double>> { it.second }
+                        .thenBy { selection.memory.records[it.first.recordingId]?.heard ?: it.first.lastPlayed }
+                        .thenByDescending { it.first.recordingId }
+                        .thenByDescending { it.first.track.id },
+                )?.first
+            }
+
+            // Tier 1: relax artistGap (keep suitable, recordingWindow, and strict listen cooldown).
+            val tier1 = eligible.filter { it.recordingId !in alreadyQueued && it.recordingId !in recentIds }
+            val picked1 = pickFrom(tier1, "Ослаблен интервал артистов — мало подходящих треков")
+
+            // Tier 2: allow known library tracks without returnReason and relax 72h waveUntil cooldown (keep recordingWindow).
+            val picked2 = picked1 ?: run {
+                val tier2 = candidates.filter {
+                    it.recordingId !in alreadyQueued &&
+                        it.recordingId !in recentIds &&
+                        hardEligible(it, relaxCooldown = true)
+                }
+                pickFrom(tier2, "Расширен подбор по доступным трекам")
+            }
+
+            // Tier 3: relax recordingWindow for least-recently-played eligible tracks (never repeat immediately or duplicate in queue).
+            val picked3 = picked2 ?: run {
+                val tier3 = candidates.filter {
+                    it.recordingId !in alreadyQueued &&
+                        it.recordingId != lastRecording &&
+                        hardEligible(it, relaxCooldown = true)
+                }
+                if (tier3.isEmpty()) null else {
+                    val nonAdjacent = if (lastArtist.isNullOrBlank()) tier3
+                    else tier3.filter { it.artistKey != lastArtist }.ifEmpty { tier3 }
+                    val oldest = nonAdjacent.minWithOrNull(
+                        compareBy<WaveCandidate> { ordered.indexOfLast { past -> past.recordingId == it.recordingId } }
+                            .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }
+                            .thenByDescending {
+                                val signal = selection.trackSignals[it.track.id]
+                                    ?: WaveTrackSignals.analyze(it.track, selection.playlistNamesByTrack[it.track.id].orEmpty())
+                                WaveTrackSignals.scoreForSettings(it, selection.settings, signal)
+                            }
+                            .thenBy { it.recordingId },
+                    )
+                    oldest?.let {
+                        scoreCandidate(
+                            it,
+                            recent,
+                            it.category,
+                            priorityFirst,
+                            reserve = true,
+                            fallbackReason = "Повтор давно звучавших треков — недостаточно новых вариантов",
+                        ).first
+                    }
+                }
+            }
+
+            val next = picked3 ?: break
             result += next
             alreadyQueued += next.recordingId
             ordered += next.exposure()

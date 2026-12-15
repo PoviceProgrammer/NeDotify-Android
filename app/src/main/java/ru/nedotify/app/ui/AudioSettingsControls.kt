@@ -96,12 +96,13 @@ internal fun AudioControls(
             val canAdjust = value.eqEnabled && canConfigureEq && minimum < maximum
             val presets: @Composable () -> Unit = {
                 AudioChoices(compact) {
-                    equalizerPresets.forEach { (name, gains) ->
+                    equalizerPresetLabels.forEach { (preset, name) ->
+                        val gains = requireNotNull(preset.gains)
                         val effective = gains.map { it.coerceIn(minimum, maximum) }
                         BrandedChip(bands == effective, {
                             activeBand = null
                             bands = effective
-                            onChange { it.copy(eqEnabled = true, bandGainsDb = effective) }
+                            onChange { it.copy(eqEnabled = true, bandGainsDb = effective, equalizerPreset = preset.takeIf { gains == effective }) }
                         }, enabled = canConfigureEq && minimum < maximum, label = { Text(name) })
                     }
                 }
@@ -114,7 +115,7 @@ internal fun AudioControls(
             val finishBand: (Int) -> Unit = { index ->
                 val requested = bands[index]
                 activeBand = null
-                onChange { latest -> latest.copy(bandGainsDb = latest.normalized().bandGainsDb.toMutableList().also { it[index] = requested }) }
+                onChange { latest -> latest.normalized().withEqualizerBand(index, requested) }
             }
             if (compact) {
                 EqualizerBands(bands, minimum..maximum, canAdjust, changeBand, finishBand)
@@ -192,12 +193,6 @@ internal fun AudioControls(
         }
     }
 }
-
-private val equalizerPresets = listOf(
-    "Ровно" to List(5) { 0f },
-    "Бас" to listOf(5f, 3f, 0f, -1f, 1f),
-    "Вокал" to listOf(-2f, 0f, 4f, 3f, 0f),
-)
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)

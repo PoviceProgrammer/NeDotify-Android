@@ -451,7 +451,7 @@ class SoundCloudClient(
         val artist = item.optJSONObject("publisher_metadata")?.optText("artist").orEmpty().ifBlank {
             item.optJSONObject("user")?.optText("username").orEmpty().ifBlank { "SoundCloud" }
         }
-        return Track(
+        val track = Track(
             id = "soundcloud:$id",
             title = item.optText("title"),
             artist = artist,
@@ -464,6 +464,25 @@ class SoundCloudClient(
                     it.optJSONObject("format")?.optText("protocol")?.lowercase(Locale.ROOT) == "progressive"
                 }) "" else SOUND_CLOUD_HLS,
         )
+        val genre = item.optText("genre").ifBlank {
+            item.optJSONObject("publisher_metadata")?.optText("genre").orEmpty()
+        }
+        val tags = WaveTrackSignals.parseSoundCloudTagList(item.optText("tag_list"))
+        val bpm = item.optDouble("bpm").takeIf { it.isFinite() && it in 30.0..260.0 }
+        val parsedDate = WaveReleaseDateParser.parse(item.optText("release_date"))
+        if (genre.isNotBlank() || tags.isNotEmpty() || bpm != null || parsedDate != null) {
+            WaveMetadataCache.putTrack(
+                track.id,
+                WaveTrackMetadata(
+                    bpm = bpm,
+                    genre = genre,
+                    tags = tags,
+                    releaseDate = parsedDate?.formatted.orEmpty(),
+                    releaseTimestampMs = parsedDate?.timestampMs ?: 0L,
+                ),
+            )
+        }
+        return track
     }
     internal suspend fun searchCatalog(query: String, kind: CatalogKind): List<CatalogHit> {
         val params = mapOf("q" to query, "limit" to "30")
@@ -519,21 +538,101 @@ class SoundCloudClient(
     internal suspend fun artistPage(key: CatalogKey): ArtistPage = coroutineScope {
         val profile = async { api("users/${key.id}") }
         val popular = async {
-            val top = try { collection(apiJson("users/${key.id}/toptracks", mapOf("limit" to "20"))).mapNotNull(::parseTrack) }
+            fun playable(rows: List<JSONObject>) = rows.mapNotNull { row -> parseTrack(row)?.let { it to row } }
+            val top = try { playable(collection(apiJson("users/${key.id}/toptracks", mapOf("limit" to "20")))) }
             catch (error: SourceFailure) {
                 if (error.httpCode !in setOf(404, 405)) throw error
                 emptyList()
             }
             top.ifEmpty {
-                collection(apiJson("users/${key.id}/tracks", mapOf("limit" to "50", "linked_partitioning" to "true")))
-                    .sortedByDescending { it.optLong("playback_count") }.mapNotNull(::parseTrack)
+                playable(collection(apiJson("users/${key.id}/tracks", mapOf("limit" to "50", "linked_partitioning" to "true")))
+                    .sortedByDescending { it.optLong("playback_count") })
             }
         }
         val user = profile.await()
         val artist = SoundCloudCatalog.artist(user)?.takeIf { it.key == key }
             ?: throw SourceFailure("SoundCloud не вернул выбранного исполнителя")
-        ArtistPage(artist, user.optText("description").take(12_000), popular.await().distinctBy { it.id })
+        val banners = user.optJSONObject("visuals")?.optJSONArray("visuals")?.objects().orEmpty()
+            .map { SoundCloudCatalog.artwork(it.optText("visual_url")) } + artist.artwork
+        val audience = user.optLong("followers_count").takeIf { it > 0 }?.let {
+            "${java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("ru")).format(it)} подписчиков"
+        }.orEmpty()
+        val rows = popular.await()
+        val explicit = rows.filter { (_, row) -> row.optBoolean("explicit") ||
+            row.optJSONObject("publisher_metadata")?.optBoolean("explicit") == true }.map { it.first.id }.toSet()
+        ArtistPage(artist, artistBio(user.optText("description")), rows.map { it.first }.distinctBy { it.id },
+            banners.filter(String::isNotBlank).distinct().take(8), audience, explicit)
     }
+
+    internal suspend fun probeArtist(key: CatalogKey): ArtistCatalogProbeResult {
+        return try {
+            val user = api("users/${key.id}")
+            val artist = SoundCloudCatalog.artist(user)?.takeIf { it.key == key }
+                ?: return ArtistCatalogProbeResult.InvalidPage(key, "SoundCloud не вернул выбранного исполнителя")
+            val rawDescription = user.optText("description")
+            val description = artistBio(rawDescription)
+            val permalink = user.optText("permalink").trim()
+            val fullName = user.optText("full_name").trim()
+            val aliases = buildSet {
+                if (fullName.isNotBlank()) add(fullName)
+                if (permalink.length >= 2) add(permalink.replace('-', ' ').replace('_', ' ').trim())
+            }
+            val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(
+                text = rawDescription,
+                key = key,
+                soundCloudPermalink = permalink,
+            )
+            val reportedTracks = if (user.has("track_count") && !user.isNull("track_count")) {
+                user.optInt("track_count", -1)
+            } else -1
+            if (reportedTracks == 0) {
+                return ArtistCatalogProbeResult.ConfirmedEmpty(
+                    key = key,
+                    artist = artist,
+                    description = description,
+                    aliases = aliases,
+                    crossPlatformRefs = refs,
+                )
+            }
+            val topRows = try {
+                collection(apiJson("users/${key.id}/toptracks", mapOf("limit" to "8"))).mapNotNull(::parseTrack)
+            } catch (error: SourceFailure) {
+                if (error.httpCode !in setOf(404, 405)) throw error
+                emptyList()
+            }
+            val playable = topRows.ifEmpty {
+                collection(apiJson("users/${key.id}/tracks", mapOf("limit" to "8", "linked_partitioning" to "true")))
+                    .mapNotNull(::parseTrack)
+            }.distinctBy { it.id }
+            if (playable.isEmpty()) {
+                ArtistCatalogProbeResult.ConfirmedEmpty(
+                    key = key,
+                    artist = artist,
+                    description = description,
+                    aliases = aliases,
+                    crossPlatformRefs = refs,
+                )
+            } else {
+                ArtistCatalogProbeResult.Available(
+                    key = key,
+                    artist = artist,
+                    trackCount = maxOf(playable.size, reportedTracks),
+                    sampleTracks = playable.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                    sampleReleases = playable.mapNotNull { it.album.takeIf(String::isNotBlank) }.distinct(),
+                    description = description,
+                    aliases = aliases,
+                    crossPlatformRefs = refs,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            classifyArtistProbeFailure(key, error)
+        }
+    }
+
+    internal suspend fun artistTracks(key: CatalogKey): List<Track> = collectionAt("users/${key.id}/tracks")
+        .sortedByDescending { it.optLong("playback_count") }.mapNotNull(::parseTrack).distinctBy { it.id }
 
     internal suspend fun artistReleases(key: CatalogKey): List<CatalogAlbum> {
         val rows = try { collectionAt("users/${key.id}/albums") }
@@ -838,19 +937,72 @@ class InnerTubeClient(private val network:MusicNetwork) {
             withTimeoutOrNull(5_000) {
                 val body = JSONObject().put("browseId", browse.id)
                 if (browse.params.isNotBlank()) body.put("params", browse.params)
-                YouTubeCatalog.topSongs(musicRequest("browse", body), artist.profile.artist)
-            }.orEmpty()
+                YouTubeCatalog.artistSongs(musicRequest("browse", body), artist.profile.artist)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: IOException) {
-            emptyList()
+            null
         }
-        val byId = more.associateBy { it.id }
+        val extra = more?.rows.orEmpty()
+        val byId = extra.associateBy { it.id }
         val tracks = artist.profile.tracks.map { track ->
             val detail = byId[track.id]
             if (track.durationMs == 0L && detail != null) track.copy(durationMs = detail.durationMs) else track
         }
-        return artist.copy(profile = artist.profile.copy(tracks = (tracks + more).distinctBy { it.id }))
+        return artist.copy(profile = artist.profile.copy(tracks = (tracks + extra.take(25)).distinctBy { it.id }), songsPage = more)
+    }
+
+    internal suspend fun probeArtist(key: CatalogKey): ArtistCatalogProbeResult = try {
+        val parsed = YouTubeCatalog.artist(musicRequest("browse", JSONObject().put("browseId", key.id)), key)
+        val releases = parsed.releases.map { it.title }.filter(String::isNotBlank).distinct()
+        val description = parsed.profile.description
+        val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(description, key = key)
+        var tracks = parsed.profile.tracks
+        if (tracks.isEmpty() && parsed.topSongs != null) {
+            val browse = parsed.topSongs
+            val body = JSONObject().put("browseId", browse.id)
+            if (browse.params.isNotBlank()) body.put("params", browse.params)
+            tracks = try {
+                YouTubeCatalog.artistSongs(musicRequest("browse", body), parsed.profile.artist).rows
+            } catch (error: SourceFailure) {
+                if (error.httpCode in setOf(404, 410)) emptyList() else throw error
+            }
+        }
+        if (tracks.isEmpty()) {
+            ArtistCatalogProbeResult.ConfirmedEmpty(
+                key = key,
+                artist = parsed.profile.artist,
+                sampleReleases = releases,
+                description = description,
+                crossPlatformRefs = refs,
+            )
+        } else {
+            ArtistCatalogProbeResult.Available(
+                key = key,
+                artist = parsed.profile.artist,
+                trackCount = tracks.size,
+                sampleTracks = tracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                sampleReleases = releases,
+                description = description,
+                crossPlatformRefs = refs,
+            )
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        classifyArtistProbeFailure(key, error)
+    }
+
+    internal suspend fun artistTracks(artist: YouTubeArtistPage): List<Track> {
+        val browse = artist.topSongs ?: return artist.profile.tracks
+        val body = JSONObject().put("browseId", browse.id)
+        if (browse.params.isNotBlank()) body.put("params", browse.params)
+        val first = artist.songsPage ?: YouTubeCatalog.artistSongs(musicRequest("browse", body), artist.profile.artist)
+        val tracks = collectPages(first) { token ->
+            YouTubeCatalog.artistSongs(musicRequest("browse", body, token), artist.profile.artist, continuing = true)
+        }
+        return (tracks + artist.profile.tracks).distinctBy { it.id }
     }
 
     internal suspend fun artistReleases(artist: YouTubeArtistPage): List<CatalogAlbum> {

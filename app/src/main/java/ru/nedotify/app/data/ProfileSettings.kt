@@ -7,7 +7,22 @@ data class UserProfile(val name: String = "Моя музыка", val bio: String
 
 /** Bounded, local-only personalisation. It is deliberately excluded from library exports. */
 object PreferenceValues {
-    val accents = listOf("cyan", "blue", "violet", "mint", "system")
+    val modes = listOf("system", "dark", "light")
+    val accents = listOf(
+        "track", "neutral", "amoled", "blue",
+        "mint", "violet", "floral", "sand",
+        "cyan", "sunset", "graphite", "system",
+    )
+    val tabStyles = listOf("standard", "rounded", "floating", "compact", "dots")
+    val fontFamilies = listOf("default", "inter", "system", "serif", "mono")
+    val glassTiers = listOf("balanced", "ultra", "none")
+
+    const val MIN_FONT_SIZE_SP = 13
+    const val MAX_FONT_SIZE_SP = 20
+    const val MIN_GLASS_OPACITY = 0
+    const val MAX_GLASS_OPACITY = 100
+    const val MIN_BLUR_PX = 0
+    const val MAX_BLUR_PX = 40
 
     /** The bounds of the model. The UI must not offer a value outside them. */
     const val MAX_NAME = 40
@@ -50,16 +65,42 @@ object PreferenceValues {
     }
 
     fun encodeSearchHistory(values: List<String>): String = JSONArray(values.take(20)).toString()
-    fun decodeSearchHistory(json: String): List<String> {
-        if (json.length > 32_000) return emptyList()
-        return runCatching {
-            val array = JSONArray(json)
-            if (array.length() > 20) return emptyList()
-            (0 until array.length()).mapNotNull { array.get(it) as? String }
-                .filter { it.isNotBlank() && it.length <= 200 && it.none { char -> char.isISOControl() } }
-                .distinctBy { it.lowercase(Locale.ROOT) }
-        }.getOrDefault(emptyList())
-    }
+
+    /**
+     * The legacy query-text view of the typed history: plain legacy strings
+     * and QUERY entries, never entity titles. Decoding never throws; an
+     * over-long array is truncated to the newest [SearchHistoryCodec.MAX_ENTRIES]
+     * entries by the codec instead of being discarded whole as before.
+     */
+    fun decodeSearchHistory(json: String): List<String> =
+        SearchHistoryCodec.decode(json)
+            .filter { it.kind == SearchHistoryKind.QUERY }
+            .map { it.title }
+
+    fun encodeSearchHistoryEntries(entries: List<SearchHistoryEntry>): String =
+        SearchHistoryCodec.encode(entries)
+
+    fun decodeSearchHistoryEntries(json: String): List<SearchHistoryEntry> =
+        SearchHistoryCodec.decode(json)
+
+    fun rememberSearchEntry(
+        current: List<SearchHistoryEntry>,
+        entry: SearchHistoryEntry,
+        now: Long = System.currentTimeMillis(),
+    ): List<SearchHistoryEntry> = SearchHistoryCodec.upsert(current, entry, now)
+
+    fun removeSearchEntry(current: List<SearchHistoryEntry>, entry: SearchHistoryEntry): List<SearchHistoryEntry> =
+        SearchHistoryCodec.remove(current, entry)
+
+    fun removeSearchEntry(current: List<SearchHistoryEntry>, key: String): List<SearchHistoryEntry> =
+        SearchHistoryCodec.removeByKey(current, key)
+
+    /** Removes only QUERY entries with [query]'s text; entities are untouched. */
+    fun removeSearchQuery(current: List<SearchHistoryEntry>, query: String): List<SearchHistoryEntry> =
+        SearchHistoryCodec.removeQuery(current, query)
+
+    fun migrateLegacySearchHistory(queries: List<String>): List<SearchHistoryEntry> =
+        SearchHistoryCodec.migrateLegacy(queries)
 }
 
 /**

@@ -66,6 +66,7 @@ class DesignTokenConsumptionTest {
         for(systemDark in listOf(false,true)) {
             assertEquals(true,appearanceIsDark(Appearance(mode="dark"),systemDark))
             assertEquals(false,appearanceIsDark(Appearance(mode="light"),systemDark))
+            assertEquals(systemDark,appearanceIsDark(Appearance(mode="system"),systemDark))
         }
     }
 
@@ -80,9 +81,16 @@ class DesignTokenConsumptionTest {
         assertNotEquals(darkClassic.background, darkBranded.background)
         assertNotEquals(darkClassic.surface, darkBranded.surface)
         for (dark in listOf(false, true)) {
-            for (accent in listOf("neutral", "cyan", "blue", "violet", "mint")) {
+            for (accent in listOf("track", "neutral", "amoled", "cyan", "blue", "violet", "mint", "floral", "sand", "sunset", "graphite")) {
                 val color = accentColor(accent, dark)
-                val scheme = brandedColorScheme(dark, color, contrastInk(color, Color.White))
+                val tinted = accent !in setOf("neutral", "amoled")
+                val scheme = brandedColorScheme(
+                    dark = dark,
+                    primary = color,
+                    onPrimary = contrastInk(color, Color.White),
+                    amoled = accent == "amoled",
+                    surfaceTint = if (tinted) color else null,
+                )
                 assertContrast(scheme.onPrimary, color)
                 for (surface in listOf(scheme.background, scheme.surface, scheme.surfaceContainerHigh)) {
                     assertContrast(scheme.onSurface, surface)
@@ -90,5 +98,10 @@ class DesignTokenConsumptionTest {
                 }
             }
         }
+        assertEquals(Color(0xFF000000), brandedColorScheme(true, accentColor("amoled", true), Color.Black, amoled = true).background)
+        assertNotEquals(
+            brandedColorScheme(true, accentColor("floral", true), Color.Black, surfaceTint = accentColor("floral", true)).background,
+            brandedColorScheme(true, accentColor("mint", true), Color.Black, surfaceTint = accentColor("mint", true)).background,
+        )
     }
 }

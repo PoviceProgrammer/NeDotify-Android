@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import java.text.NumberFormat
@@ -35,9 +37,9 @@ import ru.nedotify.app.ui.style.controls.BrandedTextButton
 
 private val profileGroups = listOf(
     "Приложение" to listOf(ProfileSection.GENERAL, ProfileSection.AUDIO, ProfileSection.PLAYBACK, ProfileSection.STORAGE),
-    "Интерфейс" to listOf(ProfileSection.APPEARANCE, ProfileSection.GLASS),
-    "Музыка и библиотека" to listOf(ProfileSection.SERVICES, ProfileSection.PLAYLIST_IMPORT, ProfileSection.LOCAL_MUSIC,
-        ProfileSection.TRANSFERS, ProfileSection.WAVE_BLOCKED),
+    "Интерфейс" to listOf(ProfileSection.APPEARANCE, ProfileSection.PLAYER, ProfileSection.MINI_PLAYER, ProfileSection.GESTURES),
+    "Музыка и библиотека" to listOf(ProfileSection.YOUR_SOUND, ProfileSection.SERVICES, ProfileSection.PLAYLIST_IMPORT,
+        ProfileSection.LOCAL_MUSIC, ProfileSection.TRANSFERS, ProfileSection.WAVE_BLOCKED),
     "Прочее" to listOf(ProfileSection.PRIVACY, ProfileSection.ABOUT),
 )
 
@@ -48,7 +50,11 @@ private val ProfileSection.icon: ImageVector
         ProfileSection.PLAYBACK -> LiquidIcons.Play
         ProfileSection.STORAGE -> LiquidIcons.ProfileStorage
         ProfileSection.APPEARANCE -> LiquidIcons.ProfileAppearance
+        ProfileSection.PLAYER -> LiquidIcons.ProfilePanels
+        ProfileSection.MINI_PLAYER -> LiquidIcons.ProfilePanels
+        ProfileSection.GESTURES -> LiquidIcons.Settings
         ProfileSection.GLASS -> LiquidIcons.ProfilePanels
+        ProfileSection.YOUR_SOUND -> LiquidIcons.Wave
         ProfileSection.SERVICES -> LiquidIcons.Music
         ProfileSection.PLAYLIST_IMPORT -> LiquidIcons.PlaylistPlay
         ProfileSection.LOCAL_MUSIC -> LiquidIcons.FolderOpen
@@ -106,22 +112,31 @@ internal fun BrandedProfileScreen(
                 ProfileRow("Подробная статистика", LiquidIcons.ProfileChart, onClick = onStats)
             }
         }
-        profileGroups.forEach { (label, sections) ->
-            item(key = label) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(label, Modifier.padding(horizontal = 4.dp).semantics { heading() },
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ProfilePanel {
-                        sections.forEachIndexed { index, section ->
-                            if (index > 0) ProfileDivider(44.dp)
-                            ProfileRow(section.title, section.icon) { onSection(section) }
+        profileSettingsItems(onSection)
+    }
+    if (editing) EditProfileDialog(model, profile, showPhotoActions = true) { editing = false }
+}
+
+internal fun LazyListScope.profileSettingsItems(onSection: (ProfileSection) -> Unit) {
+    profileGroups.forEach { (label, sections) ->
+        item(key = label) {
+            val colors = MaterialTheme.colorScheme
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(label, Modifier.padding(horizontal = 4.dp).semantics { heading() },
+                    style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .background(lerp(colors.background, colors.onBackground, .065f)),
+                ) {
+                    sections.forEach { section ->
+                        ProfileRow(section.title, section.icon, hint = section.subtitle, modifier = Modifier.heightIn(min = 56.dp)) {
+                            onSection(section)
                         }
                     }
                 }
             }
         }
     }
-    if (editing) EditProfileDialog(model, profile, showPhotoActions = true) { editing = false }
 }
 
 @Composable
@@ -179,12 +194,18 @@ private fun ProfileListeningNumbers(summary: ListeningSummary) {
 }
 
 @Composable
-internal fun ProfilePage(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+internal fun ProfilePage(
+    modifier: Modifier = Modifier,
+    keepAboveChrome: Boolean = false,
+    content: LazyListScope.() -> Unit,
+) {
     val bottomPadding = chromeBottomPadding()
-    Box(modifier.fillMaxSize().padding(bottom = bottomPadding), contentAlignment = Alignment.TopCenter) {
+    Box(modifier.fillMaxSize().padding(bottom = if (keepAboveChrome) bottomPadding else 0.dp),
+        contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 640.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp,
+                bottom = if (keepAboveChrome) 24.dp else 24.dp + bottomPadding),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
         )
@@ -216,15 +237,20 @@ internal fun ProfileRow(
     icon: ImageVector,
     hint: String? = null,
     endIcon: ImageVector = LiquidIcons.Chevron,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         AnimatedIcon(icon, null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            val label = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+            if (LocalDensity.current.fontScale >= 1.6f && title.none(Char::isWhitespace)) {
+                Text(title, style = label, maxLines = 1, autoSize = sonethHeadingAutoSize(label.fontSize, 11.sp),
+                    overflow = TextOverflow.Ellipsis)
+            } else Text(title, style = label)
             if (hint != null) ProfileNote(hint)
         }
         AnimatedIcon(endIcon, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)

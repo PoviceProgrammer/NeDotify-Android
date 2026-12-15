@@ -1,20 +1,42 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.nedotify.app.R
+import ru.nedotify.app.data.CatalogKey
+import ru.nedotify.app.data.LyricsLanguage
+import ru.nedotify.app.data.LyricsTranslationSettings
 import ru.nedotify.app.data.detail
 import ru.nedotify.app.data.message
 import ru.nedotify.app.ui.state.ConnectionsViewModel
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
+import ru.nedotify.app.ui.state.PlaybackConnection
+import ru.nedotify.app.ui.state.ProfileViewModel
 import ru.nedotify.app.ui.state.SearchViewModel
 import ru.nedotify.app.ui.state.SettingsViewModel
 import ru.nedotify.app.ui.state.TransfersViewModel
@@ -39,7 +61,72 @@ internal fun ProfileSettingsScreen(
     library: LibraryViewModel,
     onOpenPlaylist: ((String) -> Unit)? = null,
     onBackFromImport: (() -> Unit)? = null,
+    profile: ProfileViewModel? = null,
+    playback: PlaybackConnection? = null,
+    onBack: (() -> Unit)? = null,
+    onOpenArtist: ((CatalogKey) -> Unit)? = null,
 ) {
+    if (section == ProfileSection.YOUR_SOUND && profile != null && playback != null) {
+        YourSoundScreen(
+            model = profile,
+            playback = playback,
+            onBack = onBack ?: {},
+            onOpenArtist = onOpenArtist ?: {},
+        )
+        return
+    }
+    if (section == ProfileSection.APPEARANCE) {
+        val appearance by settings.appearance.collectAsStateWithLifecycle()
+        val systemDark = isSystemInDarkTheme()
+        AppearanceScreen(
+            appearance = appearance,
+            onMode = settings::mode,
+            onAccent = { settings.accent(it, systemDark) },
+            onTabStyle = settings::tabStyle,
+            onShowPlatforms = settings::showPlatforms,
+            onShowNavLabels = settings::navLabels,
+            onFontFamily = settings::fontFamily,
+            onFontSizeSp = settings::fontSizeSp,
+            onGlass = settings::glass,
+            onGlassTier = settings::glassTier,
+            onGlassOpacity = settings::glassOpacity,
+            onGlassBlurPx = settings::glassBlurPx,
+            onBackgroundBlurPx = settings::backgroundBlurPx,
+            onBackground = settings::background,
+            onReduceMotion = settings::reduceMotion,
+            onBack = onBack ?: {},
+            onReset = settings::resetAppearance,
+        )
+        return
+    }
+    if (section == ProfileSection.PLAYER) {
+        PlayerSettingsScreen(
+            settings = settings,
+            onBack = onBack ?: {},
+        )
+        return
+    }
+    if (section == ProfileSection.MINI_PLAYER) {
+        MiniPlayerSettingsScreen(
+            settings = settings,
+            playback = playback,
+            onBack = onBack ?: {},
+        )
+        return
+    }
+    if (section == ProfileSection.GESTURES) {
+        val gestures by settings.gestureSettings.collectAsStateWithLifecycle()
+        GestureSettingsContent(gestures, settings::setGesture)
+        return
+    }
+    if (section == ProfileSection.STORAGE) {
+        CacheStorageScreen(
+            settings = settings,
+            downloads = downloads,
+            onBack = onBack ?: {},
+        )
+        return
+    }
     if (section == ProfileSection.PLAYLIST_IMPORT) {
         PlaylistLinkImport(connections, onOpenPlaylist = onOpenPlaylist, onBack = onBackFromImport)
         return
@@ -64,12 +151,13 @@ internal fun ProfileSettingsScreen(
         }
         return
     }
-    ProfilePage {
+    ProfilePage(keepAboveChrome = section == ProfileSection.PLAYBACK || section == ProfileSection.AUDIO) {
         when (section) {
             ProfileSection.GENERAL -> item {
                 val appearance by settings.appearance.collectAsStateWithLifecycle()
                 val resets by settings.pendingResets.collectAsStateWithLifecycle()
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val translation by settings.lyricsTranslationSettings.collectAsStateWithLifecycle()
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     ProfilePanel {
                         Box(Modifier.padding(horizontal = 12.dp)) {
                             SettingSwitch("Режим производительности", "Убирает размытие и упрощает анимации",
@@ -80,6 +168,12 @@ internal fun ProfileSettingsScreen(
                             ProfileRow("Пройти преднастройку заново", LiquidIcons.Settings, onClick = onReopenWelcome)
                         }
                     }
+                    LyricsTranslationSettingsSection(
+                        settings = translation,
+                        onAutoDetect = settings::setLyricsAutoDetectSource,
+                        onSourceLanguage = settings::setLyricsSourceLanguage,
+                        onTargetLanguage = settings::setLyricsTargetLanguage,
+                    )
                     if (resets.isNotEmpty()) ProfileControlPanel {
                         resets.forEach { reset ->
                             Text(reset.message(), color = MaterialTheme.colorScheme.error)
@@ -88,43 +182,18 @@ internal fun ProfileSettingsScreen(
                     }
                 }
             }
-            ProfileSection.AUDIO, ProfileSection.PLAYBACK, ProfileSection.STORAGE -> {
-                item {
-                    val settingsValue by settings.audioSettings.collectAsStateWithLifecycle()
-                    val status by settings.audioStatus.collectAsStateWithLifecycle()
-                    val failure by settings.audioFailure.collectAsStateWithLifecycle()
-                    AudioControls(settingsValue, settings::updateAudio, status, failure, section)
-                }
-                if (section == ProfileSection.PLAYBACK) item {
-                    val appearance by settings.appearance.collectAsStateWithLifecycle()
-                    ProfilePanel {
-                        Box(Modifier.padding(horizontal = 12.dp)) {
-                            SettingSwitch("Следовать тексту песни", "Прокручивать текст к текущей строке",
-                                appearance.lyricsAutoScroll, settings::lyricsAutoScroll)
-                        }
-                    }
-                }
-                if (section == ProfileSection.STORAGE) {
-                    item {
-                        ProfileControlPanel {
-                            Text("Кэш текстов песен", style = MaterialTheme.typography.titleMedium)
-                            ProfileNote("Текст загружается при открытии вкладки. Сохранённые тексты доступны офлайн, пока Android не очистит кэш.")
-                        }
-                    }
-                    item {
-                        ProfileControlPanel {
-                            Text("Скачанная музыка", style = MaterialTheme.typography.titleMedium)
-                            DownloadsSummary(downloads)
-                        }
-                    }
-                }
-            }
-            ProfileSection.APPEARANCE -> item {
+            ProfileSection.PLAYBACK -> item {
+                val value by settings.audioSettings.collectAsStateWithLifecycle()
                 val appearance by settings.appearance.collectAsStateWithLifecycle()
-                val systemDark = isSystemInDarkTheme()
-                ProfileControlPanel {
-                    ThemeControls(appearance, settings::mode) { settings.accent(it, systemDark) }
-                }
+                val failure by settings.audioFailure.collectAsStateWithLifecycle()
+                PlaybackSettingsControls(value, settings::updateAudio, appearance.lyricsAutoScroll, settings::lyricsAutoScroll, failure)
+            }
+            ProfileSection.AUDIO -> item {
+                val value by settings.audioSettings.collectAsStateWithLifecycle()
+                val status by settings.audioStatus.collectAsStateWithLifecycle()
+                val failure by settings.audioFailure.collectAsStateWithLifecycle()
+                AudioOutputSettingsControls(value, settings::updateAudio, status, failure,
+                    settings::previewEqualizerBand, settings::saveEqualizerBand, settings::cancelEqualizerPreview)
             }
             ProfileSection.GLASS -> item {
                 val appearance by settings.appearance.collectAsStateWithLifecycle()
@@ -171,7 +240,105 @@ internal fun ProfileSettingsScreen(
             }
             ProfileSection.PRIVACY -> item { SearchPrivacyControls(search, compact = true) }
             ProfileSection.ABOUT -> item { ProfileAboutContent(onLicenses) }
-            ProfileSection.PLAYLIST_IMPORT, ProfileSection.WAVE_BLOCKED -> Unit
+            ProfileSection.APPEARANCE, ProfileSection.PLAYER, ProfileSection.MINI_PLAYER, ProfileSection.GESTURES, ProfileSection.STORAGE, ProfileSection.YOUR_SOUND, ProfileSection.PLAYLIST_IMPORT, ProfileSection.WAVE_BLOCKED -> Unit
+        }
+    }
+}
+
+@Composable
+internal fun LyricsTranslationSettingsSection(
+    settings: LyricsTranslationSettings,
+    onAutoDetect: (Boolean) -> Unit,
+    onSourceLanguage: (LyricsLanguage) -> Unit,
+    onTargetLanguage: (LyricsLanguage) -> Unit,
+) {
+    Column(Modifier.testTag("lyrics-translation-settings"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SoundSettingsCaption(stringResource(R.string.lyrics_translation_section_title), Modifier.padding(horizontal = 16.dp))
+        SoundSettingsCard(verticalPadding = 4.dp) {
+            SettingSwitch(
+                stringResource(R.string.lyrics_translation_auto_detect_title),
+                stringResource(R.string.lyrics_translation_auto_detect_subtitle),
+                settings.autoDetectSource,
+                onAutoDetect,
+            )
+            SoundSettingsDivider()
+            LyricsLanguagePickerRow(
+                title = stringResource(R.string.lyrics_translation_source_title),
+                subtitle = stringResource(
+                    if (settings.autoDetectSource) R.string.lyrics_translation_source_subtitle_auto
+                    else R.string.lyrics_translation_source_subtitle_manual,
+                ),
+                selected = settings.sourceLanguage,
+                enabled = !settings.autoDetectSource,
+                tag = "lyrics-source-language",
+                onSelect = onSourceLanguage,
+            )
+            SoundSettingsDivider()
+            LyricsLanguagePickerRow(
+                title = stringResource(R.string.lyrics_translation_target_title),
+                subtitle = stringResource(R.string.lyrics_translation_target_subtitle),
+                selected = settings.targetLanguage,
+                enabled = true,
+                tag = "lyrics-target-language",
+                onSelect = onTargetLanguage,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsLanguagePickerRow(
+    title: String,
+    subtitle: String,
+    selected: LyricsLanguage,
+    enabled: Boolean,
+    tag: String,
+    onSelect: (LyricsLanguage) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).alpha(if (enabled) 1f else .52f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box {
+            Row(
+                Modifier.heightIn(min = 48.dp).widthIn(max = 176.dp).clip(CircleShape).testTag(tag)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = { expanded = true })
+                    .padding(vertical = 6.dp)
+                    .background(colors.surfaceContainerHigh, CircleShape)
+                    .border(1.dp, colors.outlineVariant.copy(alpha = .60f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    selected.label,
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                AnimatedIcon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            }
+            LiquidMenu(expanded, { expanded = false }) {
+                LyricsLanguage.entries.forEach { language ->
+                    LiquidMenuAction(
+                        language.label,
+                        {
+                            expanded = false
+                            if (language != selected) onSelect(language)
+                        },
+                        if (language == selected) AppIcons.Check else null,
+                        closeOnClick = true,
+                    )
+                }
+            }
         }
     }
 }

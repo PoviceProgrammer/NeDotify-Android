@@ -1,5 +1,7 @@
 package ru.nedotify.app.ui
 
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.SeekableTransitionState
@@ -16,12 +18,15 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -32,9 +37,13 @@ import ru.nedotify.app.data.message
 import ru.nedotify.app.data.CatalogAlbum
 import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.CatalogKind
+import ru.nedotify.app.data.GestureSettings
+import ru.nedotify.app.data.PlayerBackgroundStyle
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.style.BrandedPageInteraction
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.controls.BrandedField
 import ru.nedotify.app.ui.style.controls.BrandedOutlinedButton
 import ru.nedotify.app.ui.style.controls.LocalTopNotifications
@@ -54,6 +63,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     backupPickerOpen:Boolean=false,onImportDesktop:(String)->Unit={},onReopenWelcome:(()->Unit)?=null,
     modifier: Modifier = Modifier) {
     val appearance by settings.appearance.collectAsStateWithLifecycle()
+    val playerCustomization by settings.playerCustomization.collectAsStateWithLifecycle()
+    val gestures by settings.gestureSettings.collectAsStateWithLifecycle()
     val dark=appearanceIsDark(appearance,isSystemInDarkTheme())
     val powerSave=rememberPowerSaveMode()
     var linkImportOpen by rememberSaveable { mutableStateOf(false) }
@@ -92,6 +103,17 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         visited.retainAll(activeKeys)
     }
     val snack=remember {SnackbarHostState()}
+    val queueRemovedMessage = androidx.compose.ui.res.stringResource(ru.nedotify.app.R.string.queue_removed_message)
+    val queueRemovedUndo = androidx.compose.ui.res.stringResource(ru.nedotify.app.R.string.queue_removed_undo)
+    LaunchedEffect(playback, snack, queueRemovedMessage, queueRemovedUndo) {
+        playback.queueUndo.collectLatest { token ->
+            if (token != null) {
+                val result = snack.showSnackbar(queueRemovedMessage, queueRemovedUndo, duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) playback.undoQueueRemoval(token)
+                playback.dismissQueueUndo(token)
+            }
+        }
+    }
     val notices = remember(snack) { TopNotificationLayer(snack) }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, downloads) {
@@ -155,12 +177,46 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     val hasCurrentTrack by remember(playback) {
         playback.playback.map { it.id.isNotBlank() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(false)
+    val isActivelyPlaying by remember(playback) {
+        playback.playback.map { it.playing && !it.buffering }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(false)
     var playerTab by rememberSaveable {mutableIntStateOf(0)}
-    NeDotifyTheme(appearance, dark, artworkColor = null) {
+    val artistRoute = !navigation.playerOpen && destination.page == AppPage.ARTIST
+    val soundProfileRoute = !navigation.playerOpen &&
+        destination.page == AppPage.PROFILE_SECTION && destination.filter == ProfileSection.YOUR_SOUND.name
+    val darkImmersionRoute = artistRoute || soundProfileRoute
+    val darkPlayerRoute = navigation.playerOpen &&
+        (playerTab == 2 || playerCustomization.backgroundStyle.usesDarkBackdrop(dark))
+    if (!dark && (darkImmersionRoute || darkPlayerRoute)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>().firstOrNull()
+            val controller = activity?.let { WindowCompat.getInsetsController(it.window, view) }
+            val lightStatus = controller?.isAppearanceLightStatusBars
+            val lightNavigation = controller?.isAppearanceLightNavigationBars
+            controller?.isAppearanceLightStatusBars = false
+            controller?.isAppearanceLightNavigationBars = false
+            onDispose {
+                if (controller != null && lightStatus != null && lightNavigation != null) {
+                    controller.isAppearanceLightStatusBars = lightStatus
+                    controller.isAppearanceLightNavigationBars = lightNavigation
+                }
+            }
+        }
+    }
+    val trackThemeAtmosphere = rememberCoverAtmosphere(
+        artwork = if (appearance.accent == "track") currentArtwork else "",
+        offline = appearance.offline,
+        retainWhileLoading = true,
+    )
+    val trackThemeAccent = if (appearance.accent == "track") trackThemeAtmosphere?.accent else null
+    NeDotifyTheme(appearance, dark || darkImmersionRoute, artworkColor = trackThemeAccent) {
         TopNotificationTimeout(snack)
         val transferNotice = playlistTransferNotice(connections)
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
             LocalOffline provides appearance.offline,LocalPowerSave provides powerSave,
+            LocalGestureSettings provides gestures,
             LocalTopNotifications provides notices,
             LocalTransferNotice provides transferNotice.takeUnless { linkImportOpen }) {
             SharedTransitionLayout(modifier.fillMaxSize()) {
@@ -174,197 +230,239 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                     val pageMotion = rememberLiquidBackTransition(routes, musicAppBackTarget(routes),
                         enabled = !playerOverlay && !mixOpen && !(libraryRootOpen && librarySearchOpen),
                         label = "app-page", state = routeTransition, onBack = ::goBack)
-                    val switchingTabs = pageMotion.currentState.chromeSectionIndex != pageMotion.targetState.chromeSectionIndex
                     val playerVisibility = rememberLiquidBackTransition(playerOverlay, false,
                         enabled = playerTab == 0, label = "player-overlay", onBack = ::goBack)
                     val playerArtwork = currentArtwork.takeIf {
-                        !powerSave && appearance.background
+                        !powerSave && playerCustomization.backgroundStyle != PlayerBackgroundStyle.NONE
                     }.orEmpty()
 
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).hazeSource(haze))
                     val onOpenPlayer:()->Unit={navigate(navigation.showPlayer())}
                     LiquidAppChrome(navigation.selectedTab,
+                        showHeader = false,
                         settingsSelected=destination.page.isBrandedProfile,
                         onSettings={navigate(navigation.openProfile())},
                         performanceMode=reducedMotion,
-                        switchingTabs=switchingTabs,
                         collapseOnScroll = hasCurrentTrack,
                         scrollCollapseKey = destination to openedMixId.takeIf { mixOpen },
+                        applyTopInset = false,
                         onTab={navigate(navigation.selectChromeTab(it))},
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
                         miniPlayer={
-                            MiniPlayerHost(playback,library,onOpenPlayer,
+                            MiniPlayerHost(playback,library,settings,onOpenPlayer,
                                 onQueue={playerTab=1;onOpenPlayer()},playerVisibility=playerVisibility,sharedMotion=playerMotion)
-                        },
-                        header = { insets ->
-                            pageMotion.LiquidSwap(routes, Modifier.fillMaxWidth(), direction = ::chromeNavigationDirection,
-                                contentKey = { it.current }, motion = ::chromeNavigationMotion, resize = true) { headerNavigation ->
-                                val header = headerNavigation.current
-                                val isHome = header.page == AppPage.HOME
-                                val canSearch = header.page == AppPage.LIBRARY && header.filter.isBlank()
-                                LiquidReveal(header.hasChromeHeader && !(isHome && mixOpen)) {
-                                    LiquidChromeHeader(header.chromeTitle, insets, header.hasChromeBack, ::goBack,
-                                        onSearch = if (canSearch) ({
-                                            librarySearchOpen = !librarySearchOpen
-                                            if (!librarySearchOpen) librarySearchQuery = ""
-                                        }) else null,
-                                        searchActive = librarySearchOpen,
-                                        searchContentDescription = if (librarySearchOpen) "Закрыть поиск по библиотеке" else "Поиск по библиотеке",
-                                        compactHeader = header.page.isBrandedProfile,
-                                        homeHeader = isHome)
-                                }
-                            }
                         },
                     ) {
                         BrandedPageInteraction {
-                        val pageModifier = Modifier.fillMaxSize().swipeAppTabs(routes, routeTransition,
-                            enabled = !playerOverlay && !linkImportOpen && !newPlaylist && !mixOpen &&
-                                navigation.current.page != AppPage.PROFILE_MONTHLY &&
-                                !(libraryRootOpen && librarySearchOpen), onNavigate = ::navigate)
-                        pageMotion.LiquidSwap(routes, pageModifier, direction = ::chromeNavigationDirection,
-                            contentKey = { it.current }, motion = ::chromeNavigationMotion) { pageNavigation ->
-                            val destination = pageNavigation.current
-                            val key="${destination.page}:${destination.itemId}:${destination.filter}"
-                            SideEffect {visited.add(key)}
-                            screenStates.SaveableStateProvider(key) {
-                                when(destination.page) {
-                                    AppPage.HOME -> HomeScreen(home, library, downloads, playback, onImport,
-                                        { navigate(navigation.openTabRoot(RootTab.SEARCH)) }, openLibrary, openPlaylist,
-                                        onOpenPlayer, artworkBackground = appearance.background,
-                                        handleBack = !playerOverlay && navigation.current == destination,
-                                        openedMixId = openedMixId, onMixChange = { openedMixId = it },
-                                        playlistOwner = profile.profile.collectAsStateWithLifecycle().value.name)
-                                    AppPage.SEARCH, AppPage.SEARCH_RESULTS -> SearchScreen(search, library, downloads, playback,
-                                        section = if (destination.page == AppPage.SEARCH_RESULTS) SearchSection.valueOf(destination.filter) else null,
-                                        onShowMore = { navigate(navigation.open(AppDestination(AppPage.SEARCH_RESULTS, filter = it.name))) },
-                                        onOpenPlayer = onOpenPlayer,
-                                        onOpenPlaylist = { hit ->
-                                            val url = hit.url
-                                            when {
-                                                url != null -> {
-                                                    connections.previewSearchPlaylist(hit.source, url)
-                                                    openLinkImport()
-                                                }
-                                                hit.smart -> openSmartPlaylist(hit.id)
-                                                else -> openPlaylist(hit.id)
-                                            }
-                                        },
-                                        onOpen = { hit ->
-                                            val page = if (hit is CatalogAlbum) AppPage.ALBUM else AppPage.ARTIST
-                                            navigate(navigation.open(AppDestination(page, hit.key.toString())))
-                                        })
-                                    AppPage.ARTIST -> CatalogKey.parse(destination.itemId, CatalogKind.ARTIST)?.let { id ->
-                                        ArtistScreen(id, search, library, downloads, playback,
-                                            onSearch = { navigate(navigation.openTabRoot(RootTab.SEARCH)) }) { album ->
-                                            navigate(navigation.open(AppDestination(AppPage.ALBUM, album.toString())))
-                                        }
+                            val pageModifier = Modifier.fillMaxSize().swipeAppTabs(routes, routeTransition,
+                                enabled = !playerOverlay && !linkImportOpen && !newPlaylist && !mixOpen &&
+                                    navigation.current.page != AppPage.PROFILE_MONTHLY &&
+                                    navigation.current.page != AppPage.ARTIST &&
+                                    !(libraryRootOpen && librarySearchOpen), onNavigate = ::navigate)
+                            pageMotion.LiquidSwap(routes, pageModifier, direction = ::chromeNavigationDirection,
+                                contentKey = { it.current }, motion = ::chromeNavigationMotion) { pageNavigation ->
+                                val destination = pageNavigation.current
+                                val key="${destination.page}:${destination.itemId}:${destination.filter}"
+                                SideEffect {visited.add(key)}
+                                val branded = LocalUiStyle.current == UiStyle.Branded
+                                val isSoundProfile = destination.page == AppPage.PROFILE_SECTION &&
+                                    destination.filter == ProfileSection.YOUR_SOUND.name
+                                val edgeToEdgeTop = isSoundProfile || (branded && (
+                                    destination.page == AppPage.HOME ||
+                                    destination.page == AppPage.COLLECTION ||
+                                    destination.page == AppPage.DOWNLOADS ||
+                                    (destination.page == AppPage.LIBRARY_SECTION && (
+                                        LibraryTrackCollection.forFilter(destination.filter) != null ||
+                                        (destination.filter == "smart" && destination.itemId.isNotBlank())
+                                    ))
+                                ))
+                                LiquidRouteScene(
+                                    modifier = if (edgeToEdgeTop) Modifier else Modifier.padding(top = chromeTopPadding()),
+                                    header = {
+                                    val isHome = destination.page == AppPage.HOME
+                                    val canSearch = destination.page == AppPage.LIBRARY && destination.filter.isBlank()
+                                    val showHeader = destination.hasChromeHeader &&
+                                        !(isHome && (mixOpen || LocalUiStyle.current == UiStyle.Branded))
+                                    LiquidReveal(showHeader) {
+                                        LiquidChromeHeader(destination.chromeTitle, WindowInsets(0, 0, 0, 0),
+                                            destination.hasChromeBack, ::goBack,
+                                            onSearch = if (canSearch) ({
+                                                librarySearchOpen = !librarySearchOpen
+                                                if (!librarySearchOpen) librarySearchQuery = ""
+                                            }) else null,
+                                            searchActive = librarySearchOpen,
+                                            searchContentDescription = if (librarySearchOpen) "Закрыть поиск по библиотеке" else "Поиск по библиотеке",
+                                            compactHeader = destination.page.isBrandedProfile,
+                                            centerTitle = destination.page == AppPage.PROFILE_SECTION &&
+                                                destination.filter in setOf(ProfileSection.PLAYBACK.name, ProfileSection.AUDIO.name, ProfileSection.GESTURES.name),
+                                            trailing = if (destination.page == AppPage.PROFILE_SECTION && destination.filter == ProfileSection.GESTURES.name) {
+                                                { GestureSettingsMenu(gestures != GestureSettings(), settings::resetGestures) }
+                                            } else null)
                                     }
-                                    AppPage.ALBUM -> CatalogKey.parse(destination.itemId, CatalogKind.ALBUM)?.let { id ->
-                                        AlbumScreen(id, search, library, downloads, playback,
-                                            onSearch = { navigate(navigation.openTabRoot(RootTab.SEARCH)) }) { artist ->
-                                            navigate(navigation.open(AppDestination(AppPage.ARTIST, artist.toString())))
-                                        }
-                                    }
-                                    AppPage.LIBRARY,AppPage.LIBRARY_SECTION,AppPage.COLLECTION,AppPage.DOWNLOADS->
-                                        if (destination.page == AppPage.LIBRARY && destination.filter.isBlank()) {
-                                            val playlists by library.playlists.collectAsStateWithLifecycle()
-                                            val covers by library.playlistCovers.collectAsStateWithLifecycle()
-                                            val cards = remember(playlists, covers) {
-                                                playlists.map {
-                                                    LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count,
-                                                        covers[it.playlist.id].orEmpty())
+                                }) {
+                                    CompositionLocalProvider(LocalLibraryGestureSurface provides
+                                        (destination.isLibrarySection || destination.page == AppPage.LIBRARY || destination.page == AppPage.COLLECTION)) {
+                                    screenStates.SaveableStateProvider(key) {
+                                        when(destination.page) {
+                                            AppPage.HOME -> HomeScreen(home, library, downloads, playback, onImport,
+                                                { navigate(navigation.openTabRoot(RootTab.SEARCH)) }, openLibrary, openPlaylist,
+                                                onOpenPlayer, artworkBackground = appearance.background,
+                                                handleBack = !playerOverlay && navigation.current == destination,
+                                                openedMixId = openedMixId, onMixChange = { openedMixId = it },
+                                                playlistOwner = profile.profile.collectAsStateWithLifecycle().value.name,
+                                                onOpenArtist = { key -> navigate(navigation.open(AppDestination(AppPage.ARTIST, key.toString()))) },
+                                                onOpenAlbum = { key -> navigate(navigation.open(AppDestination(AppPage.ALBUM, key.toString()))) },
+                                                onOpenWaveTuning = { navigate(navigation.open(ProfileSection.YOUR_SOUND.destination())) },
+                                                onOpenWaveBlocked = { navigate(navigation.open(ProfileSection.WAVE_BLOCKED.destination())) },
+                                                homeVisible = !playerOverlay && !mixOpen && navigation.current == destination)
+                                            AppPage.SEARCH, AppPage.SEARCH_RESULTS -> SearchScreen(search, library, downloads, playback,
+                                                section = if (destination.page == AppPage.SEARCH_RESULTS) SearchSection.valueOf(destination.filter) else null,
+                                                onShowMore = { navigate(navigation.open(AppDestination(AppPage.SEARCH_RESULTS, filter = it.name))) },
+                                                onOpenPlayer = onOpenPlayer,
+                                                onOpenPlaylist = { hit ->
+                                                    val url = hit.url
+                                                    when {
+                                                        url != null -> {
+                                                            connections.previewSearchPlaylist(hit.source, url)
+                                                            openLinkImport()
+                                                        }
+                                                        hit.smart -> openSmartPlaylist(hit.id)
+                                                        else -> openPlaylist(hit.id)
+                                                    }
+                                                },
+                                                onOpen = { hit ->
+                                                    val page = if (hit is CatalogAlbum) AppPage.ALBUM else AppPage.ARTIST
+                                                    navigate(navigation.open(AppDestination(page, hit.key.toString())))
+                                                })
+                                            AppPage.ARTIST -> CatalogKey.parse(destination.itemId, CatalogKind.ARTIST)?.let { id ->
+                                                ArtistScreen(id, search, library, downloads, playback,
+                                                    active = !playerOverlay && navigation.current == destination, onBack = ::goBack) { album ->
+                                                    navigate(navigation.open(AppDestination(AppPage.ALBUM, album.toString())))
                                                 }
                                             }
-                                            val searchTracks = if (librarySearchOpen) {
-                                                library.tracks.collectAsStateWithLifecycle().value
-                                            } else emptyList()
-                                            val searchSmart = if (librarySearchOpen) {
-                                                library.discovery.smartPlaylists.collectAsStateWithLifecycle().value
-                                            } else emptyList()
-                                            LibraryOverview(
-                                                onSection = openLibrary,
-                                                playlists = cards,
-                                                onOpenPlaylist = openPlaylist,
-                                                onCreate = { newPlaylist = true },
-                                                header = { LibrarySetupProgress(transfers, connections) },
-                                                onImportPlaylists = openLinkImport,
-                                                onPlayPlaylist = library::playPlaylist,
-                                                onRenamePlaylist = library::renamePlaylist,
-                                                onDeletePlaylist = library::deletePlaylist,
-                                                searchOpen = librarySearchOpen,
-                                                focusSearch = destination == navigation.current,
-                                                searchQuery = librarySearchQuery,
-                                                onSearchQueryChange = { librarySearchQuery = it.take(120) },
-                                                onCloseSearch = {
-                                                    librarySearchOpen = false
-                                                    librarySearchQuery = ""
-                                                },
-                                                libraryTracks = searchTracks,
-                                                smartPlaylists = searchSmart,
-                                                onOpenSmartPlaylist = openSmartPlaylist,
-                                                onPlayTrack = playback::play,
-                                                trackRow = { track, queue ->
-                                                    LibraryTrackRow(track, library, downloads, playback, queue, allowDelete = true)
-                                                },
+                                            AppPage.ALBUM -> CatalogKey.parse(destination.itemId, CatalogKind.ALBUM)?.let { id ->
+                                                AlbumScreen(id, search, library, downloads, playback,
+                                                    onSearch = { navigate(navigation.openTabRoot(RootTab.SEARCH)) }) { artist ->
+                                                    navigate(navigation.open(AppDestination(AppPage.ARTIST, artist.toString())))
+                                                }
+                                            }
+                                            AppPage.LIBRARY,AppPage.LIBRARY_SECTION,AppPage.COLLECTION,AppPage.DOWNLOADS->
+                                                if (destination.page == AppPage.LIBRARY && destination.filter.isBlank()) {
+                                                    val playlists by library.playlists.collectAsStateWithLifecycle()
+                                                    val covers by library.playlistCovers.collectAsStateWithLifecycle()
+                                                    val cards = remember(playlists, covers) {
+                                                        playlists.map {
+                                                            LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count,
+                                                                covers[it.playlist.id].orEmpty())
+                                                        }
+                                                    }
+                                                    val searchTracks = if (librarySearchOpen) {
+                                                        library.tracks.collectAsStateWithLifecycle().value
+                                                    } else emptyList()
+                                                    val searchSmart = if (librarySearchOpen) {
+                                                        library.discovery.smartPlaylists.collectAsStateWithLifecycle().value
+                                                    } else emptyList()
+                                                    LibraryOverview(
+                                                        onSection = openLibrary,
+                                                        playlists = cards,
+                                                        onOpenPlaylist = openPlaylist,
+                                                        onCreate = { newPlaylist = true },
+                                                        header = { LibrarySetupProgress(transfers, connections) },
+                                                        onImportPlaylists = openLinkImport,
+                                                        onPlayPlaylist = library::playPlaylist,
+                                                        onRenamePlaylist = library::renamePlaylist,
+                                                        onDeletePlaylist = library::deletePlaylist,
+                                                        searchOpen = librarySearchOpen,
+                                                        focusSearch = destination == navigation.current,
+                                                        searchQuery = librarySearchQuery,
+                                                        onSearchQueryChange = { librarySearchQuery = it.take(120) },
+                                                        onCloseSearch = {
+                                                            librarySearchOpen = false
+                                                            librarySearchQuery = ""
+                                                        },
+                                                        libraryTracks = searchTracks,
+                                                        smartPlaylists = searchSmart,
+                                                        onOpenSmartPlaylist = openSmartPlaylist,
+                                                        onPlayTrack = playback::play,
+                                                        trackRow = { track, queue ->
+                                                            LibraryTrackRow(track, library, downloads, playback, queue, allowDelete = true)
+                                                        },
+                                                    )
+                                                } else LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack=::goBack,destination=destination,
+                                                    onOpenSmartPlaylist = openSmartPlaylist,
+                                                    destinationActive = destination == navigation.current,
+                                                    restoreScroll = !playerOverlay && destination == navigation.current,
+                                                    artworkBackground = appearance.background,
+                                                    playlistHeader = {
+                                                        LibrarySetupProgress(transfers, connections)
+                                                        BrandedOutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
+                                                    })
+                                            AppPage.PROFILE, AppPage.SETTINGS, AppPage.PROFILE_HOME -> BrandedProfileScreen(
+                                                profile, onSection = { navigate(navigation.open(it.destination())) },
+                                                onStats = { navigate(navigation.open(AppDestination(AppPage.PROFILE_STATS))) },
+                                                onMonthly = { navigate(navigation.open(AppDestination(AppPage.PROFILE_MONTHLY))) },
                                             )
-                                        } else LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack=::goBack,destination=destination,
-                                            onOpenSmartPlaylist = openSmartPlaylist,
-                                            destinationActive = destination == navigation.current,
-                                            restoreScroll = !playerOverlay && destination == navigation.current,
-                                            artworkBackground = appearance.background,
-                                            playlistHeader = {
-                                                LibrarySetupProgress(transfers, connections)
-                                                BrandedOutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт плейлистов") }
-                                            })
-                                    AppPage.PROFILE, AppPage.SETTINGS, AppPage.PROFILE_HOME -> BrandedProfileScreen(
-                                        profile, onSection = { navigate(navigation.open(it.destination())) },
-                                        onStats = { navigate(navigation.open(AppDestination(AppPage.PROFILE_STATS))) },
-                                        onMonthly = { navigate(navigation.open(AppDestination(AppPage.PROFILE_MONTHLY))) },
-                                    )
-                                    AppPage.PROFILE_STATS -> ListeningStatsScreen(profile, library, downloads, playback, openLibrary,
-                                        onAnnual = { navigate(navigation.open(AppDestination(AppPage.PROFILE_ANNUAL))) },
-                                        onMonthly = { navigate(navigation.open(AppDestination(AppPage.PROFILE_MONTHLY))) })
-                                    AppPage.PROFILE_ANNUAL -> AnnualListeningScreen(profile)
-                                    AppPage.PROFILE_MONTHLY -> MonthlyListeningScreen(profile)
-                                    AppPage.PROFILE_SECTION -> ProfileSettingsScreen(
-                                        ProfileSection.valueOf(destination.filter), settings, connections, transfers, downloads, search,
-                                        onImport, onScan, onExportBackup, onImportBackup, backupPickerOpen, onImportDesktop, onReopenWelcome,
-                                        onLicenses = { navigate(navigation.open(AppDestination(AppPage.PROFILE_LICENSES))) },
-                                        library = library,
-                                        onOpenPlaylist = openPlaylist,
-                                        onBackFromImport = { navigate(navigation.back()) },
-                                    )
-                                    AppPage.PROFILE_LICENSES -> ProfileLicensesScreen()
+                                            AppPage.PROFILE_STATS -> ListeningStatsScreen(profile, library, downloads, playback, openLibrary,
+                                                onAnnual = { navigate(navigation.open(AppDestination(AppPage.PROFILE_ANNUAL))) },
+                                                onMonthly = { navigate(navigation.open(AppDestination(AppPage.PROFILE_MONTHLY))) })
+                                            AppPage.PROFILE_ANNUAL -> AnnualListeningScreen(profile)
+                                            AppPage.PROFILE_MONTHLY -> MonthlyListeningScreen(profile)
+                                            AppPage.PROFILE_SECTION -> ProfileSettingsScreen(
+                                                ProfileSection.valueOf(destination.filter), settings, connections, transfers, downloads, search,
+                                                onImport, onScan, onExportBackup, onImportBackup, backupPickerOpen, onImportDesktop, onReopenWelcome,
+                                                onLicenses = { navigate(navigation.open(AppDestination(AppPage.PROFILE_LICENSES))) },
+                                                library = library,
+                                                onOpenPlaylist = openPlaylist,
+                                                onBackFromImport = { navigate(navigation.back()) },
+                                                profile = profile,
+                                                playback = playback,
+                                                onBack = ::goBack,
+                                                onOpenArtist = { key -> navigate(navigation.open(AppDestination(AppPage.ARTIST, key.toString()))) },
+                                            )
+                                            AppPage.PROFILE_LICENSES -> ProfileLicensesScreen()
+                                        }
+                                    }
+                                    }
                                 }
                             }
-                        }
                         }
                     }
                     val playerOrigin=TransformOrigin(.5f,.95f)
                     playerVisibility.AnimatedVisibility(visible = { it }, modifier = Modifier.fillMaxSize(),
-                        enter = if (reducedMotion) EnterTransition.None else slideInVertically(tween(300, easing = LiquidEase)) { it / 8 } +
-                            scaleIn(tween(300, easing = LiquidEase), initialScale = .97f, transformOrigin = playerOrigin) + fadeIn(tween(220)),
-                        exit = if (reducedMotion) ExitTransition.None else slideOutVertically(tween(220, easing = LiquidEase)) { it / 8 } +
-                            fadeOut(tween(150))) {
+                        enter = if (reducedMotion) EnterTransition.None else slideInVertically(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase)) { it / 8 } +
+                            scaleIn(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase), initialScale = .97f, transformOrigin = playerOrigin) +
+                            fadeIn(tween(400, easing = PlayerOpenEase)),
+                        exit = if (reducedMotion) ExitTransition.None else slideOutVertically(tween(340, easing = LiquidEase)) { it / 8 } +
+                            fadeOut(tween(260, easing = LiquidEase))) {
                         val playerAtmosphere = rememberCoverAtmosphere(
                             playerArtwork, appearance.offline, retainWhileLoading = frostedPlayer,
                         )
-                        val expandedMotion=PlayerSharedMotion(playerMotion,this)
+                        val expandedMotion=PlayerSharedMotion(playerMotion,this,playerVisibility.targetState)
                         NeDotifyTheme(appearance,dark,null) {
                             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                                 awaitPointerEventScope { while (true) awaitPointerEvent() }
                             }) {
-                                PlayerAtmosphere(playerAtmosphere, appearance.background, frostedPlayer, dark) {
+                                PlayerAtmosphere(
+                                    atmosphere = playerAtmosphere,
+                                    enabled = playerCustomization.backgroundStyle != PlayerBackgroundStyle.NONE,
+                                    frosted = frostedPlayer,
+                                    dark = dark,
+                                    backgroundStyle = playerCustomization.backgroundStyle,
+                                    playing = playerOverlay && playerTab == 0 && isActivelyPlaying,
+                                ) {
                                     Scaffold(containerColor = Color.Transparent,
                                         contentColor = MaterialTheme.colorScheme.onBackground,
                                         contentWindowInsets = WindowInsets.safeDrawing) { padding ->
-                                        Box(Modifier.fillMaxSize().padding(padding)) {
+                                        Box(Modifier.fillMaxSize()) {
                                             CompositionLocalProvider(LocalPlayerSharedMotion provides expandedMotion) {
                                                 PlayerScreen(playback, library, lyrics, settings, playerTab, { playerTab = it },
                                                     onClose = { navigate(navigation.showPlayer(false)) }, handleBack = playerOverlay,
-                                                    findArtist = search::artistKeyForTrack,
+                                                    findArtist = search::artistKeyForTrack, contentInsets = padding, downloads = downloads,
                                                     onOpenArtist = { artist ->
                                                         navigate(navigation.open(AppDestination(AppPage.ARTIST, artist.toString())).showPlayer(false))
+                                                    },
+                                                    onOpenPlayerSettings = {
+                                                        navigate(navigation.showPlayer(false).openProfile().open(ProfileSection.PLAYER.destination()))
                                                     })
                                             }
                                         }
@@ -395,18 +493,25 @@ private val AppDestination.isLibrarySection: Boolean
     get() = page == AppPage.LIBRARY_SECTION || page == AppPage.DOWNLOADS || page == AppPage.LIBRARY && filter.isNotBlank()
 
 private val AppDestination.hasChromeHeader: Boolean
-    get() = page != AppPage.COLLECTION && !(isLibrarySection &&
+    get() = page !in setOf(AppPage.COLLECTION, AppPage.ARTIST) &&
+        !(page == AppPage.PROFILE_SECTION && filter in setOf(
+            ProfileSection.YOUR_SOUND.name,
+            ProfileSection.STORAGE.name,
+            ProfileSection.APPEARANCE.name,
+            ProfileSection.PLAYER.name,
+            ProfileSection.MINI_PLAYER.name,
+        )) &&
+        !(isLibrarySection &&
         (page == AppPage.DOWNLOADS || LibraryTrackCollection.forFilter(filter) != null || filter in setOf("playlists", "smart")))
 
 private val AppDestination.hasChromeBack: Boolean
-    get() = isLibrarySection || page in setOf(AppPage.ARTIST, AppPage.ALBUM, AppPage.SEARCH_RESULTS,
+    get() = isLibrarySection || page in setOf(AppPage.ALBUM, AppPage.SEARCH_RESULTS,
         AppPage.PROFILE_SECTION, AppPage.PROFILE_STATS, AppPage.PROFILE_ANNUAL, AppPage.PROFILE_MONTHLY, AppPage.PROFILE_LICENSES)
 
 private val AppDestination.chromeTitle: String
     get() = when (page) {
         AppPage.SEARCH -> "Поиск"
         AppPage.SEARCH_RESULTS -> SearchSection.valueOf(filter).label
-        AppPage.ARTIST -> "Артист"
         AppPage.ALBUM -> "Альбом"
         AppPage.PROFILE, AppPage.SETTINGS, AppPage.PROFILE_HOME -> "Профиль"
         AppPage.PROFILE_STATS -> "Статистика прослушивания"
@@ -425,16 +530,27 @@ internal fun PlayerAtmosphere(
     enabled: Boolean,
     frosted: Boolean,
     dark: Boolean,
+    backgroundStyle: PlayerBackgroundStyle = PlayerBackgroundStyle.COVER,
+    playing: Boolean = false,
+    renderer: PlayerBackgroundRenderer = LocalPlayerBackgroundRenderer.current,
     content: @Composable () -> Unit,
 ) {
     val backdrop=remember {HazeState()}
+    val effectiveStyle = if (enabled) backgroundStyle else PlayerBackgroundStyle.NONE
     CompositionLocalProvider(LocalBackdrop provides backdrop) {
         if (frosted) {
-            PlayerFrostBackdrop(
-                artwork = atmosphere?.playerPalette.takeIf { enabled },
-                dark = dark,
+            renderer.Render(
+                input = PlayerBackgroundInput(
+                    style = effectiveStyle,
+                    atmosphere = atmosphere.takeIf { enabled },
+                    dark = dark,
+                    reducedMotion = LocalReduceMotion.current,
+                    powerSave = LocalPowerSave.current,
+                    glassEnabled = LocalGlass.current,
+                    extraBlurPx = LocalGlassStyle.current.backgroundBlurPx,
+                    playing = playing,
+                ),
                 backdropModifier = Modifier.hazeSource(backdrop),
-                blurredArtwork = atmosphere?.blurred.takeIf { enabled },
                 content = content,
             )
         } else {
@@ -452,26 +568,28 @@ internal fun PlayerAtmosphere(
 }
 
 @Composable
-private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,onOpen:()->Unit,onQueue:()->Unit,
+private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,settings:SettingsViewModel,onOpen:()->Unit,onQueue:()->Unit,
     playerVisibility:Transition<Boolean>,sharedMotion:SharedTransitionScope) {
     val now by playback.playback.collectAsStateWithLifecycle()
+    val config by settings.miniPlayerConfig.collectAsStateWithLifecycle()
     var lastTrack by remember {mutableStateOf(now)}
     SideEffect {if(now.id.isNotBlank())lastTrack=now}
     val reducedMotion = LocalReduceMotion.current
     AnimatedVisibility(now.id.isNotBlank(),
-        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(180)),
+        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(220, easing = LiquidEase)) +
+            slideInVertically(tween(280, easing = LiquidEase)) { it / 6 },
         exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(120))) {
         playerVisibility.AnimatedVisibility(visible = { !it },
-            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(180)),
-            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(120))) {
-            CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion,this)) {
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(240, delayMillis = 120, easing = LiquidEase)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(180, easing = LiquidEase))) {
+            CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion,this,playerVisibility.targetState)) {
                 val shown = if (now.id.isBlank()) lastTrack else now
                 val active by remember(library, shown.id) {
                     library.trackIndex.map { it[shown.id] }.distinctUntilChanged()
                 }.collectAsStateWithLifecycle(null)
                 val track = active?.takeIf { it.id == shown.id }
                 MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
-                    track?.let { { library.favorite(it) } }, onQueue)
+                    track?.let { { library.favorite(it) } }, onQueue, config)
             }
         }
     }

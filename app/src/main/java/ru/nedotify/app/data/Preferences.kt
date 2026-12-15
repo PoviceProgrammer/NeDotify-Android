@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import java.io.IOException
@@ -37,9 +38,24 @@ import kotlinx.coroutines.sync.withLock
 internal fun savedQueue(current: String?, legacy: String?): String =
     current?.takeIf { it.isNotBlank() } ?: legacy ?: ""
 
-data class Appearance(val mode: String = "dark", val glass: Boolean = true, val offline: Boolean = false,
-    val accent: String = "cyan", val background: Boolean = true, val lyricsAutoScroll: Boolean = true,
-    val reduceMotion: Boolean = false)
+data class Appearance(
+    val mode: String = "dark",
+    val glass: Boolean = true,
+    val offline: Boolean = false,
+    val accent: String = "cyan",
+    val background: Boolean = true,
+    val lyricsAutoScroll: Boolean = true,
+    val reduceMotion: Boolean = false,
+    val tabStyle: String = "floating",
+    val showPlatforms: Boolean = true,
+    val fontFamily: String = "default",
+    val fontSizeSp: Int = 16,
+    val glassTier: String = "balanced",
+    val glassOpacity: Int = 49,
+    val glassBlurPx: Int = 20,
+    val backgroundBlurPx: Int = 0,
+    val navLabels: Boolean = true,
+)
 
 internal enum class WelcomeGateState { LOADING, SHOW_WIZARD, SHOW_APP }
 
@@ -151,12 +167,46 @@ class Preferences internal constructor(
     }
 
     val appearance: Flow<Appearance> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> appearanceOf(values) }
+    val playerCustomization: Flow<PlayerCustomizationState> =
+        shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> playerCustomizationOf(values) }
+    val miniPlayerConfig: Flow<MiniPlayerConfig> =
+        shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> miniPlayerConfigOf(values) }
+    internal val gestureSettings: Flow<GestureSettings> =
+        shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> gestureSettingsOf(values) }
+
+    internal suspend fun setGesture(slot: GestureSlot, action: GestureAction) {
+        write { values -> values[GESTURE_BINDINGS] = gestureSettingsOf(values).withAction(slot, action).encode() }
+    }
+
+    internal suspend fun resetGestures() { write { values -> values.remove(GESTURE_BINDINGS) } }
+
+    private fun gestureSettingsOf(values: Preferences): GestureSettings =
+        GestureSettings.decode(values.stringOf(PreferenceFile.SETTINGS, GESTURE_BINDINGS))
+
+    internal val lyricsTranslationSettings: Flow<LyricsTranslationSettings> =
+        shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> lyricsTranslationSettingsOf(values) }
+
+    internal suspend fun updateLyricsTranslationSettings(transform: (LyricsTranslationSettings) -> LyricsTranslationSettings) {
+        write { values -> values[LYRICS_TRANSLATION] = transform(lyricsTranslationSettingsOf(values)).encode() }
+    }
+
+    private fun lyricsTranslationSettingsOf(values: Preferences): LyricsTranslationSettings =
+        LyricsTranslationSettings.decode(values.stringOf(PreferenceFile.SETTINGS, LYRICS_TRANSLATION))
     val profile: Flow<UserProfile> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> profileOf(values) }
+    val waveSettings: Flow<WaveSettings> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values -> waveSettingsOf(values) }
     val favoriteArtists: Flow<List<String>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
         normalizeFavoriteArtists(values.stringOf(PreferenceFile.SETTINGS, FAVORITE_ARTISTS).orEmpty().lines())
     }
+    val tasteArtistFrequencies: Flow<Map<String, ArtistTasteFrequency>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
+        decodeArtistTasteFrequencies(values.stringOf(PreferenceFile.SETTINGS, TASTE_ARTIST_FREQUENCY).orEmpty())
+    }
     val searchHistory: Flow<List<String>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
         PreferenceValues.decodeSearchHistory(values.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty())
+    }
+
+    /** The typed history (queries and opened entities) behind [searchHistory], newest first. */
+    val searchEntries: Flow<List<SearchHistoryEntry>> = shared(settingsData, settingsValues, PreferenceFile.SETTINGS) { values ->
+        PreferenceValues.decodeSearchHistoryEntries(values.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty())
     }
 
     /**
@@ -173,7 +223,7 @@ class Preferences internal constructor(
     val pendingResets: StateFlow<List<PreferenceReset>> = resets.pendingAll
 
     suspend fun mode(mode: String) {
-        require(mode in listOf("dark", "light"))
+        require(mode in PreferenceValues.modes)
         write { it[MODE] = mode }
     }
 
@@ -197,14 +247,16 @@ class Preferences internal constructor(
         }
     }
 
-    /** An explicit selection in Settings keeps the current dark/light theme and updates its accent. */
+    /** An explicit selection in Settings keeps the current dark/light/system theme and updates its accent. */
     suspend fun accent(value: String, systemDark: Boolean? = null) {
         require(value in PreferenceValues.accents)
         write { values ->
             values[ACCENT] = value
             if (systemDark != null) {
                 val mode = values.stringOf(PreferenceFile.SETTINGS, MODE)
-                values[MODE] = if (mode == "light") "light" else "dark"
+                if (mode !in PreferenceValues.modes) {
+                    values[MODE] = "dark"
+                }
             }
         }
     }
@@ -214,6 +266,133 @@ class Preferences internal constructor(
     suspend fun lyricsAutoScroll(value: Boolean) { write { it[LYRICS_FOLLOW] = value } }
 
     suspend fun reduceMotion(value: Boolean) { write { it[REDUCE_MOTION] = value } }
+
+    suspend fun tabStyle(value: String) {
+        require(value in PreferenceValues.tabStyles)
+        write { it[TAB_STYLE] = value }
+    }
+
+    suspend fun showPlatforms(value: Boolean) { write { it[SHOW_PLATFORMS] = value } }
+
+    suspend fun navLabels(value: Boolean) { write { it[NAV_LABELS] = value } }
+
+    suspend fun fontFamily(value: String) {
+        require(value in PreferenceValues.fontFamilies)
+        write { it[FONT_FAMILY] = value }
+    }
+
+    suspend fun fontSizeSp(value: Int) {
+        write { it[FONT_SIZE_SP] = value.coerceIn(PreferenceValues.MIN_FONT_SIZE_SP, PreferenceValues.MAX_FONT_SIZE_SP) }
+    }
+
+    suspend fun glassTier(value: String) {
+        require(value in PreferenceValues.glassTiers)
+        write { it[GLASS_TIER] = value }
+    }
+
+    suspend fun glassOpacity(value: Int) {
+        write { it[GLASS_OPACITY] = value.coerceIn(PreferenceValues.MIN_GLASS_OPACITY, PreferenceValues.MAX_GLASS_OPACITY) }
+    }
+
+    suspend fun glassBlurPx(value: Int) {
+        write { it[GLASS_BLUR_PX] = value.coerceIn(PreferenceValues.MIN_BLUR_PX, PreferenceValues.MAX_BLUR_PX) }
+    }
+
+    suspend fun backgroundBlurPx(value: Int) {
+        write { it[BACKGROUND_BLUR_PX] = value.coerceIn(PreferenceValues.MIN_BLUR_PX, PreferenceValues.MAX_BLUR_PX) }
+    }
+
+    suspend fun resetAppearance() {
+        write { values ->
+            values.remove(MODE)
+            values.remove(ACCENT)
+            values.remove(TAB_STYLE)
+            values.remove(SHOW_PLATFORMS)
+            values.remove(NAV_LABELS)
+            values.remove(FONT_FAMILY)
+            values.remove(FONT_SIZE_SP)
+            values.remove(GLASS)
+            values.remove(GLASS_TIER)
+            values.remove(GLASS_OPACITY)
+            values.remove(GLASS_BLUR_PX)
+            values.remove(BACKGROUND_BLUR_PX)
+            values.remove(BACKGROUND)
+            values.remove(REDUCE_MOTION)
+            values.remove(OFFLINE)
+        }
+    }
+
+    suspend fun playerStyle(value: PlayerStyle) {
+        write { it[PLAYER_STYLE] = value.storageKey }
+    }
+
+    suspend fun playerBackgroundStyle(value: PlayerBackgroundStyle) {
+        write { it[PLAYER_BACKGROUND] = value.storageKey }
+    }
+
+    suspend fun playerQueueStyle(value: PlayerQueueStyle) {
+        write { it[PLAYER_QUEUE_STYLE] = value.storageKey }
+    }
+
+    suspend fun playerTitleAlignment(value: PlayerTitleAlignment) {
+        write { it[PLAYER_TITLE_ALIGN] = value.storageKey }
+    }
+
+    suspend fun playerSeekBarStyle(value: PlayerSeekBarStyle) {
+        write { it[PLAYER_SEEK_BAR_STYLE] = value.storageKey }
+    }
+
+    suspend fun playerPlayButtonShape(value: PlayerPlayButtonShape) {
+        write { it[PLAYER_PLAY_BUTTON_SHAPE] = value.storageKey }
+    }
+
+    suspend fun playerCoverInCover(value: Boolean) {
+        write { it[PLAYER_COVER_IN_COVER] = value }
+    }
+
+    suspend fun updatePlayerCustomization(transform: (PlayerCustomizationState) -> PlayerCustomizationState) {
+        write { values ->
+            val updated = transform(playerCustomizationOf(values))
+            values[PLAYER_STYLE] = updated.style.storageKey
+            values[PLAYER_BACKGROUND] = updated.backgroundStyle.storageKey
+            values[PLAYER_QUEUE_STYLE] = updated.queueStyle.storageKey
+            values[PLAYER_TITLE_ALIGN] = updated.titleAlignment.storageKey
+            values[PLAYER_SEEK_BAR_STYLE] = updated.seekBarStyle.storageKey
+            values[PLAYER_PLAY_BUTTON_SHAPE] = updated.playButtonShape.storageKey
+            values[PLAYER_COVER_IN_COVER] = updated.coverInCover
+        }
+    }
+
+    suspend fun miniPlayerStyle(value: MiniPlayerStyle) {
+        write { it[MINI_PLAYER_STYLE] = value.storageKey }
+    }
+
+    suspend fun miniPlayerBackground(value: MiniPlayerBackground) {
+        write { it[MINI_PLAYER_BACKGROUND] = value.storageKey }
+    }
+
+    suspend fun miniPlayerCoverShape(value: MiniPlayerCoverShape) {
+        write { it[MINI_PLAYER_COVER_SHAPE] = value.storageKey }
+    }
+
+    suspend fun miniPlayerCornerRadius(value: MiniPlayerCornerRadius) {
+        write { it[MINI_PLAYER_CORNER_RADIUS] = value.storageKey }
+    }
+
+    suspend fun miniPlayerProgressIndicator(value: MiniPlayerProgressIndicator) {
+        write { it[MINI_PLAYER_PROGRESS_INDICATOR] = value.storageKey }
+    }
+
+    suspend fun updateMiniPlayerConfig(transform: (MiniPlayerConfig) -> MiniPlayerConfig) {
+        write { values ->
+            val updated = transform(miniPlayerConfigOf(values))
+            values[MINI_PLAYER_STYLE] = updated.style.storageKey
+            values[MINI_PLAYER_BACKGROUND] = updated.background.storageKey
+            values[MINI_PLAYER_COVER_SHAPE] = updated.coverShape.storageKey
+            values[MINI_PLAYER_CORNER_RADIUS] = updated.cornerRadius.storageKey
+            values[MINI_PLAYER_PROGRESS_INDICATOR] = updated.progressIndicator.storageKey
+        }
+    }
 
     /** The authored kit ("branded") keeps the stock look ("classic") opt-in and default. */
 
@@ -232,15 +411,28 @@ class Preferences internal constructor(
     }
 
     internal suspend fun applyWelcomeSetup(
-        appearance: Appearance, name: String, artists: List<String>, scan: Boolean, playlistRequest: String?,
+        appearance: Appearance,
+        name: String,
+        artists: List<String>,
+        scan: Boolean,
+        playlistRequest: String?,
+        miniPlayer: MiniPlayerConfig? = null,
     ) {
         write { values ->
-            values[MODE] = appearance.mode
-            values[ACCENT] = appearance.accent
+            if (appearance.mode in PreferenceValues.modes) values[MODE] = appearance.mode
+            if (appearance.accent in PreferenceValues.accents) values[ACCENT] = appearance.accent
+            if (appearance.tabStyle in PreferenceValues.tabStyles) values[TAB_STYLE] = appearance.tabStyle
             values[GLASS] = appearance.glass
             values[BACKGROUND] = appearance.background
             values[LYRICS_FOLLOW] = appearance.lyricsAutoScroll
             values[REDUCE_MOTION] = appearance.reduceMotion
+            miniPlayer?.let { mp ->
+                values[MINI_PLAYER_STYLE] = mp.style.storageKey
+                values[MINI_PLAYER_BACKGROUND] = mp.background.storageKey
+                values[MINI_PLAYER_COVER_SHAPE] = mp.coverShape.storageKey
+                values[MINI_PLAYER_CORNER_RADIUS] = mp.cornerRadius.storageKey
+                values[MINI_PLAYER_PROGRESS_INDICATOR] = mp.progressIndicator.storageKey
+            }
             if (name.isNotBlank()) values[NAME] = PreferenceValues.profile(name, "").name
             values[FAVORITE_ARTISTS] = normalizeFavoriteArtists(artists).joinToString("\n")
             if (scan) values[PENDING_SCAN] = UUID.randomUUID().toString()
@@ -282,21 +474,94 @@ class Preferences internal constructor(
      */
     suspend fun removeAvatar() { avatar("") }
 
+    /**
+     * Records a submitted query on top of the typed store: the QUERY entry
+     * moves to the front and every entity entry is preserved. A query the
+     * legacy history would have refused (blank, or with a control character)
+     * writes nothing.
+     */
     suspend fun rememberSearch(query: String) {
+        val entry = SearchHistoryEntry.query(query) ?: return
         write {
-            it[SEARCH_HISTORY] = PreferenceValues.encodeSearchHistory(
-                PreferenceValues.rememberSearch(PreferenceValues.decodeSearchHistory(it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty()), query))
+            it[SEARCH_HISTORY] = PreferenceValues.encodeSearchHistoryEntries(
+                PreferenceValues.rememberSearchEntry(
+                    PreferenceValues.decodeSearchHistoryEntries(it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty()),
+                    entry, entry.lastUsedAt))
         }
     }
 
+    /** Upserts [entry] (a reopened or newly selected entity), refreshing its timestamp to now. */
+    suspend fun rememberSearchEntry(entry: SearchHistoryEntry) {
+        val now = System.currentTimeMillis()
+        write {
+            val current = PreferenceValues.decodeSearchHistoryEntries(
+                it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty())
+            val next = PreferenceValues.rememberSearchEntry(current, entry, now)
+            if (next.isEmpty()) it.remove(SEARCH_HISTORY) else it[SEARCH_HISTORY] =
+                PreferenceValues.encodeSearchHistoryEntries(next)
+        }
+    }
+
+    /** Removes the entry with the same identity as [entry]. */
+    suspend fun removeSearchEntry(entry: SearchHistoryEntry) {
+        removeSearchEntry(entry.sanitizedEntry().dedupKey())
+    }
+
+    /** Removes the entry with [key] ([SearchHistoryEntry.dedupKey]); a blank key removes nothing. */
+    suspend fun removeSearchEntry(key: String) {
+        if (key.isBlank()) return
+        write {
+            val next = PreferenceValues.removeSearchEntry(
+                PreferenceValues.decodeSearchHistoryEntries(it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty()),
+                key)
+            if (next.isEmpty()) it.remove(SEARCH_HISTORY) else it[SEARCH_HISTORY] =
+                PreferenceValues.encodeSearchHistoryEntries(next)
+        }
+    }
+
+    /** Removes only the QUERY entry with [query]'s text (Settings compatibility); entities stay. */
     suspend fun removeSearch(query: String) {
         write {
-            it[SEARCH_HISTORY] = PreferenceValues.encodeSearchHistory(
-                PreferenceValues.decodeSearchHistory(it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty()).filterNot { value -> value.equals(query, true) })
+            val next = PreferenceValues.removeSearchQuery(
+                PreferenceValues.decodeSearchHistoryEntries(it.stringOf(PreferenceFile.SETTINGS, SEARCH_HISTORY).orEmpty()),
+                query)
+            if (next.isEmpty()) it.remove(SEARCH_HISTORY) else it[SEARCH_HISTORY] =
+                PreferenceValues.encodeSearchHistoryEntries(next)
         }
     }
 
     suspend fun clearSearchHistory() { write { it.remove(SEARCH_HISTORY) } }
+
+    suspend fun setArtistTasteFrequency(artistKey: String, frequency: ArtistTasteFrequency) {
+        val key = artistKey.trim()
+        if (key.isEmpty()) return
+        write { values ->
+            val current = decodeArtistTasteFrequencies(
+                values.stringOf(PreferenceFile.SETTINGS, TASTE_ARTIST_FREQUENCY).orEmpty(),
+            ).toMutableMap()
+            if (frequency == ArtistTasteFrequency.MEDIUM) current.remove(key) else current[key] = frequency
+            if (current.isEmpty()) values.remove(TASTE_ARTIST_FREQUENCY)
+            else values[TASTE_ARTIST_FREQUENCY] = encodeArtistTasteFrequencies(current)
+        }
+    }
+
+    suspend fun setWaveMode(mode: WaveMode) {
+        write { it[WAVE_MODE] = mode.storageKey }
+    }
+
+    suspend fun setWaveMood(mood: WaveMood) {
+        write { it[WAVE_MOOD] = mood.storageKey }
+    }
+
+    suspend fun updateWaveSettings(transform: (WaveSettings) -> WaveSettings) {
+        write { values ->
+            val updated = transform(waveSettingsOf(values))
+            values[WAVE_MODE] = updated.mode.storageKey
+            values[WAVE_MOOD] = updated.mood.storageKey
+        }
+    }
+
+    suspend fun clearArtistTasteFrequencies() { write { it.remove(TASTE_ARTIST_FREQUENCY) } }
 
     /**
      * The queue snapshot; the legacy key is still read, for an older install.
@@ -523,6 +788,9 @@ class Preferences internal constructor(
     private fun Preferences.booleanOf(file: PreferenceFile, key: Preferences.Key<Boolean>): Boolean? =
         valueOrNull(key) { markMismatch(file, key) }
 
+    private fun Preferences.intOf(file: PreferenceFile, key: Preferences.Key<Int>): Int? =
+        valueOrNull(key) { markMismatch(file, key) }
+
     /** Remembers that a key of a file holds a value of another type. */
     private fun markMismatch(file: PreferenceFile, key: Preferences.Key<*>) {
         synchronized(lock) { mismatched.getOrPut(file) { mutableSetOf() }.add(key) }
@@ -554,18 +822,57 @@ class Preferences internal constructor(
     }
 
     private fun appearanceOf(values: Preferences) = Appearance(
-        if (values.stringOf(PreferenceFile.SETTINGS, MODE) == "light") "light" else "dark",
-        values.booleanOf(PreferenceFile.SETTINGS, GLASS) ?: true,
-        values.booleanOf(PreferenceFile.SETTINGS, OFFLINE) ?: false,
-        values.stringOf(PreferenceFile.SETTINGS, ACCENT)?.takeIf { value -> value in PreferenceValues.accents } ?: "cyan",
-        values.booleanOf(PreferenceFile.SETTINGS, BACKGROUND) ?: true,
-        values.booleanOf(PreferenceFile.SETTINGS, LYRICS_FOLLOW) ?: true,
-        values.booleanOf(PreferenceFile.SETTINGS, REDUCE_MOTION) ?: false)
+        mode = values.stringOf(PreferenceFile.SETTINGS, MODE)?.takeIf { it in PreferenceValues.modes } ?: "dark",
+        glass = values.booleanOf(PreferenceFile.SETTINGS, GLASS) ?: true,
+        offline = values.booleanOf(PreferenceFile.SETTINGS, OFFLINE) ?: false,
+        accent = values.stringOf(PreferenceFile.SETTINGS, ACCENT)?.takeIf { value -> value in PreferenceValues.accents } ?: "cyan",
+        background = values.booleanOf(PreferenceFile.SETTINGS, BACKGROUND) ?: true,
+        lyricsAutoScroll = values.booleanOf(PreferenceFile.SETTINGS, LYRICS_FOLLOW) ?: true,
+        reduceMotion = values.booleanOf(PreferenceFile.SETTINGS, REDUCE_MOTION) ?: false,
+        tabStyle = values.stringOf(PreferenceFile.SETTINGS, TAB_STYLE)?.takeIf { it in PreferenceValues.tabStyles } ?: "floating",
+        showPlatforms = values.booleanOf(PreferenceFile.SETTINGS, SHOW_PLATFORMS) ?: true,
+        fontFamily = values.stringOf(PreferenceFile.SETTINGS, FONT_FAMILY)?.takeIf { it in PreferenceValues.fontFamilies } ?: "default",
+        fontSizeSp = (values.intOf(PreferenceFile.SETTINGS, FONT_SIZE_SP) ?: 16)
+            .coerceIn(PreferenceValues.MIN_FONT_SIZE_SP, PreferenceValues.MAX_FONT_SIZE_SP),
+        glassTier = values.stringOf(PreferenceFile.SETTINGS, GLASS_TIER)?.takeIf { it in PreferenceValues.glassTiers } ?: "balanced",
+        glassOpacity = (values.intOf(PreferenceFile.SETTINGS, GLASS_OPACITY) ?: 49)
+            .coerceIn(PreferenceValues.MIN_GLASS_OPACITY, PreferenceValues.MAX_GLASS_OPACITY),
+        glassBlurPx = (values.intOf(PreferenceFile.SETTINGS, GLASS_BLUR_PX) ?: 20)
+            .coerceIn(PreferenceValues.MIN_BLUR_PX, PreferenceValues.MAX_BLUR_PX),
+        backgroundBlurPx = (values.intOf(PreferenceFile.SETTINGS, BACKGROUND_BLUR_PX) ?: 0)
+            .coerceIn(PreferenceValues.MIN_BLUR_PX, PreferenceValues.MAX_BLUR_PX),
+        navLabels = values.booleanOf(PreferenceFile.SETTINGS, NAV_LABELS) ?: true,
+    )
+
+    private fun playerCustomizationOf(values: Preferences) = PlayerCustomizationState(
+        style = PlayerStyle.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_STYLE)),
+        backgroundStyle = PlayerBackgroundStyle.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_BACKGROUND)),
+        queueStyle = PlayerQueueStyle.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_QUEUE_STYLE)),
+        titleAlignment = PlayerTitleAlignment.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_TITLE_ALIGN)),
+        seekBarStyle = PlayerSeekBarStyle.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_SEEK_BAR_STYLE)),
+        playButtonShape = PlayerPlayButtonShape.fromKey(values.stringOf(PreferenceFile.SETTINGS, PLAYER_PLAY_BUTTON_SHAPE)),
+        coverInCover = values.booleanOf(PreferenceFile.SETTINGS, PLAYER_COVER_IN_COVER) ?: false,
+    )
+
+    private fun miniPlayerConfigOf(values: Preferences) = MiniPlayerConfig(
+        style = MiniPlayerStyle.fromKey(values.stringOf(PreferenceFile.SETTINGS, MINI_PLAYER_STYLE)),
+        background = MiniPlayerBackground.fromKey(values.stringOf(PreferenceFile.SETTINGS, MINI_PLAYER_BACKGROUND)),
+        coverShape = MiniPlayerCoverShape.fromKey(values.stringOf(PreferenceFile.SETTINGS, MINI_PLAYER_COVER_SHAPE)),
+        cornerRadius = MiniPlayerCornerRadius.fromKey(values.stringOf(PreferenceFile.SETTINGS, MINI_PLAYER_CORNER_RADIUS)),
+        progressIndicator = MiniPlayerProgressIndicator.fromKey(
+            values.stringOf(PreferenceFile.SETTINGS, MINI_PLAYER_PROGRESS_INDICATOR),
+        ),
+    )
 
     private fun profileOf(values: Preferences) = UserProfile(
         values.stringOf(PreferenceFile.SETTINGS, NAME) ?: "Моя музыка",
         values.stringOf(PreferenceFile.SETTINGS, BIO) ?: "Слушаю музыку, живу моментом",
         values.stringOf(PreferenceFile.SETTINGS, AVATAR).orEmpty())
+
+    private fun waveSettingsOf(values: Preferences) = WaveSettings(
+        mode = WaveMode.fromKey(values.stringOf(PreferenceFile.SETTINGS, WAVE_MODE)),
+        mood = WaveMood.fromKey(values.stringOf(PreferenceFile.SETTINGS, WAVE_MOOD)),
+    )
 
     companion object {
         private val MODE = stringPreferencesKey("mode")
@@ -585,9 +892,35 @@ class Preferences internal constructor(
         private val LOCAL_EXCLUSIONS = stringPreferencesKey("local_scan_exclusions_v1")
         private val WELCOME_DONE = booleanPreferencesKey("welcome_done_v1")
         private val REDUCE_MOTION = booleanPreferencesKey("reduce_motion_v1")
+        private val TAB_STYLE = stringPreferencesKey("tab_style_v1")
+        private val SHOW_PLATFORMS = booleanPreferencesKey("show_platforms_v1")
+        private val NAV_LABELS = booleanPreferencesKey("nav_labels_v1")
+        private val FONT_FAMILY = stringPreferencesKey("font_family_v1")
+        private val FONT_SIZE_SP = intPreferencesKey("font_size_sp_v1")
+        private val GLASS_TIER = stringPreferencesKey("glass_tier_v1")
+        private val GLASS_OPACITY = intPreferencesKey("glass_opacity_v1")
+        private val GLASS_BLUR_PX = intPreferencesKey("glass_blur_px_v1")
+        private val BACKGROUND_BLUR_PX = intPreferencesKey("background_blur_px_v1")
+        private val PLAYER_STYLE = stringPreferencesKey("player_style_v1")
+        private val PLAYER_BACKGROUND = stringPreferencesKey("player_background_v1")
+        private val PLAYER_QUEUE_STYLE = stringPreferencesKey("player_queue_style_v1")
+        private val PLAYER_TITLE_ALIGN = stringPreferencesKey("player_title_align_v1")
+        private val PLAYER_SEEK_BAR_STYLE = stringPreferencesKey("player_seek_bar_style_v1")
+        private val PLAYER_PLAY_BUTTON_SHAPE = stringPreferencesKey("player_play_button_shape_v1")
+        private val PLAYER_COVER_IN_COVER = booleanPreferencesKey("player_cover_in_cover_v1")
+        private val MINI_PLAYER_STYLE = stringPreferencesKey("mini_player_style_v1")
+        private val MINI_PLAYER_BACKGROUND = stringPreferencesKey("mini_player_background_v1")
+        private val MINI_PLAYER_COVER_SHAPE = stringPreferencesKey("mini_player_cover_shape_v1")
+        private val MINI_PLAYER_CORNER_RADIUS = stringPreferencesKey("mini_player_corner_radius_v1")
+        private val MINI_PLAYER_PROGRESS_INDICATOR = stringPreferencesKey("mini_player_progress_indicator_v1")
+        private val GESTURE_BINDINGS = stringPreferencesKey("gesture_bindings_v1")
+        private val LYRICS_TRANSLATION = stringPreferencesKey("lyrics_translation_v1")
         private val FAVORITE_ARTISTS = stringPreferencesKey("favorite_artists_v1")
+        private val TASTE_ARTIST_FREQUENCY = stringPreferencesKey("taste_artist_frequency_v1")
         private val PENDING_SCAN = stringPreferencesKey("welcome_scan_v1")
         private val PENDING_PLAYLIST = stringPreferencesKey("welcome_playlist_v1")
+        private val WAVE_MODE = stringPreferencesKey("wave_mode_v1")
+        private val WAVE_MOOD = stringPreferencesKey("wave_mood_v1")
         private val legacyWelcomeKeys = setOf(MODE, ACCENT, GLASS, OFFLINE, BACKGROUND, LYRICS_FOLLOW,
             NAME, BIO, AVATAR, SEARCH_HISTORY, LOCAL_EXCLUSIONS, QUEUE, QUEUE_V2, LEGACY_LIBRARY_ID)
     }

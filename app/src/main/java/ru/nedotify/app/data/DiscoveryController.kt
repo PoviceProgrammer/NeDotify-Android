@@ -28,6 +28,12 @@ data class DiscoveryState(
     val description: String = "",
     val dailyMixes: List<DailyMix> = emptyList(),
     val basis: RecommendationBasis = RecommendationBasis.LISTENING,
+    val forYouCollections: List<HomeCollection> = emptyList(),
+    val discoveries: List<HomeDiscoveryItem> = emptyList(),
+    val newReleases: List<HomeReleaseItem> = emptyList(),
+    val isColdStart: Boolean = false,
+    val hasPersonalizationData: Boolean = false,
+    val backgroundRefreshing: Boolean = false,
 ) {
     val title: String get() = basis.title
 }
@@ -74,17 +80,30 @@ internal class RecommendationLoader(
         requestedDay = day
         load?.cancel()
         load = scope.launch {
-            output.value = output.value.copy(loading = true, error = null)
+            val alreadyLoaded = output.value.tracks.isNotEmpty() || output.value.forYouCollections.isNotEmpty()
+            output.value = output.value.copy(
+                loading = true,
+                error = null,
+                backgroundRefreshing = alreadyLoaded,
+            )
             try {
-                if (output.value.tracks.isEmpty()) cached()?.let { output.value = it.copy(loading = true) }
+                if (!alreadyLoaded) {
+                    cached()?.let {
+                        output.value = it.copy(loading = true, backgroundRefreshing = true)
+                    }
+                }
                 val next = fetch()
                 currentCoroutineContext().ensureActive()
-                output.value = next
+                output.value = next.copy(loading = false, backgroundRefreshing = false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
-                output.value = output.value.copy(loading = false, error = error.message ?: "Не удалось составить подборку")
+                output.value = output.value.copy(
+                    loading = false,
+                    backgroundRefreshing = false,
+                    error = error.message ?: "Не удалось составить подборку",
+                )
             }
         }
     }

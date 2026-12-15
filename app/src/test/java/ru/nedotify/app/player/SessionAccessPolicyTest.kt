@@ -151,7 +151,7 @@ class SessionAccessPolicyTest {
 
     @Test
     fun `custom commands are restricted to in-app controllers with non-blank track ids`() {
-        for (action in listOf(DETACH_OFFLINE_ACTION, REMOVE_TRACK_ACTION, PLAY_NEXT_ACTION)) {
+        for (action in listOf(DETACH_OFFLINE_ACTION, REMOVE_TRACK_ACTION, PLAY_NEXT_ACTION, ADD_TO_QUEUE_ACTION, REMOVE_QUEUE_ROW_ACTION)) {
             assertEquals(
                 CustomCommandDecision.Allowed(action, "soundcloud:123"),
                 SessionAccessPolicy.authorizeCustomCommand(SessionCallerTrust.IN_APP, action, " soundcloud:123 "),
@@ -173,6 +173,10 @@ class SessionAccessPolicyTest {
                 SessionAccessPolicy.authorizeCustomCommand(SessionCallerTrust.UNTRUSTED, action, "soundcloud:123"),
             )
         }
+        assertEquals(CustomCommandDecision.Allowed(UNDO_QUEUE_ROW_ACTION, ""),
+            SessionAccessPolicy.authorizeCustomCommand(SessionCallerTrust.IN_APP, UNDO_QUEUE_ROW_ACTION, null))
+        assertEquals(CustomCommandDecision.Denied(SessionError.ERROR_PERMISSION_DENIED),
+            SessionAccessPolicy.authorizeCustomCommand(SessionCallerTrust.TRUSTED_EXTERNAL, UNDO_QUEUE_ROW_ACTION, null))
         assertEquals(
             CustomCommandDecision.Unsupported,
             SessionAccessPolicy.authorizeCustomCommand(SessionCallerTrust.IN_APP, "com.evil.UNKNOWN", "soundcloud:123"),

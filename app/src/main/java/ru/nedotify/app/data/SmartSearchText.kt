@@ -262,7 +262,14 @@ internal object SmartSearchText {
         val cluster = letters.split(*vowels.toCharArray()).maxOf(String::length)
         val balance = vowelCount.toDouble() / letters.length
         val startsWithSign = cyrillic && letters.first() in "ъьы"
+        // A 3-consonant cluster is already implausible in both scripts,
+        // while real words in either layout rarely exceed it outside
+        // position-stable clusters the other side of the repair cannot beat.
+        // A Latin word whose only vowel is 'y' ("rbyj", cluster "rb"+"j"
+        // around it) is likewise implausible as typed English.
+        val yOnlyVowel = !cyrillic && vowelCount == 1 && 'y' in letters
         return (if (balance in 0.24..0.7) 3 else 0) -
-            (if (cluster >= 4) 2 else 0) - (if (startsWithSign) 3 else 0)
+            (if (cluster >= 3) 2 else 0) - (if (startsWithSign) 3 else 0) -
+            (if (yOnlyVowel) 2 else 0)
     }
 }

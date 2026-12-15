@@ -4,8 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.audiofx.Virtualizer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -39,10 +43,13 @@ internal class DualDeckPlayer(
     private var activeSlot=0
     val active:ExoPlayer get()=decks[activeSlot]
     private val standby:ExoPlayer get()=decks[1-activeSlot]
-    private val effects=AsyncAudioEffectsController {applyVolumes()}
+    private val effects=AsyncAudioEffectsController(virtualizerModes = ::mediaVirtualizerModes) {applyVolumes()}
     private val manager=appContext.getSystemService(AudioManager::class.java)
     private val focusState=PlaybackFocusState()
     private var userVolume=1f
+    private var sleepGain = 1f
+    private var sleepAtTrackEnd = false
+    var onSleepTrackEnd: () -> Unit = {}
     private var unmutedVolume=1f
     private var ducked=false
     private var settings=AudioSettings()
@@ -58,9 +65,12 @@ internal class DualDeckPlayer(
     private var closed=false
     private var suppressError=false
     private var preservingAppend=false
+    private var refreshQueuedStreams=false
     fun suppressPlaybackError(value:Boolean) {suppressError=value;invalidateState()}
     var isHandover=false
         private set
+    /** The next boundary is already prepared on the standby deck (or handing over right now). */
+    val isTransitioning:Boolean get()=!closed && (targetIndex!=C.INDEX_UNSET || isHandover)
     var onHandover:(String)->Unit={}
     /** A real user action: it supersedes the running restore/autoplay/refresh requests. */
     var onUserInteraction:()->Unit={}
@@ -75,6 +85,10 @@ internal class DualDeckPlayer(
     var onQueueInstalled:(List<MediaItem>)->Unit={}
     var onQueueMediaSelected:()->Unit={}
     var onQueueMutation:()->Unit={}
+    var onManualWaveEdit:(moved:List<MediaItem>, removed:List<MediaItem>)->Unit={_,_->}
+
+    private fun editedRange(from: Int, to: Int) = (from.coerceAtLeast(0) until minOf(to, active.mediaItemCount))
+        .map(active::getMediaItemAt)
     /**
      * The gate's decision for the play that is executed now: the refusal reason,
      * or null when the play may start. The gate consumes the play, so the
@@ -97,10 +111,32 @@ internal class DualDeckPlayer(
                 pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
         }
     }
+    private val outputDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+            if (addedDevices.any(AudioDeviceInfo::isSink)) effects.refreshOutput()
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            if (removedDevices.any(AudioDeviceInfo::isSink)) effects.refreshOutput()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun mediaVirtualizerModes(): Set<Int> {
+        if (Build.VERSION.SDK_INT < 33) return emptySet()
+        return runCatching { manager.getAudioDevicesForAttributes(focusRequest.audioAttributes).mapNotNull { device ->
+            when (device.type) {
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLE_HEADSET -> Virtualizer.VIRTUALIZATION_MODE_BINAURAL
+                else -> null
+            }
+        }.toSet() }.getOrDefault(emptySet())
+    }
     private val tick:Job
     private val polling=MutableStateFlow(false)
     private fun needsPolling()=!closed && (fadeDuration>0 ||
-        (focusState.canPlay && settings.crossfadeSeconds>0 && active.isPlaying))
+        (!sleepAtTrackEnd && focusState.canPlay && settings.crossfadeSeconds>0 && active.isPlaying))
 
     init {
         decks.forEachIndexed {slot,deck->
@@ -113,10 +149,13 @@ internal class DualDeckPlayer(
                     if(slot==activeSlot && !isHandover) {cancelTransition();blockedFor=null}
                 }
                 override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int) {
+                    if (slot == activeSlot && !playWhenReady && sleepAtTrackEnd &&
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) finishSleepAtTrackEnd()
                     if(slot==activeSlot && !playWhenReady && fadeDuration>0 &&
                         reason==Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)transitionRecovery.boundaryPause()
                 }
                 override fun onPlaybackStateChanged(playbackState:Int) {
+                    if (slot == activeSlot && playbackState == Player.STATE_ENDED && sleepAtTrackEnd) finishSleepAtTrackEnd()
                     if(slot==activeSlot && playbackState==Player.STATE_ENDED && fadeDuration==0L && !settings.autoplay)
                         finishIfEnded()
                 }
@@ -137,6 +176,7 @@ internal class DualDeckPlayer(
         }
         ContextCompat.registerReceiver(appContext,noisyReceiver,
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_NOT_EXPORTED)
+        manager.registerAudioDeviceCallback(outputDeviceCallback, Handler(Looper.getMainLooper()))
         tick=scope.launch {
             polling.collectLatest {enabled->if(enabled) {
                 while(isActive && needsPolling()) {
@@ -150,10 +190,42 @@ internal class DualDeckPlayer(
 
     fun configure(value:AudioSettings) {
         val normalized=value.normalized()
-        if(normalized.crossfadeSeconds!=settings.crossfadeSeconds)cancelTransition()
-        settings=normalized;effects.configure(normalized);applyVolumes()
+        if (normalized.tools.playbackRate != settings.tools.playbackRate || normalized.tools.playbackPitch != settings.tools.playbackPitch) {
+            val parameters = PlaybackParameters(normalized.tools.playbackRate, normalized.tools.playbackPitch)
+            active.playbackParameters = parameters
+            standby.playbackParameters = parameters
+        }
+        val crossfadeChanged = normalized.crossfadeSeconds != settings.crossfadeSeconds
+        refreshQueuedStreams = refreshQueuedStreams || normalized.quality != settings.quality
+        settings=normalized
+        if (crossfadeChanged || (refreshQueuedStreams && fadeDuration == 0L && targetIndex != C.INDEX_UNSET)) {
+            cancelTransition()
+        } else {
+            refreshPreparedStreams()
+        }
+        effects.configure(normalized);applyVolumes()
         if(!normalized.autoplay)finishIfEnded()
         polling.value=needsPolling()
+    }
+
+    fun setSleepAtTrackEnd(enabled: Boolean) {
+        if (closed || sleepAtTrackEnd == enabled) return
+        sleepAtTrackEnd = enabled
+        if (enabled) cancelTransition(resumeBoundary = false)
+        else active.pauseAtEndOfMediaItems = fadeDuration > 0L
+        polling.value = needsPolling()
+    }
+
+    fun setSleepGain(value: Float) {
+        if (closed) return
+        sleepGain = value
+        applyVolumes()
+    }
+
+    private fun finishSleepAtTrackEnd() {
+        sleepAtTrackEnd = false
+        pauseForReason(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
+        onSleepTrackEnd()
     }
     /** A service-owned append does not change the current or prepared successor. */
     fun appendMediaItems(items:List<MediaItem>) {
@@ -171,6 +243,13 @@ internal class DualDeckPlayer(
         } finally {preservingAppend=false}
     }
 
+    fun restoreQueueRow(index: Int, item: MediaItem, order: IntArray?) {
+        addMediaItem(index, item)
+        if (order != null && active.shuffleModeEnabled && order.size == active.mediaItemCount) {
+            active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, 0L))
+        }
+    }
+
     fun trimWaveHistory(keep: Int) {
         val count = active.currentMediaItemIndex - keep
         if (count <= 0 || targetIndex != C.INDEX_UNSET || isHandover) return
@@ -180,6 +259,36 @@ internal class DualDeckPlayer(
             active.removeMediaItems(0, count)
             if (synchronized) standby.removeMediaItems(0, count)
         } finally { preservingAppend = false }
+    }
+
+    /** Synchronous on the player thread. Neither deck seeks, prepares or resets its fade clock. */
+    fun replaceUpcoming(
+        from: Int,
+        expected: List<MediaItem>,
+        items: List<MediaItem>,
+        allowImmediateNext: Boolean = false,
+    ): Boolean {
+        val minFrom = if (allowImmediateNext && targetIndex == C.INDEX_UNSET && !isTransitioning) {
+            active.currentMediaItemIndex + 1
+        } else {
+            active.currentMediaItemIndex + 2
+        }
+        if (closed || isHandover || active.shuffleModeEnabled || from < minFrom ||
+            from + expected.size != active.mediaItemCount || expected.size != items.size) return false
+        if (expected.indices.any { index ->
+                val held = active.getMediaItemAt(from + index)
+                held.mediaId != expected[index].mediaId || held.waveOccurrence() != expected[index].waveOccurrence() ||
+                    held.localConfiguration != expected[index].localConfiguration
+            }) return false
+        val mirrored = standbyCarriesSameQueue(active)
+        if (targetIndex != C.INDEX_UNSET && (!mirrored || targetIndex >= from ||
+                standby.currentMediaItemIndex >= from)) return false
+        preservingAppend = true
+        try {
+            active.replaceMediaItems(from, active.mediaItemCount, items)
+            if (mirrored) standby.replaceMediaItems(from, standby.mediaItemCount, items)
+        } finally { preservingAppend = false }
+        return true
     }
 
     /** Insert at the live cursor and keep the pending shuffle traversal in playback order. */
@@ -282,7 +391,7 @@ internal class DualDeckPlayer(
             "target" to targetId,"activePwr" to active.playWhenReady,"canPlay" to focusState.canPlay)
         fadeDuration=0;fadeStarted=0;targetIndex=C.INDEX_UNSET;targetId=null;preparedFor=null
         outgoingGain=1f;incomingGain=0f
-        active.pauseAtEndOfMediaItems=false
+        active.pauseAtEndOfMediaItems=sleepAtTrackEnd
         standby.pause();standby.stop()
         // The standby keeps its playlist so the next boundary can reuse it instead of
         // rebuilding the whole queue; a stale playlist is detected before it is reused.
@@ -291,6 +400,40 @@ internal class DualDeckPlayer(
         // in ExoPlayer's automatic pause-at-boundary state. User/focus pauses clear intent first.
         if(resume)active.play()
         effects.crossfade(false);applyVolumes()
+        refreshPreparedStreams()
+    }
+
+    /** Recreate queued remote sources lazily. Leave the playing item and any audible overlap alone. */
+    private fun refreshPreparedStreams() {
+        if (!refreshQueuedStreams || fadeDuration > 0L || isHandover) return
+        refreshQueuedStreams = false
+        val decoder = active
+        val current = decoder.currentMediaItemIndex
+        val count = decoder.mediaItemCount
+        if (current !in 0 until count) return
+        val queued = (0 until count).filter { index ->
+            index != current && decoder.getMediaItemAt(index).localConfiguration?.uri?.scheme == "nedotify"
+        }
+        if (queued.isEmpty()) return
+        val order = shuffleTraversal(decoder)
+        val wasPreserving = preservingAppend
+        preservingAppend = true
+        try {
+            // Replace ranges to keep queue indices stable and avoid one timeline event per track.
+            var start = queued.first()
+            var end = start + 1
+            for (index in queued.drop(1)) {
+                if (index != end) {
+                    decoder.replaceMediaItems(start, end, (start until end).map(decoder::getMediaItemAt))
+                    start = index
+                }
+                end = index + 1
+            }
+            decoder.replaceMediaItems(start, end, (start until end).map(decoder::getMediaItemAt))
+            if (order.size == count) decoder.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, 0L))
+            // Rebuilding this stopped playlist lazily avoids reusing a source prepared at the old quality.
+            standby.clearMediaItems()
+        } finally { preservingAppend = wasPreserving }
     }
 
     fun finishIfEnded() {
@@ -321,7 +464,7 @@ internal class DualDeckPlayer(
             if(CrossfadePolicy.shouldHandOver(progress))handover()
             return
         }
-        if(settings.crossfadeSeconds==0 || !focusState.canPlay || !current.isPlaying ||
+        if(sleepAtTrackEnd || settings.crossfadeSeconds==0 || !focusState.canPlay || !current.isPlaying ||
             current.isCurrentMediaItemLive || current.isPlayingAd || current.duration==C.TIME_UNSET) {
             if(targetIndex!=C.INDEX_UNSET)cancelTransition()
             return
@@ -375,7 +518,7 @@ internal class DualDeckPlayer(
         if(standby.repeatMode!=current.repeatMode)return false
         for(index in 0 until current.mediaItemCount) {
             val source=current.getMediaItemAt(index);val held=standby.getMediaItemAt(index)
-            if(source.mediaId!=held.mediaId)return false
+            if(source.mediaId!=held.mediaId || source.waveOccurrence()!=held.waveOccurrence())return false
             if(source.localConfiguration?.uri!=held.localConfiguration?.uri)return false
             if(source.localConfiguration?.tag!=held.localConfiguration?.tag)return false
             if(source.localConfiguration?.mimeType!=held.localConfiguration?.mimeType)return false
@@ -422,14 +565,15 @@ internal class DualDeckPlayer(
             // reused instead of rebuilt.
             outgoing.pause();outgoing.stop();outgoing.pauseAtEndOfMediaItems=false
         } finally {isHandover=false}
+        refreshPreparedStreams()
     }
 
     private fun applyVolumes() {
         // The equaliser headroom follows the platform effect state, never a published
         // UI snapshot that may be stale.
         val gain=audioOutputGain(userVolume,settings,effects.eqControlled(activeSlot),ducked)
-        active.volume=(gain*outgoingGain).coerceIn(0f,1f)
-        standby.volume=(audioOutputGain(userVolume,settings,effects.eqControlled(1-activeSlot),ducked)*incomingGain).coerceIn(0f,1f)
+        active.volume=(gain*outgoingGain*sleepGain).coerceIn(0f,1f)
+        standby.volume=(audioOutputGain(userVolume,settings,effects.eqControlled(1-activeSlot),ducked)*incomingGain*sleepGain).coerceIn(0f,1f)
     }
 
     override fun getState():State = super.getState().buildUpon()
@@ -544,11 +688,23 @@ internal class DualDeckPlayer(
         // including when resolution fails and no player mutation follows.
         runCommandResumingBoundary {super.handleAddMediaItems(index,mediaItems)}
     override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*> =
-        runCommandResumingBoundary {onQueueMutation();super.handleMoveMediaItems(fromIndex,toIndex,newIndex)}
+        runCommandResumingBoundary {
+            onQueueMutation()
+            onManualWaveEdit(editedRange(fromIndex, toIndex), emptyList())
+            super.handleMoveMediaItems(fromIndex,toIndex,newIndex)
+        }
     override fun handleReplaceMediaItems(fromIndex:Int,toIndex:Int,mediaItems:List<MediaItem>):ListenableFuture<*> =
-        runCommandResumingBoundary {onQueueMutation();super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)}
+        runCommandResumingBoundary {
+            onQueueMutation()
+            onManualWaveEdit(emptyList(), editedRange(fromIndex, toIndex))
+            super.handleReplaceMediaItems(fromIndex,toIndex,mediaItems)
+        }
     override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*> =
-        runCommandResumingBoundary {onQueueMutation();super.handleRemoveMediaItems(fromIndex,toIndex)}
+        runCommandResumingBoundary {
+            onQueueMutation()
+            onManualWaveEdit(emptyList(), editedRange(fromIndex, toIndex))
+            super.handleRemoveMediaItems(fromIndex,toIndex)
+        }
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*> =
         runCommandResumingBoundary {
             onRepeatModeCommand(repeatMode)
@@ -566,6 +722,7 @@ internal class DualDeckPlayer(
         if(!closed) {
             focusState.stop(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST);cancelTransition();closed=true;tick.cancel()
             manager.abandonAudioFocusRequest(focusRequest)
+            manager.unregisterAudioDeviceCallback(outputDeviceCallback)
             appContext.unregisterReceiver(noisyReceiver);effects.close();decks.forEach(ExoPlayer::release)
         }
         return Futures.immediateVoidFuture()

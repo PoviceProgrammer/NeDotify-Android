@@ -3,6 +3,13 @@ package ru.nedotify.app.data
 import kotlin.math.ln
 import kotlin.math.pow
 
+enum class EqualizerPreset(val gains: List<Float>?) {
+    FLAT(List(5) { 0f }),
+    BASS(listOf(5f, 3f, 0f, -1f, 1f)),
+    VOCAL(listOf(-2f, 0f, 4f, 3f, 0f)),
+    CUSTOM(null),
+}
+
 data class AudioSettings(
     val eqEnabled:Boolean=false,
     val bandGainsDb:List<Float> = List(5){0f},
@@ -15,16 +22,31 @@ data class AudioSettings(
     val quality:String="high",
     val cacheLimitMb:Int=256,
     val wifiOnlyDownloads: Boolean = false,
+    val tools: AudioToolsSettings = AudioToolsSettings(),
+    val equalizerPreset: EqualizerPreset? = null,
 ) {
+    internal val selectedEqualizerPreset: EqualizerPreset
+        get() = equalizerPreset?.takeIf { it == EqualizerPreset.CUSTOM || it.gains == bandGainsDb }
+            ?: EqualizerPreset.entries.firstOrNull { it.gains == bandGainsDb } ?: EqualizerPreset.CUSTOM
+
+    internal fun withEqualizerBand(index: Int, gain: Float): AudioSettings = copy(
+        bandGainsDb = bandGainsDb.toMutableList().apply { set(index, gain) },
+        equalizerPreset = EqualizerPreset.CUSTOM,
+    )
+
     fun normalized()=copy(
         bandGainsDb=List(5){bandGainsDb.getOrNull(it)?.takeIf(Float::isFinite)?.coerceIn(-12f,12f)?:0f},
         bassStrength=bassStrength.takeIf(Float::isFinite)?.coerceIn(0f,1f)?:0f,
         virtualizerStrength=virtualizerStrength.takeIf(Float::isFinite)?.coerceIn(0f,1f)?:0f,
         crossfadeSeconds=crossfadeSeconds.coerceIn(0,12),
         quality=quality.takeIf {it in setOf("high","standard","dataSaver")}?:"high",
-        cacheLimitMb=cacheLimitMb.takeIf {it in setOf(64,128,256,512,1024)}?:256,
+        cacheLimitMb=cacheLimitMb.takeIf {it in validCacheLimitsMb}?:256,
+        tools=tools.normalized(),
     )
-    companion object {val frequenciesHz=listOf(60f,230f,910f,3600f,14000f)}
+    companion object {
+        val frequenciesHz=listOf(60f,230f,910f,3600f,14000f)
+        val validCacheLimitsMb = listOf(64, 128, 256, 512, 1024, 2048)
+    }
 }
 
 /** Log-frequency interpolation maps a stable five-band UI to the actual device bands. */

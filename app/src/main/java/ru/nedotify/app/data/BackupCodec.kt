@@ -57,10 +57,7 @@ object BackupCodec {
     private const val FORMAT = "nedotify-library"
     private const val VERSION = 3L
     private val portableId = Regex("portable-local:[0-9a-f]{64}")
-    private val youtubeId = Regex("[A-Za-z0-9_-]{11}")
     private val soundCloudId = Regex("[1-9][0-9]{0,19}")
-    private val yandexId = Regex("[0-9]{1,24}")
-    private val vkId = Regex("-?[0-9]{1,20}_[0-9]{1,20}")
     private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     private val rootKeys = setOf("format", "version", "libraryId", "exportedAt", "tracks", "playlists", "history", "smartPlaylists")
@@ -114,7 +111,7 @@ object BackupCodec {
             tracks = backup.tracks.map { track -> track.copy(
                 id = remap.getValue(track.id),
                 sourceId = if (track.source == "local") "" else track.sourceId,
-                sourceUrl = canonicalPage(track), localUri = "",
+                sourceUrl = canonicalTrackPage(track), localUri = "",
                 coverUrl = safeCover(track.coverUrl, track.source),
             ) },
             playlists = backup.playlists.map { entry -> entry.copy(trackIds = entry.trackIds.map { id ->
@@ -416,16 +413,16 @@ object BackupCodec {
             when (track.source) {
                 "local" -> if (!portableId.matches(track.id) || track.sourceId.isNotEmpty() || track.sourceUrl.isNotEmpty() || track.coverUrl.isNotEmpty())
                     fail("неверная переносимая локальная запись")
-                "youtube" -> if (!youtubeId.matches(track.sourceId) || track.id != "youtube:${track.sourceId}") fail("неверный идентификатор YouTube")
+                "youtube" -> if (!youtubeVideoIdPattern.matches(track.sourceId) || track.id != "youtube:${track.sourceId}") fail("неверный идентификатор YouTube")
                 "soundcloud" -> if (!soundCloudId.matches(track.sourceId) || track.id != "soundcloud:${track.sourceId}") fail("неверный идентификатор SoundCloud")
-                "yandex" -> if (!yandexId.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
-                "vk" -> if (!vkId.matches(track.sourceId) || track.id != "vk:${track.sourceId}") fail("неверный идентификатор VK Музыки")
+                "yandex" -> if (!yandexTrackIdPattern.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
+                "vk" -> if (!vkAudioIdPattern.matches(track.sourceId) || track.id != "vk:${track.sourceId}") fail("неверный идентификатор VK Музыки")
                 "deezer", "spotify", "lmusic" ->
                     if (!validExtraTrackId(track.source, track.sourceId) || track.id != "${track.source}:${track.sourceId}")
                         fail("неверный идентификатор источника")
                 else -> fail("неизвестный источник музыки")
             }
-            if (track.sourceUrl != canonicalPage(track)) fail("небезопасная ссылка на источник")
+            if (track.sourceUrl != canonicalTrackPage(track)) fail("небезопасная ссылка на источник")
             if (track.coverUrl != safeCover(track.coverUrl, track.source)) fail("небезопасная ссылка на обложку")
         }
         val playlistIds = HashSet<String>()
@@ -452,22 +449,6 @@ object BackupCodec {
             if (session.trackId !in ids) fail("история ссылается на отсутствующий трек")
             bounded(session.startedAt, MAX_TIMESTAMP, fail); bounded(session.listenedMs, MAX_LISTENED, fail)
         }
-    }
-
-    private fun canonicalPage(track: Track): String = when (track.source) {
-        "deezer", "spotify", "lmusic" -> extraTrackPage(track.source, track.sourceId, track.sourceUrl)
-        "youtube" -> if (youtubeId.matches(track.sourceId)) "https://music.youtube.com/watch?v=${track.sourceId}" else ""
-        "yandex" -> if (yandexId.matches(track.sourceId)) "https://music.yandex.ru/track/${track.sourceId}" else ""
-        "vk" -> if (vkId.matches(track.sourceId)) "https://vk.com/audio${track.sourceId}" else ""
-        "soundcloud" -> runCatching {
-            val uri = URI(track.sourceUrl)
-            val path = uri.rawPath.orEmpty()
-            if (uri.scheme.equals("https", true) && uri.host.equals("soundcloud.com", true) && uri.rawUserInfo == null && uri.port == -1 &&
-                path.length <= 2_000 && Regex("/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+").matches(path) &&
-                path.substringBeforeLast('/').lowercase(Locale.ROOT) !in setOf("/tracks", "/search", "/discover", "/settings"))
-                "https://soundcloud.com$path" else ""
-        }.getOrDefault("")
-        else -> ""
     }
 
     private fun safeCover(value: String, source: String): String {

@@ -11,7 +11,7 @@ import org.json.JSONObject
 import ru.nedotify.app.downloads.retryAfterTime
 
 internal data class WaveCatalogTrack(val track: Track, val affinity: Double, val mbid: String? = null,
-    val isrc: String? = null, val origin: String = track.source)
+    val isrc: String? = null, val origin: String = track.source, val anchor: String? = null, val indirect: Boolean = false)
 
 /** Anonymous lookups use only the seed's public metadata. */
 internal class WaveCatalog(private val network: MusicNetwork, private val config: WaveRankingConfig) {
@@ -31,11 +31,18 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
                 "query" to "artist:\"$literal\" OR alias:\"$literal\"", "fmt" to "json", "limit" to "30",
             ))
             val rows = result.optJSONArray("artists")?.objects().orEmpty()
-            val id = rows.filter { row ->
-                artistKey(row.optText("name")) == name ||
+            val id = rows.mapNotNull { row ->
+                val rowId = row.optText("id").takeIf(mbidPattern::matches) ?: return@mapNotNull null
+                val exactName = artistKey(row.optText("name")) == name
+                val exactAlias = !exactName &&
                     row.optJSONArray("aliases")?.objects().orEmpty().any { artistKey(it.optText("name")) == name }
-            }.map { it.optText("id") }.distinct().singleOrNull()
-                ?.takeIf { result.optInt("count") <= rows.size && mbidPattern.matches(it) }
+                if (!exactName && !exactAlias) return@mapNotNull null
+                val score = row.optInt("score", 0)
+                Triple(rowId, exactName, score)
+            }.sortedWith(
+                compareByDescending<Triple<String, Boolean, Int>> { it.second }
+                    .thenByDescending { it.third },
+            ).firstOrNull()?.first
             if (artistIds.size >= 100) artistIds.clear()
             artistIds[name] = id
             id
@@ -82,8 +89,9 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
             sourceObject(network.get(url("https://api.deezer.com/$path", params), maxBytes = 512 * 1024))
                 .optJSONArray("data")?.objects().orEmpty()
         val id = rows("search/artist", mapOf("q" to artist, "limit" to "25"))
-            .filter { artistKey(it.optText("name")) == artistKey(artist) }
-            .map { it.optText("id") }.distinct().singleOrNull()?.takeIf(numericId::matches) ?: return@coroutineScope emptyList()
+            .filter { artistKey(it.optText("name")) == artistKey(artist) && numericId.matches(it.optText("id")) }
+            .sortedByDescending { it.optLong("nb_fan", 0L) }
+            .firstOrNull()?.optText("id") ?: return@coroutineScope emptyList()
         rows("artist/$id/related", mapOf("limit" to "4")).map { it.optText("id") }
             .filter { it != id && numericId.matches(it) }.distinct().map { related ->
                 async { homeSourceCall {
@@ -93,6 +101,44 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
                     }
                 } }
             }.awaitAll().flatten()
+    }
+
+    suspend fun deezerMoodTracks(tags: List<String>): List<WaveCatalogTrack> = coroutineScope {
+        tags.take(2).map { tag ->
+            async {
+                homeSourceCall {
+                    sourceObject(network.get(url("https://api.deezer.com/search/track", mapOf("q" to tag, "limit" to "10")), maxBytes = 512 * 1024))
+                        .optJSONArray("data")?.objects().orEmpty().mapNotNull { row ->
+                            deezerTrack(row)?.let { track ->
+                                WaveMetadataCache.putTrack(
+                                    track.id,
+                                    WaveTrackMetadata(tags = setOf(WaveTrackSignals.normalizeTerm(tag))),
+                                )
+                                WaveCatalogTrack(
+                                    track,
+                                    config.deezerAffinity,
+                                    isrc = row.optText("isrc").takeIf(isrcPattern::matches),
+                                    origin = "Deezer · $tag",
+                                )
+                            }
+                        }
+                }
+            }
+        }.awaitAll().flatten().distinctBy { it.track.id }
+    }
+
+    suspend fun deezerChartTracks(limit: Int = 20): List<WaveCatalogTrack> = homeSourceCall {
+        sourceObject(network.get(url("https://api.deezer.com/chart/0/tracks", mapOf("limit" to limit.coerceIn(5, 40).toString())), maxBytes = 512 * 1024))
+            .optJSONArray("data")?.objects().orEmpty().mapNotNull { row ->
+                deezerTrack(row)?.let { track ->
+                    WaveCatalogTrack(
+                        track,
+                        config.secondHopAffinity,
+                        isrc = row.optText("isrc").takeIf(isrcPattern::matches),
+                        origin = "Deezer · обзор",
+                    )
+                }
+            }.distinctBy { it.track.id }
     }
 
     private suspend fun brainzGet(base: String, params: Map<String, String>): JSONObject {

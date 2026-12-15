@@ -4,18 +4,27 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -23,7 +32,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.*
+import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
+import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.UiStyle
 
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,12 +45,18 @@ import androidx.compose.ui.platform.testTag
 @Composable
 fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsModel:LyricsViewModel,settings:SettingsViewModel,
     tab:Int,onTab:(Int)->Unit,onClose:()->Unit={},handleBack:Boolean=true,
-    findArtist: suspend (String, String) -> CatalogKey?, onOpenArtist: (CatalogKey) -> Unit) {
+    findArtist: suspend (String, String) -> CatalogKey?, onOpenArtist: (CatalogKey) -> Unit,
+    contentInsets: PaddingValues = PaddingValues(0.dp), downloads: DownloadsViewModel? = null,
+    onOpenPlayerSettings: (() -> Unit)? = null) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val trackIndex by library.trackIndex.collectAsStateWithLifecycle()
     val lyrics by lyricsModel.lyricsState.collectAsStateWithLifecycle()
     val appearance by settings.appearance.collectAsStateWithLifecycle()
+    val customization by settings.playerCustomization.collectAsStateWithLifecycle()
     val waveActive by playback.waveActive.collectAsStateWithLifecycle()
+    val waveStatus by playback.waveStatus.collectAsStateWithLifecycle()
+    val waveStatusMessage by playback.waveStatusMessage.collectAsStateWithLifecycle()
+    val waveSettings by playback.waveSettings.collectAsStateWithLifecycle()
     var showWaveDetails by rememberSaveable { mutableStateOf(false) }
     val current=trackIndex[now.id]
     val names = remember(now.artist) {
@@ -50,11 +68,33 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     var artistDialog by remember(now.id, now.artist, tab, handleBack) { mutableStateOf(false) }
     var selectedArtist by remember(now.id, now.artist, tab, handleBack) { mutableStateOf<String?>(null) }
     var artistMissing by remember(selectedArtist) { mutableStateOf(false) }
+    var choosePlaylist by remember(now.id, tab, handleBack) { mutableStateOf(false) }
+    var showAudioTools by remember(tab, handleBack) { mutableStateOf(false) }
+    val downloadStates = downloads?.downloadStates?.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val downloadState by remember(now.id, downloadStates) { derivedStateOf { downloadStates?.value?.get(now.id) } }
+    val addToPlaylist: (() -> Unit)? = current?.let { { choosePlaylist = true } }
+    val dislike: (() -> Unit)? = current?.let { track -> { library.dislikeForWave(track) } }
+    val download: (() -> Unit)? = if (downloads != null && current != null && canScheduleDownload(current, downloadState)) {
+        { downloads.download(current) }
+    } else null
+    fun openArtistPicker() {
+        selectedArtist = names.singleOrNull()
+        artistDialog = true
+    }
+    val trackActions = TrackActions(
+        favorite = current?.favorite == true,
+        onFavorite = current?.let { track -> { library.favorite(track) } },
+        onAddToPlaylist = addToPlaylist,
+        onDislike = dislike,
+        onArtist = if (now.id.isNotBlank() && names.isNotEmpty()) ::openArtistPicker else null,
+        onDownload = download,
+        onShare = rememberTrackSharer(now, current),
+    )
     fun dismissArtistDialog() {
         artistDialog = false
         selectedArtist = null
     }
-    if (artistDialog && handleBack && tab == 0) {
+    if (artistDialog && handleBack && (tab == 0 || tab == 2)) {
         val name = selectedArtist
         if (name != null) {
             LaunchedEffect(now.id, now.artist, name) {
@@ -91,39 +131,120 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
             },
         )
     }
+    if (choosePlaylist && handleBack && (tab == 0 || tab == 2) && current != null) {
+        val playlists by library.playlists.collectAsStateWithLifecycle()
+        TrackPlaylistPicker(playlists, onDismiss = { choosePlaylist = false }) { playlist ->
+            library.addToPlaylist(playlist, current)
+        }
+    }
+    if (showAudioTools && handleBack && tab == 0) {
+        NeDotifyDialog(onDismiss = { showAudioTools = false }, animateInClassic = true) {
+            BoxWithConstraints(Modifier.widthIn(max = 512.dp).fillMaxWidth()) {
+                val exit = LocalWindowExit.current
+                val close = { showAudioTools = false }
+                LyricsAudioTools(settings, appearance.lyricsAutoScroll, now.id.isNotBlank(),
+                    Modifier.fillMaxWidth().heightIn(max = maxHeight.coerceAtMost(620.dp)),
+                    onClose = { if (exit == null) close() else exit(close) },
+                    lyricsModel = lyricsModel)
+            }
+        }
+    }
     val tabState=rememberSaveableStateHolder()
     LaunchedEffect(now.id,tab){if(tab==2 && now.id.isNotBlank())lyricsModel.loadLyrics()}
     val motion = rememberLiquidBackTransition(tab, 0, handleBack, "player-section", onBack = { onTab(0) })
-    motion.LiquidSwap(tab, Modifier.fillMaxSize(), direction = { from, to -> to.compareTo(from) }) { page ->
+    motion.LiquidSwap(tab, Modifier.fillMaxSize(), direction = { from, to -> to.compareTo(from) },
+        motion = { from, to -> if (from == 2 || to == 2) LiquidTransition.Lyrics else LiquidTransition.Slide },
+    ) { page ->
         tabState.SaveableStateProvider(page) {
             if(page==0) {
-                LiquidPlayerContent(now, current?.favorite, current?.let { track -> { library.favorite(track) } },
+                Box(Modifier.fillMaxSize()) {
+                LiquidPlayerContent(now, current?.favorite, trackActions.onFavorite,
                     playback::shuffle,playback::previous,playback::toggle,playback::next,playback::repeat,
                     onQueue={onTab(1)},onLyrics={onTab(2)},onClose=onClose,
-                    timeline={PlayerTimeline(playback,now.id,now.duration,now.playing && !now.buffering)},
+                    timeline={PlayerTimeline(playback,now,customization.seekBarStyle,active=handleBack && tab==page)},
                     sourceLabel=playerSourceLabel(current?.source, now.id, LocalPlayerFrost.current != null),
                     onSwipePrevious=playback::previousTrack,
-                    onArtistClick = if (handleBack && now.id.isNotBlank() && names.isNotEmpty()) {
-                        {
-                            selectedArtist = names.singleOrNull()
-                            artistDialog = true
-                        }
-                    } else null)
+                    trackActions = trackActions, downloaded = downloadState == "complete",
+                    onSound = { showAudioTools = true }, active = handleBack && tab == page,
+                    customization = customization,
+                    contentInsets = contentInsets,
+                    onSelectQueueIndex = playback::queueIndex,
+                    onOpenPlayerSettings = onOpenPlayerSettings)
+                }
             } else if(page==2) {
                 val position=playback.positionMs.collectAsStateWithLifecycle()
-                val atmosphere=rememberCoverAtmosphere(now.artwork,appearance.offline)
+                val atmosphere=rememberCoverAtmosphere(now.artwork,appearance.offline,retainWhileLoading=true)
                 LyricsPanel(now,lyrics.takeIf {it.trackId==now.id} ?: LyricsState(trackId=now.id,loading=now.id.isNotBlank()),position,appearance.lyricsAutoScroll,atmosphere?.accent,
                     onBack={onTab(0)},onQueue={onTab(1)},onClose=onClose,onRetry=lyricsModel::retryLyrics,
-                    onSeek=playback::seek,onPrevious=playback::previous,onToggle=playback::toggle,onNext=playback::next,
-                    onShuffle=playback::shuffle,onRepeat=playback::repeat)
-            } else Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
+                    onSeek=playback::seek,onPrevious=playback::previousTrack,onToggle=playback::toggle,onNext=playback::next,
+                    onShuffle=playback::shuffle,onRepeat=playback::repeat,onAutoScroll=settings::lyricsAutoScroll,
+                    insets=contentInsets,soundSettings=settings,lyricsModel=lyricsModel,active=handleBack && tab==page,
+                    externalDialogOpen = artistDialog || choosePlaylist,
+                    trackActions = trackActions)
+            } else Column(Modifier.fillMaxSize().padding(contentInsets).padding(horizontal=18.dp)) {
                 Row(Modifier.fillMaxWidth().heightIn(min=62.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
                     PlayerIconButton({onTab(0)}){AnimatedIcon(AppIcons.Back,"К плееру")}
-                    Text(if (waveActive) "Моя волна" else "Очередь",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+                    val heading = if (LocalUiStyle.current == UiStyle.Branded) MaterialTheme.typography.headlineSmall
+                    else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (waveActive) "Моя волна" else "Очередь", style = heading,
+                            autoSize = sonethHeadingAutoSize(heading.fontSize, 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (waveActive) {
+                            val modeCaption = if (waveSettings.mode == WaveMode.MOOD) {
+                                "${waveSettings.mode.title} · ${waveSettings.mood.title}"
+                            } else {
+                                waveSettings.mode.title
+                            }
+                            Text(modeCaption, style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     PlayerIconButton({onTab(2)},enabled=now.id.isNotBlank()) {
                         AnimatedIcon(AppIcons.Lyrics,"Открыть текст")
                     }
                     PlayerIconButton(onClose){AnimatedIcon(AppIcons.Close,"Свернуть плеер")}
+                }
+                val reducedQueue = LocalReduceMotion.current
+                val atQueueEnd = waveActive && now.queue.isNotEmpty() && now.activeIndex == now.queue.lastIndex
+                val showWaveStatusBanner = waveStatus == WaveStatus.PREPARING ||
+                    waveStatus == WaveStatus.TEMPORARY_ERROR ||
+                    waveStatus == WaveStatus.EXHAUSTED ||
+                    (waveStatus == WaveStatus.REPLENISHING && atQueueEnd) ||
+                    atQueueEnd
+                AnimatedVisibility(
+                    visible = showWaveStatusBanner,
+                    enter = if (reducedQueue) EnterTransition.None else expandVertically(tween(220, easing = LiquidEase)) + fadeIn(tween(180, easing = LiquidEase)),
+                    exit = if (reducedQueue) ExitTransition.None else shrinkVertically(tween(180, easing = LiquidEase)) + fadeOut(tween(140)),
+                ) {
+                    val isBusy = waveStatus == WaveStatus.PREPARING || waveStatus == WaveStatus.REPLENISHING
+                    val isError = waveStatus == WaveStatus.TEMPORARY_ERROR || waveStatus == WaveStatus.EXHAUSTED
+                    val bannerText = when (waveStatus) {
+                        WaveStatus.PREPARING -> "Подготовка «Моей волны»…"
+                        WaveStatus.REPLENISHING -> "Подбираем следующие треки…"
+                        WaveStatus.TEMPORARY_ERROR -> waveStatusMessage ?: "Временная ошибка при подборе следующих треков"
+                        WaveStatus.EXHAUSTED -> waveStatusMessage ?: "Нет доступных треков для продолжения волны"
+                        else -> if (now.playWhenReady) "Подбираем следующие треки…" else "Следующие треки подготовятся при продолжении"
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).testTag("wave-queue-status"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        }
+                        Text(
+                            bannerText,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (isError || (!isBusy && atQueueEnd)) {
+                            TextButton(onClick = playback::retryWave, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Повторить")
+                            }
+                        }
+                    }
                 }
                 if (waveActive || now.queue.any { it.waveTrace != null }) Row(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
@@ -131,6 +252,7 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     Text("Почему выбран трек", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Switch(showWaveDetails, { showWaveDetails = it }, Modifier.semantics { contentDescription = "Отладка волны" })
                 }
+                val queueStamp = remember(now.queue) { now.queue.map(QueueRow::id).hashCode() }
                 PlaybackQueueList(now, Modifier.weight(1f), handleBack && tab == page,
                     playback::snapshotForScroll, playback::clearQueue) { index, item, itemKey ->
                         val active=index==now.activeIndex
@@ -138,6 +260,11 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                         val reduced = LocalReduceMotion.current
                         val highlight by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha=if(active).09f else 0f),
                             if (reduced) snap() else tween(260, easing = LiquidEase), label = "queue-highlight")
+                        val remove = { playback.removeQueueRow(index, item.id, queueStamp); Unit }
+                        val queueActions = playerGestureActions(now, playback::previousTrack, playback::next,
+                            playback::toggle, trackIndex[item.id]?.let { track -> { library.favorite(track) } }) +
+                            (GestureAction.REMOVE to remove)
+                        GestureSwipeRow(itemKey, GestureSlot.QUEUE_LEFT, GestureSlot.QUEUE_RIGHT, queueActions) {
                         Row(liquidItemMotion().fillMaxWidth().heightIn(min=76.dp).semantics {selected=active}
                             .background(highlight,
                                 androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -154,8 +281,12 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                                     (item.durationMs.takeIf {it>0}?:trackIndex[item.id]?.durationMs)?.takeIf {it>0}?.let {
                                         Text(clock(it),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (showWaveDetails) item.waveTrace?.let { trace ->
-                                        Text(trace, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
+                                    AnimatedVisibility(
+                                        visible = showWaveDetails && item.waveTrace != null,
+                                        enter = if (reduced) EnterTransition.None else expandVertically(tween(200, easing = LiquidEase)) + fadeIn(tween(180)),
+                                        exit = if (reduced) ExitTransition.None else shrinkVertically(tween(160, easing = LiquidEase)) + fadeOut(tween(140)),
+                                    ) {
+                                        Text(item.waveTrace.orEmpty(), Modifier.padding(top = 5.dp), style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -182,10 +313,11 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                                     LiquidMenuDivider()
                                     LiquidMenuAction("Убрать из очереди", {
                                         menu = false
-                                        playback.removeQueueItem(currentQueueIndex())
+                                        remove()
                                     }, AppIcons.Remove, destructive = true, closeOnClick = true)
                                 }
                             }
+                        }
                         }
                 }
                 LiquidReveal(now.error!=null) {Text(now.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
@@ -207,11 +339,11 @@ internal fun PlaybackQueueList(
 ) {
     val list = rememberLazyListState()
     val keys = remember(now.queue) { queueItemKeys(now.queue) }
-    val scroll = Modifier.restorePlayingRow(list, restoreScroll, 76.dp) {
+    val scroll = Modifier.restorePlayingRow(list, restoreScroll, 76.dp, restoreOnEntry = true) {
         latestPlayback()?.takeIf { it.queue === now.queue }?.let { latest ->
-            if (latest.activeIndex in latest.queue.indices) {
-                latest.activeIndex + if (latest.queue.size > 1) 1 else 0
-            } else -1
+            latest.activeIndex.takeIf { it in latest.queue.indices }?.let { index ->
+                index + if (latest.queue.size > 1) 1 else 0
+            }
         }
     }
     LazyColumn(modifier.fillMaxWidth().then(scroll), state = list,
@@ -245,29 +377,32 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top=12.dp)) {
         val centerWidth = (maxWidth - 192.dp).coerceIn(64.dp, 100.dp).coerceAtMost(maxWidth)
         val slotSize=minOf(48.dp,((maxWidth-centerWidth)/4).coerceAtLeast(0.dp))
-        val tile=Modifier.size(width=slotSize,height=48.dp)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            IconToggleButton(now.shuffle,{onShuffle()},tile,enabled=hasTrack) {
-                AnimatedIcon(AppIcons.Shuffle,"Перемешивание",Modifier.size(23.dp),tint=if(now.shuffle)palette.primary else palette.onSurfaceVariant)
-            }
-            IconButton(onPrevious,tile,enabled=hasTrack){AnimatedIcon(AppIcons.Previous,"Предыдущий трек",Modifier.size(24.dp),tint=palette.onSurface)}
+            PlayerActionIcon("Перемешивание", AppIcons.Shuffle, onShuffle, selected = now.shuffle, enabled = hasTrack, width = slotSize)
+            PlayerActionIcon("Предыдущий трек", AppIcons.Previous, onPrevious, enabled = hasTrack, width = slotSize, iconSize = 24.dp)
             Box(Modifier.size(centerWidth, 48.dp).testTag("liquid-full-toggle").clip(RoundedCornerShape(14.dp))
                 .background(if(hasTrack)palette.primary else palette.onSurface.copy(alpha=.12f))
                 .semantics {
                     contentDescription=toggleLabel(now.playing,now.buffering,now.playWhenReady)
                     if(now.buffering)stateDescription="Буферизация"
-                }.clickable(enabled=hasTrack,role=Role.Button,onClick=onToggle),contentAlignment=Alignment.Center) {
-                TransportGlyph(pause,now.buffering,if(hasTrack)palette.onPrimary else palette.onSurfaceVariant,24.dp,32.dp)
+                }.clickable(remember { MutableInteractionSource() }, ru.nedotify.app.ui.style.rememberBrandedIndication(), enabled=hasTrack,role=Role.Button,onClick=onToggle),contentAlignment=Alignment.Center) {
+                MorphingPlayPauseGlyph(pause,now.buffering,if(hasTrack)palette.onPrimary else palette.onSurfaceVariant,24.dp,32.dp)
             }
-            IconButton(onNext,tile,enabled=now.canSkipNext){AnimatedIcon(AppIcons.Next,"Следующий трек",Modifier.size(24.dp))}
-            IconButton(onRepeat,tile.semantics {
-                stateDescription=when(now.repeat){1->"Один трек";2->"Вся очередь";else->"Повтор выключен"}
-            },enabled=hasTrack) {
-                Box(contentAlignment=Alignment.Center) {
-                    AnimatedIcon(AppIcons.Repeat,"Режим повтора",Modifier.size(23.dp),tint=if(now.repeat!=0)palette.primary else palette.onSurfaceVariant)
-                    if(now.repeat==1)Text("1",fontSize=9.sp,fontWeight=FontWeight.Bold,color=palette.primary)
-                }
-            }
+            PlayerActionIcon("Следующий трек", AppIcons.Next, onNext, enabled = now.canSkipNext, width = slotSize, iconSize = 24.dp)
+            PlayerActionIcon(
+                "Режим повтора",
+                if (now.repeat == 1) Icons.Rounded.RepeatOne else AppIcons.Repeat,
+                onRepeat,
+                enabled = hasTrack,
+                active = now.repeat != 0,
+                iconState = now.repeat,
+                width = slotSize,
+                stateLabel = when (now.repeat) {
+                    1 -> "Один трек"
+                    2 -> "Вся очередь"
+                    else -> "Повтор выключен"
+                },
+            )
         }
     }
 }
@@ -286,83 +421,51 @@ internal fun rememberReducedMotion():Boolean {
     return disabled
 }
 
-/** Only the timeline subscribes to the position poll, so a tick never rebuilds artwork/queue. */
+/** Only the timeline subscribes to position updates, so playback does not rebuild artwork or transport. */
 @Composable
-private fun PlayerTimeline(model:PlaybackConnection,trackId:String,durationMs:Long,playing:Boolean) {
-    val position by model.positionMs.collectAsStateWithLifecycle()
-    PlayerTimelineContent(trackId,position,durationMs,model::seek,flatTrack = true,playing = playing)
+private fun PlayerTimeline(
+    model: PlaybackConnection,
+    now: NowPlaying,
+    seekBarStyle: PlayerSeekBarStyle = PlayerSeekBarStyle.CLASSIC,
+    active: Boolean = true,
+) {
+    val position = model.positionMs.collectAsStateWithLifecycle()
+    PlayerTimelineContent(
+        trackId = now.id,
+        position = position,
+        durationMs = now.duration,
+        onSeek = model::seek,
+        playing = active && now.playing && !now.buffering,
+        playbackSpeed = now.playbackSpeed,
+        seekBarStyle = seekBarStyle,
+    )
 }
 
-/** Thin visible track, broad native Slider hit target, and acknowledgement-safe scrub state. */
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 internal fun PlayerTimelineContent(
     trackId: String,
-    position: Long,
+    position: State<Long>,
     durationMs: Long,
     onSeek: (Long) -> Unit,
-    flatTrack: Boolean = false,
     playing: Boolean = false,
+    playbackSpeed: Float = 1f,
+    seekBarStyle: PlayerSeekBarStyle = PlayerSeekBarStyle.CLASSIC,
 ) {
-    val duration=durationMs.coerceAtLeast(0)
-    var scrub by rememberSaveable(trackId) {mutableStateOf<Float?>(null)}
-    var pending by rememberSaveable(trackId) {mutableStateOf<Long?>(null)}
-    var committedAt by rememberSaveable(trackId) {mutableLongStateOf(0)}
-    LaunchedEffect(position,pending) {pending=pendingSeekPosition(pending,position,android.os.SystemClock.elapsedRealtime()-committedAt)}
-    LaunchedEffect(pending) {if(pending!=null){kotlinx.coroutines.delay(2_000);pending=null}}
-    val shown=(scrub?.toLong()?:pending?:position).coerceIn(0,duration)
-    val palette=MaterialTheme.colorScheme
-    val range = 0f..duration.toFloat().coerceAtLeast(1f)
-    val seek = {
-        scrub?.toLong()?.coerceIn(0,duration)?.let { target ->
-            if (duration > 0) {
-                pending = target
-                committedAt = android.os.SystemClock.elapsedRealtime()
-                onSeek(target)
-            }
-        }
-        scrub = null
-    }
-    val sliderModifier = Modifier.fillMaxWidth().height(48.dp)
-        .semantics { contentDescription = "Позиция воспроизведения" }
     val frost = LocalPlayerFrost.current
-    if (flatTrack && frost != null) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val timeStyle = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
-            Text(clock(shown), style = timeStyle, color = frost.ink, maxLines = 1)
-            key(trackId) {
-                val smooth = playing && scrub == null && pending == null &&
-                    !LocalReduceMotion.current && !frost.lightweight
-                val animated = rememberAnimatedPosition(trackId, shown, smooth)
-                FullPlayerSlider(shown.toFloat(), { scrub = it }, range,
-                    Modifier.weight(1f).height(48.dp).semantics { contentDescription = "Позиция воспроизведения" },
-                    enabled = duration > 0, onValueChangeFinished = seek,
-                    visualValue = { if (smooth) animated.value else shown.toFloat() })
-            }
-            Text(if (duration > 0) clock(duration) else "—:—", style = timeStyle, color = frost.ink, maxLines = 1)
-        }
-        return
-    }
-    // Keep the seek touch target tall while placing the time labels next to the visible track.
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (flatTrack) (-12).dp else 0.dp)) {
-        if (flatTrack) {
-            FullPlayerSlider(shown.toFloat(), { scrub = it }, range, sliderModifier,
-                enabled = duration > 0, onValueChangeFinished = seek)
-        } else Slider(value=shown.toFloat(),onValueChange={scrub=it},onValueChangeFinished=seek,
-            valueRange=range,enabled=duration>0,modifier=sliderModifier,
-            thumb={Box(Modifier.size(11.dp).background(Color.White, CircleShape).border(1.dp, palette.primary, CircleShape))},
-            track={
-                val fraction=if(duration>0)(shown.toDouble()/duration).toFloat().coerceIn(0f,1f) else 0f
-                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-                    val radius=androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(),2.dp.toPx())
-                    drawRoundRect(palette.onSurface.copy(alpha=.24f),cornerRadius=radius)
-                    drawRoundRect(palette.primary,size=androidx.compose.ui.geometry.Size(size.width*fraction,size.height),cornerRadius=radius)
-                }
-            })
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text(clock(shown),style=MaterialTheme.typography.labelMedium,color=palette.onSurfaceVariant)
-            Text(if(duration>0)clock(duration) else "—:—",style=MaterialTheme.typography.labelMedium,color=palette.onSurfaceVariant)
-        }
-    }
+    val palette = MaterialTheme.colorScheme
+    val seek = remember(trackId) { PlaybackSeekState() }
+    ObservePlaybackSeek(seek) { position.value }
+    val renderedPosition = rememberPlaybackDisplayPosition(
+        trackId, { position.value },
+        playing && !LocalReduceMotion.current && frost?.lightweight != true && !LocalPowerSave.current,
+        playbackSpeed, durationMs, seek,
+    )
+    PlaybackSeekBar(
+        durationMs, renderedPosition, seek, onSeek,
+        fillColor = frost?.ink ?: palette.primary,
+        trackColor = (frost?.ink ?: palette.onSurface).copy(alpha = .25f),
+        timeColor = frost?.muted ?: palette.onSurfaceVariant,
+        style = seekBarStyle,
+        playing = playing,
+    )
 }

@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,16 +53,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import ru.nedotify.app.ui.style.LocalUiStyle
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 internal val LiquidEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
+internal val PlayerOpenEase = CubicBezierEasing(.35f, 0f, .2f, 1f)
+internal const val PLAYER_OPEN_MILLIS = 550
 internal val LiquidPlacement = spring<IntOffset>(dampingRatio = .88f, stiffness = 370f)
 internal val LiquidItemIn = tween<Float>(220, easing = LiquidEase)
 internal val LiquidItemOut = tween<Float>(130)
 
-internal enum class LiquidTransition { Slide, Fade, Page, Tab }
+internal enum class LiquidTransition { Slide, Fade, Page, Tab, Lyrics }
 
 internal fun chromeNavigationMotion(from: AppNavigationState, to: AppNavigationState): LiquidTransition =
     if (from.chromeSectionIndex != to.chromeSectionIndex) LiquidTransition.Tab else LiquidTransition.Page
@@ -70,7 +74,14 @@ internal fun chromeNavigationDirection(from: AppNavigationState, to: AppNavigati
     if (from.chromeSectionIndex != to.chromeSectionIndex) to.chromeSectionIndex.compareTo(from.chromeSectionIndex)
     else navigationDirection(from, to)
 
-internal class PlayerSharedMotion(val layout: SharedTransitionScope, val visibility: AnimatedVisibilityScope)
+internal class PlayerSharedMotion(
+    val layout: SharedTransitionScope,
+    val visibility: AnimatedVisibilityScope,
+    val opening: Boolean,
+) {
+    fun boundsAnimation() =
+        if (opening) tween<Rect>(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase) else tween<Rect>(450, easing = LiquidEase)
+}
 internal val LocalPlayerSharedMotion = compositionLocalOf<PlayerSharedMotion?> { null }
 
 @Composable
@@ -79,7 +90,7 @@ internal fun Modifier.sharedPlayerArtwork(trackId: String): Modifier {
     if (trackId.isBlank() || LocalReduceMotion.current) return this
     return with(motion.layout) {
         this@sharedPlayerArtwork.sharedElement(rememberSharedContentState("player-artwork:$trackId"), motion.visibility,
-            boundsTransform = { _, _ -> tween(450, easing = LiquidEase) })
+            boundsTransform = { _, _ -> motion.boundsAnimation() })
     }
 }
 
@@ -89,7 +100,7 @@ internal fun Modifier.sharedPlayerTitle(trackId: String): Modifier {
     if (trackId.isBlank() || LocalReduceMotion.current) return this
     return with(motion.layout) {
         this@sharedPlayerTitle.sharedBounds(rememberSharedContentState("player-title:$trackId"), motion.visibility,
-            boundsTransform = { _, _ -> tween(450, easing = LiquidEase) })
+            boundsTransform = { _, _ -> motion.boundsAnimation() })
     }
 }
 
@@ -126,11 +137,11 @@ internal fun <T> Transition<T>.LiquidSwap(
     resize: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
-    val distance = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val density = LocalDensity.current
+    val distance = with(density) { 24.dp.roundToPx() }
+    val tabDistance = with(density) { 32.dp.roundToPx() }
     val layoutDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val reduced = LocalReduceMotion.current
-    val tabDirection = if (!reduced && motion(segment.initialState, segment.targetState) == LiquidTransition.Tab)
-        direction(segment.initialState, segment.targetState) * layoutDirection else 0
     AnimatedContent(modifier.clipToBounds(), contentKey = contentKey, transitionSpec = {
         if (reduced) return@AnimatedContent (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
         val size = if (resize) SizeTransform(clip = false) { _, _ -> tween(245, easing = LiquidEase) } else null
@@ -138,9 +149,23 @@ internal fun <T> Transition<T>.LiquidSwap(
         if (kind == LiquidTransition.Fade) return@AnimatedContent (
             fadeIn(tween(180, easing = LiquidEase)) togetherWith fadeOut(tween(120))
         ).using(size)
-        if (kind == LiquidTransition.Tab)
-            return@AnimatedContent (EnterTransition.None togetherWith ExitTransition.None).using(size)
-        val offset = distance * direction(initialState, targetState) * layoutDirection
+        if (kind == LiquidTransition.Lyrics) {
+            val opening = direction(initialState, targetState) > 0
+            val enter = fadeIn(BrandedMotion.state(false)) +
+                slideInVertically(BrandedMotion.runner()) { if (opening) distance else -distance / 2 }
+            val exit = fadeOut(BrandedMotion.menu(false)) +
+                slideOutVertically(BrandedMotion.screen(false)) { if (opening) -distance / 2 else distance }
+            return@AnimatedContent (enter togetherWith exit).using(null)
+        }
+        val travelDirection = direction(initialState, targetState) * layoutDirection
+        if (kind == LiquidTransition.Tab) {
+            val enter = fadeIn(tween(240, easing = LiquidEase)) +
+                slideInHorizontally(tween(240, easing = LiquidEase)) { tabDistance * travelDirection }
+            val exit = fadeOut(tween(180, easing = LiquidEase)) +
+                slideOutHorizontally(tween(180, easing = LiquidEase)) { -distance * travelDirection }
+            return@AnimatedContent (enter togetherWith exit).using(null)
+        }
+        val offset = distance * travelDirection
         if (kind == LiquidTransition.Page) return@AnimatedContent (
             (fadeIn(tween(220, easing = LiquidEase)) + slideIn(tween(300, easing = LiquidEase)) { IntOffset(offset * 2, 0) }) togetherWith
                 (fadeOut(tween(170)) + slideOut(tween(245, easing = LiquidEase)) { IntOffset(-offset, 0) })
@@ -152,22 +177,8 @@ internal fun <T> Transition<T>.LiquidSwap(
         (enter togetherWith exit).using(null)
     }) { item ->
         val accessibility = if (contentKey(item) == contentKey(activeState)) Modifier else Modifier.semantics { hideFromAccessibility() }
-        val slide = if (tabDirection != 0) tabSlide(tabDirection) else Modifier
-        Box(accessibility.then(slide)) { content(item) }
+        Box(accessibility) { content(item) }
     }
-}
-
-@Composable
-private fun AnimatedVisibilityScope.tabSlide(direction: Int): Modifier {
-    val offset = transition.animateFloat(transitionSpec = { tween(225, easing = LiquidEase) }, label = "tab-offset") {
-        when (it) {
-            EnterExitState.PreEnter -> direction.toFloat()
-            EnterExitState.Visible -> 0f
-            EnterExitState.PostExit -> -direction.toFloat()
-        }
-    }
-    // Move the existing scene layer so the lazy list does not lay out again at each offset.
-    return Modifier.graphicsLayer { translationX = size.width * offset.value }
 }
 
 /** Seek the same transition that will finish once navigation is committed. */
@@ -414,14 +425,22 @@ internal fun FavoriteButton(
     selectedIcon: ImageVector = AppIcons.FavoriteFilled,
     selectedTint: Color = MaterialTheme.colorScheme.primary,
     gentle: Boolean = false,
+    trackKey: Any? = Unit,
 ) {
     val reduced = LocalReduceMotion.current
     val pulse = remember { Animatable(1f) }
     var previous by remember { mutableStateOf(selected) }
+    var previousTrackKey by remember { mutableStateOf(trackKey) }
     val tint by animateColorAsState(
         if (selected) selectedTint else unselectedTint,
         if (reduced) snap() else tween(220, easing = LiquidEase), label = "favorite-tint")
-    LaunchedEffect(selected, reduced) {
+    LaunchedEffect(selected, trackKey, reduced) {
+        if (previousTrackKey != trackKey) {
+            previousTrackKey = trackKey
+            previous = selected
+            pulse.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (reduced) {
             previous = selected
             pulse.snapTo(1f)

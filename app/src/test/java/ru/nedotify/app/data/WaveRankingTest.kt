@@ -1,7 +1,10 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -51,14 +54,14 @@ class WaveRankingTest {
             candidate(3, "c", route = null, taste = 1.0, affinity = 1.0),
             candidate(4, "d", route = ready.copy(validUntilMs = now), affinity = 1.0),
         )
-        val low = WaveRankingConfig(exploration = 0.0, readinessWeight = 0.0)
+        val low = WaveRankingConfig(tieJitter = 0.0, readinessWeight = 0.0)
         val high = low.copy(readinessWeight = 1.0)
         assertEquals(listOf(1L, 2L), WaveRanking(low, Random(1)).next(rows, WaveSelection(), now, 4).map { it.recordingId })
         assertEquals(listOf(2L, 1L), WaveRanking(high, Random(1)).next(rows, WaveSelection(), now, 4).map { it.recordingId })
     }
 
     @Test fun sessionWeightsDecayEarlySkipUsesThresholdAndWindowStaysStrict() {
-        val config = WaveRankingConfig(exploration = 0.0, sessionWeight = 1.0, readinessWeight = 0.0)
+        val config = WaveRankingConfig(tieJitter = 0.0, sessionWeight = 1.0, readinessWeight = 0.0)
         val ranker = WaveRanking(config, Random(1))
         val rows = listOf(candidate(1, "a", affinity = 0.8), candidate(2, "b"))
         fun order(age: Long, kind: WaveEventKind, listened: Long? = null) =
@@ -75,23 +78,23 @@ class WaveRankingTest {
         assertEquals(2L, WaveRanking(shorterWindow, Random(1)).next(rows, state, now, 1).single().recordingId)
     }
 
-    @Test fun mmrAndExplorationUseConfiguredDiversity() {
+    @Test fun mmrAndPreferredGapUseConfiguredDiversity() {
         val row1 = candidate(1, "a", affinity = 0.6).copy(relatedArtists = setOf("seed-x"))
         val row2 = candidate(2, "b", affinity = 0.2).copy(relatedArtists = setOf("seed-y"))
         val history = listOf(WaveExposure(9, "c", setOf("seed-x")))
         val state = WaveSelection(history = history)
-        val config = WaveRankingConfig(exploration = 0.0, readinessWeight = 0.0)
+        val config = WaveRankingConfig(tieJitter = 0.0, readinessWeight = 0.0)
         assertEquals(2L, WaveRanking(config, Random(1)).next(listOf(row1, row2), state, now, 1).single().recordingId)
         assertEquals(1L, WaveRanking(config.copy(mmrRelevance = 1.0), Random(1))
             .next(listOf(row1, row2), state, now, 1).single().recordingId)
         val recent = WaveSelection(history = listOf(WaveExposure(9, "a"), WaveExposure(8, "c"),
             WaveExposure(7, "d"), WaveExposure(6, "e")))
-        assertEquals(2L, WaveRanking(config.copy(exploration = 1.0, mmrRelevance = 1.0), Random(1))
+        assertEquals(2L, WaveRanking(config.copy(mmrRelevance = 1.0), Random(1))
             .next(listOf(row1, row2), recent, now, 1).single().recordingId)
     }
 
     @Test fun batchUsesParallelCatalogsAndOnlyAdmitsVerifiedOrAlreadyResolvedRoutes() = runTest {
-        val config = WaveRankingConfig(maximumRouteChecks = 2, exploration = 0.0)
+        val config = WaveRankingConfig(maximumRouteChecks = 2, tieJitter = 0.0)
         val checked = mutableListOf<String>()
         val started = CompletableDeferred<Unit>()
         val deezerRunning = CompletableDeferred<Unit>()
@@ -119,6 +122,33 @@ class WaveRankingTest {
         assertEquals(listOf(1L, 4L), result.map { it.recordingId })
     }
 
+    @Test fun startupUsesReadyTracksWithoutRequestingCatalogs() = runTest {
+        val config = WaveRankingConfig(tieJitter = 0.0)
+        val batch = WaveBatch(WaveRanking(config, Random(1)), config, { now }) { error("Unexpected route probe") }
+        val result = withTimeout(1_000) {
+            batch.refill(listOf(candidate(1, "a"), candidate(2, "b")), { awaitCancellation() },
+                { awaitCancellation() }, { awaitCancellation() }, WaveSelection(), 2, startWhenReady = true)
+        }
+        assertEquals(setOf(1L, 2L), result.map { it.recordingId }.toSet())
+    }
+
+    @Test fun startupUsesTheFirstTwoVerifiedRoutesWhileOtherRequestsArePending() = runTest {
+        val config = WaveRankingConfig(tieJitter = 0.0)
+        val canceledProbe = CompletableDeferred<Unit>()
+        val batch = WaveBatch(WaveRanking(config, Random(1)), config, { now }) { track ->
+            if (track.id == "4") try { awaitCancellation() } finally { canceledProbe.complete(Unit) }
+            delay(100)
+            ready
+        }
+        val result = withTimeout(1_000) {
+            batch.refill(emptyList(), { awaitCancellation() },
+                { listOf(candidate(2, "b", route = null), candidate(3, "c", route = null), candidate(4, "d", route = null)) },
+                { awaitCancellation() }, WaveSelection(), 2, startWhenReady = true)
+        }
+        assertEquals(setOf(2L, 3L), result.map { it.recordingId }.toSet())
+        assertTrue(canceledProbe.isCompleted)
+    }
+
     @Test fun audioProbeUsesNormalGetAndChecksTheFirstHlsSegment() = runBlocking {
         val requests = mutableListOf<Pair<String, String?>>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -142,6 +172,33 @@ class WaveRankingTest {
         assertFalse(network.confirmWaveAudio(stream("html"), "soundcloud"))
         assertTrue(network.confirmWaveAudio(stream("playlist"), "soundcloud"))
         assertEquals(listOf("/denied", "/html", "/playlist", "/redirected/segment.aac").map { it to null }, requests)
+    }
+
+    @Test fun networkRefillKeepsRoomForOtherArtistsAndSkipsDeniedRoutes() = runTest {
+        val config = WaveRankingConfig(tieJitter = 0.0)
+        val probes = mutableListOf<String>()
+        val candidates = (10L..20L).map { candidate(it, "current", route = null, affinity = 1.0) } +
+            listOf(candidate(21, "other", route = null), candidate(22, "another", route = null),
+                candidate(23, "third", route = null))
+        val batch = WaveBatch(WaveRanking(config, Random(1)), config, { now }) { track ->
+            probes += track.id
+            ready.takeUnless { track.id == "21" }
+        }
+        val queued = batch.refill(emptyList(), { candidates }, { emptyList() }, { emptyList() },
+            WaveSelection(history = listOf(WaveExposure(1, "current"))), 2)
+        assertEquals(listOf("21", "22", "23"), probes)
+        assertEquals(listOf(22L, 23L), queued.map { it.recordingId })
+    }
+
+    @Test fun opensWithDiscoveryThenAdmitsPositiveFamiliarTracks() {
+        val config = WaveRankingConfig(tieJitter = 0.0)
+        val familiar = (1L..8L).map { candidate(it, "familiar-$it", taste = 1.0, affinity = 1.0).copy(familiar = true, returnReason = "В избранном") }
+        val new = (11L..16L).map { candidate(it, "new-$it", route = verified) }
+        val ranked = WaveRanking(config, Random(1)).next(familiar + new, WaveSelection(), now, 8)
+        assertFalse(ranked.first().familiar)
+        assertEquals(new.map { it.recordingId }, ranked.filterNot { it.familiar }.map { it.recordingId })
+        assertEquals(2, ranked.count { it.familiar })
+        assertTrue(ranked.take(5).any { it.familiar })
     }
 
     private fun candidate(

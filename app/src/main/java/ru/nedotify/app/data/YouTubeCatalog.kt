@@ -9,6 +9,7 @@ internal data class YouTubeArtistPage(
     val releases: List<CatalogAlbum>,
     val discography: List<YouTubeBrowse>,
     val topSongs: YouTubeBrowse?,
+    val songsPage: YouTubePage<Track>? = null,
 )
 
 internal data class YouTubePage<T>(val rows: List<T>, val next: String?)
@@ -71,13 +72,24 @@ internal object YouTubeCatalog {
             ?: throw SourceFailure("YouTube Music не вернул страницу исполнителя")
         val title = header.text("title").ifBlank { throw SourceFailure("В каталоге отсутствует имя исполнителя") }
         val artist = CatalogArtist(key, title, header.artwork(), header.verified())
-        val description = sections.firstNotNullOfOrNull { it.obj("musicDescriptionShelfRenderer") }
-            .text("description").ifBlank { header.text("description") }.take(12_000)
+        val descriptionShelf = sections.firstNotNullOfOrNull { it.obj("musicDescriptionShelfRenderer") }
+        val description = artistBio(descriptionShelf.text("description")).ifBlank { artistBio(header.text("description")) }
         val trackShelf = sections.firstNotNullOfOrNull { section ->
             section.obj("musicShelfRenderer")?.takeIf { it.topSongsBrowse() != null ||
                 it.text("title").lowercase() in setOf("top songs", "популярные треки", "популярные песни", "топ треков") }
         } ?: sections.firstOrNull()?.obj("musicShelfRenderer")
-        val tracks = trackShelf.rows("contents").mapNotNull { track(it, title) }.distinctBy { it.id }
+        val songRows = trackShelf.rows("contents")
+        val tracks = songRows.mapNotNull { track(it, title) }.distinctBy { it.id }
+        val explicitTracks = songRows.filter { row ->
+            row.obj("musicResponsiveListItemRenderer").rows("badges").any {
+                it.obj("musicInlineBadgeRenderer", "icon").str("iconType") == "MUSIC_EXPLICIT_BADGE"
+            }
+        }.mapNotNull { track(it, title)?.id }.toSet()
+        val audience = sequenceOf(header.text("monthlyListeners"), header.text("subscriberCountText"), header.text("subtitle"))
+            .firstOrNull { text -> text.any(Char::isDigit) &&
+                listOf("listener", "subscriber", "слушател", "подписчик").any { text.contains(it, ignoreCase = true) } }.orEmpty()
+        val banners = listOf(artist.artwork, header.obj("foregroundThumbnail").artwork())
+            .filter(String::isNotBlank).distinctBy { it.substringBefore('=') }
         val shelves = sections.mapNotNull { it.obj("musicCarouselShelfRenderer") }
         val releases = shelves.flatMap { shelf ->
             val label = shelf.obj("header", "musicCarouselShelfBasicHeaderRenderer").text("title")
@@ -89,16 +101,20 @@ internal object YouTubeCatalog {
             if (kind == null && shelf.discographyBrowse() == null) emptyList()
             else shelf.rows("contents").mapNotNull { releaseRow(it, artist, kind) }
         }.distinctBy { it.key }
-        return YouTubeArtistPage(ArtistPage(artist, description, tracks), releases,
+        return YouTubeArtistPage(ArtistPage(artist, description, tracks, banners, audience, explicitTracks), releases,
             shelves.mapNotNull { it.discographyBrowse() }.distinct(), trackShelf.topSongsBrowse())
     }
 
-    fun topSongs(data: JSONObject, artist: CatalogArtist): List<Track> {
+    fun artistSongs(data: JSONObject, artist: CatalogArtist, continuing: Boolean = false): YouTubePage<Track> {
         val secondary = data.obj("contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer")
-        val shelf = (secondary?.rows("contents") ?: primarySections(data)).firstNotNullOfOrNull {
+        val shelf = if (continuing) data.obj("continuationContents", "musicPlaylistShelfContinuation")
+            ?: data.obj("continuationContents", "musicShelfContinuation")
+        else (secondary?.rows("contents") ?: primarySections(data)).firstNotNullOfOrNull {
             it.obj("musicPlaylistShelfRenderer") ?: it.obj("musicShelfRenderer")
         }
-        return shelf.rows("contents").asSequence().mapNotNull { track(it, artist.title) }.distinctBy { it.id }.take(25).toList()
+        val rows = shelf?.rows("contents") ?: (if (continuing) appendedRows(data) else null)
+            ?: throw SourceFailure("YouTube Music не вернул список треков исполнителя")
+        return YouTubePage(rows.mapNotNull { track(it, artist.title) }.distinctBy { it.id }, next(shelf, rows))
     }
 
     private fun JSONObject?.topSongsBrowse(): YouTubeBrowse? {
@@ -344,7 +360,7 @@ internal object YouTubeCatalog {
     }
 
     private fun JSONObject?.artwork(): String {
-        val thumb = obj("thumbnail") ?: obj("thumbnailRenderer")
+        val thumb = obj("thumbnail") ?: obj("thumbnailRenderer") ?: this
         return (thumb.obj("musicThumbnailRenderer", "thumbnail") ?: thumb.obj("croppedSquareThumbnailRenderer", "thumbnail") ?: thumb)
             .rows("thumbnails").lastOrNull { it.str("url").startsWith("https://") }.str("url")
     }

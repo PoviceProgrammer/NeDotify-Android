@@ -15,6 +15,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.nedotify.app.data.CatalogHit
 import ru.nedotify.app.data.MusicSearchHit
+import ru.nedotify.app.data.SearchHistoryEntry
+import ru.nedotify.app.data.SearchHistoryKind
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.data.extraTrackPage
@@ -37,6 +39,7 @@ fun SearchScreen(
     val lyricsOnly by model.lyricsOnly.collectAsStateWithLifecycle()
     val result by model.search.collectAsStateWithLifecycle()
     val history by model.searchHistory.collectAsStateWithLifecycle()
+    val historyEntries by model.searchEntries.collectAsStateWithLifecycle()
     val offline by model.offline.collectAsStateWithLifecycle()
     val tracks by library.tracks.collectAsStateWithLifecycle()
     val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
@@ -55,13 +58,49 @@ fun SearchScreen(
         focus.clearFocus()
         keyboard?.hide()
     }
-    fun play(track: Track, queue: List<Track>, verifyBeforeSave: Boolean = false) {
+    fun play(track: Track, queue: List<Track>, verifyBeforeSave: Boolean = false, recordEntity: Boolean = false) {
         if (query.isNotBlank()) model.rememberSearch(query)
+        if (recordEntity) model.rememberTrack(track)
         closeKeyboard()
         playback.play(track, queue, verifyBeforeSave)
     }
+    // A history row reopens its entity: record the selection first (moves it
+    // to the front), then navigate. Deleted or unavailable entities fail in
+    // the existing screens/playback paths exactly like a fresh selection.
+    fun openHistoryEntry(entry: SearchHistoryEntry) {
+        when (entry.kind) {
+            SearchHistoryKind.QUERY -> {
+                model.rememberSearch(entry.title)
+                model.search(entry.title)
+                closeKeyboard()
+            }
+            SearchHistoryKind.TRACK -> {
+                model.rememberSearchEntry(entry)
+                closeKeyboard()
+                entry.toTrack()?.let { track ->
+                    // External-only selections opened the provider page when
+                    // first chosen; repeat that instead of attempting playback.
+                    val page = if (entry.externalOnly) {
+                        extraTrackPage(track.source, track.sourceId, track.sourceUrl)
+                    } else ""
+                    if (page.isNotBlank()) openExternalPage(page) else playback.play(track, listOf(track))
+                }
+            }
+            SearchHistoryKind.ARTIST, SearchHistoryKind.ALBUM -> {
+                model.rememberSearchEntry(entry)
+                closeKeyboard()
+                entry.toCatalogHit()?.let(onOpen)
+            }
+            SearchHistoryKind.PLAYLIST -> {
+                model.rememberSearchEntry(entry)
+                closeKeyboard()
+                entry.toPlaylistHit()?.let(onOpenPlaylist)
+            }
+        }
+    }
     LiquidSearchContent(
-        LiquidSearchState(query = query, section = section, result = result, history = history, offline = offline,
+        LiquidSearchState(query = query, section = section, result = result, history = history,
+            historyEntries = historyEntries, offline = offline,
             discoveries = discoveries, lyricsOnly = lyricsOnly),
         LiquidSearchActions(
             query = model::setQuery,
@@ -73,10 +112,13 @@ fun SearchScreen(
             },
             clearHistory = model::clearSearchHistory,
             removeHistory = model::removeSearch,
-            play = { track, queue -> play(track, queue) },
-            playUnverified = { track, queue -> play(track, queue, verifyBeforeSave = true) },
+            removeHistoryEntry = model::removeSearchEntry,
+            onHistoryEntry = ::openHistoryEntry,
+            play = { track, queue -> play(track, queue, recordEntity = true) },
+            playUnverified = { track, queue -> play(track, queue, verifyBeforeSave = true, recordEntity = true) },
             openCatalog = {
                 model.rememberSearch(query)
+                model.rememberCatalog(it)
                 closeKeyboard()
                 onOpen(it)
             },
@@ -88,6 +130,7 @@ fun SearchScreen(
             },
             openPlaylist = {
                 model.rememberSearch(query)
+                model.rememberPlaylist(it)
                 closeKeyboard()
                 onOpenPlaylist(it)
             },
@@ -102,6 +145,7 @@ fun SearchScreen(
                 val page = extraTrackPage(track.source, track.sourceId, track.sourceUrl)
                 if (page.isNotBlank()) {
                     model.rememberSearch(query)
+                    model.rememberTrack(track)
                     closeKeyboard()
                     openExternalPage(page)
                 }

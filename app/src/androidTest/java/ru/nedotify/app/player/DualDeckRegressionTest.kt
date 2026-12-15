@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -20,6 +21,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import ru.nedotify.app.data.AudioSettings
+import ru.nedotify.app.data.AudioToolsSettings
 import ru.nedotify.app.downloads.OfflineAsset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -29,6 +31,37 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 class DualDeckRegressionTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun audioToolsUpdateBothDecodersAndSleepStopsBeforeTheNextTrack() {
+        AudioToolsProcessor().queueInput(AudioProcessor.EMPTY_BUFFER)
+        withFixture(durationMs = 3_000L, withAudioTools = true) { fixture ->
+            val sleepFinished = CountDownLatch(1)
+            onMain {
+                val deck = fixture.deck
+                deck.configure(AudioSettings(crossfadeSeconds = 2, autoplay = true,
+                    tools = AudioToolsSettings().withLinkedSpeed(1.25f).withSemitones(12)))
+                assertEquals(2.5f, deck.active.playbackParameters.speed, 0f)
+                assertEquals(2.5f, fixture.inactiveDeck().playbackParameters.pitch, 0f)
+                deck.configure(AudioSettings(crossfadeSeconds = 2, autoplay = true,
+                    tools = AudioToolsSettings().withSpeed(1.5f)))
+                assertEquals(1f, deck.active.playbackParameters.pitch, 0f)
+                assertEquals(1.5f, fixture.inactiveDeck().playbackParameters.speed, 0f)
+                deck.onSleepTrackEnd = { sleepFinished.countDown() }
+                deck.setMediaItems(listOf(onlineItem("a"), onlineItem("b")), 0, 0L)
+                deck.setSleepAtTrackEnd(true)
+                deck.prepare()
+                deck.play()
+            }
+            val finished = sleepFinished.await(12, TimeUnit.SECONDS)
+            onMain {
+                assertNull(fixture.deck.active.playerError)
+                assertTrue("Sleep command did not stop at the item boundary", finished)
+                assertFalse(fixture.deck.playWhenReady)
+                assertFalse(fixture.inactiveDeck().isPlaying)
+                assertEquals("a", fixture.deck.active.currentMediaItem?.mediaId)
+            }
+        }
+    }
 
     @Test fun playNextKeepsTheLiveCursorAndTheShuffledSuccessor() {
         withFixture(durationMs = 12_000L) { fixture ->
@@ -49,6 +82,56 @@ class DualDeckRegressionTest {
                 assertFalse(player.playWhenReady)
                 assertEquals(2, player.nextMediaItemIndex)
                 assertArrayEquals(intArrayOf(3, 1, 2, 4, 0), DualDeckPlayer.shuffleTraversal(player))
+            }
+        }
+    }
+
+    @Test fun qualityRecreatesQueuedRemoteSourcesWithoutReplacingTheCurrentSourceOrShuffleOrder() {
+        withFixture(durationMs = 12_000L) { fixture ->
+            onMain {
+                val deck = fixture.deck
+                val player = deck.active
+                val items = listOf("a", "b", "c").map { id ->
+                    MediaItem.Builder().setMediaId(id).setUri("nedotify://track/$id").build()
+                }
+                deck.setMediaItems(items, 1, 3_000L)
+                deck.shuffleModeEnabled = true
+                val order = intArrayOf(2, 1, 0)
+                player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, 0L))
+                fixture.createdRemoteSources.clear()
+
+                deck.configure(AudioSettings(quality = "dataSaver"))
+
+                assertEquals(listOf("a", "c"), fixture.createdRemoteSources)
+                assertEquals("b", player.currentMediaItem?.mediaId)
+                assertEquals(3_000L, player.currentPosition)
+                assertEquals(0, player.nextMediaItemIndex)
+                assertArrayEquals(order, DualDeckPlayer.shuffleTraversal(player))
+            }
+        }
+    }
+
+    @Test fun waveTailPreservesPauseAndPreparedSuccessorAndRejectsLateManualEdit() {
+        withFixture(durationMs = 12_000L) { fixture ->
+            onMain {
+                val deck = fixture.deck
+                val initial = listOf("a", "b", "c", "d", "e").map(::onlineItem)
+                deck.setMediaItems(initial, 0, 3_000L)
+                val tail = initial.drop(2)
+                val replacement = tail.reversed()
+                val edits = mutableListOf<String>()
+                deck.onManualWaveEdit = { moved, removed -> edits += (moved + removed).map { it.mediaId } }
+                assertFalse(deck.replaceUpcoming(1, initial.drop(1), initial.drop(1).reversed()))
+                assertTrue(deck.replaceUpcoming(2, tail, replacement))
+                assertEquals(3000L, deck.active.currentPosition)
+                assertFalse(deck.playWhenReady)
+                assertEquals("b", deck.active.getMediaItemAt(1).mediaId)
+                assertEquals("e", deck.active.getMediaItemAt(2).mediaId)
+                deck.moveMediaItem(2, 4)
+                assertFalse(deck.replaceUpcoming(2, replacement, tail))
+                deck.removeMediaItem(4)
+                assertEquals(listOf("e", "e"), edits)
+                assertFalse(deck.playWhenReady)
             }
         }
     }
@@ -387,24 +470,33 @@ class DualDeckRegressionTest {
         }
     }
 
-    private inner class Fixture(durationMs: Long) {
+    private inner class Fixture(durationMs: Long, withAudioTools: Boolean) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var nowMs = 1_000L
         lateinit var first: ExoPlayer
         lateinit var second: ExoPlayer
         lateinit var deck: DualDeckPlayer
+        val createdRemoteSources = mutableListOf<String>()
 
         init {
             onMain {
                 val base = DefaultMediaSourceFactory(context)
                 val factory = object : MediaSource.Factory by base {
-                    override fun createMediaSource(item: MediaItem): MediaSource =
-                        SilenceMediaSource.Factory()
+                    override fun createMediaSource(item: MediaItem): MediaSource {
+                        val silence = SilenceMediaSource.Factory()
                             .setDurationUs(durationMs * 1_000L)
                             .createMediaSource()
                             .apply { updateMediaItem(item) }
+                        if (item.localConfiguration?.uri?.scheme != "nedotify") return silence
+                        createdRemoteSources += item.mediaId
+                        return ResolvingMediaSource(item) { silence }
+                    }
                 }
-                fun decoder() = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+                fun decoder(): ExoPlayer {
+                    val builder = if (withAudioTools) ExoPlayer.Builder(context, AudioToolsRenderers(context, AudioToolsProcessor()))
+                    else ExoPlayer.Builder(context)
+                    return builder.setMediaSourceFactory(factory).build()
+                }
                 first = decoder()
                 second = decoder()
                 deck = DualDeckPlayer(context, first, second, scope, elapsed = { nowMs })
@@ -422,8 +514,8 @@ class DualDeckRegressionTest {
         }
     }
 
-    private fun withFixture(durationMs: Long, block: (Fixture) -> Unit) {
-        val fixture = Fixture(durationMs)
+    private fun withFixture(durationMs: Long, withAudioTools: Boolean = false, block: (Fixture) -> Unit) {
+        val fixture = Fixture(durationMs, withAudioTools)
         try {
             block(fixture)
         } finally {

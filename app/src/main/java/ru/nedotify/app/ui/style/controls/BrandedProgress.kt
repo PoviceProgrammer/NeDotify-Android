@@ -75,8 +75,11 @@ internal fun BrandedLinearProgress(progress: Float?, modifier: Modifier = Modifi
 
 /** Own drawArc spinner: a 270d arc of the accent, rotating; reduce-motion keeps it static. */
 @Composable
-internal fun BrandedSpinner(size: Dp = 24.dp, modifier: Modifier = Modifier) {
-    val palette = MaterialTheme.colorScheme
+internal fun BrandedSpinner(
+    size: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
+) {
     val reduced = LocalReduceMotion.current
     val rotation = if (reduced) null else rememberInfiniteTransition(label = "branded-spinner").animateFloat(
         0f, 360f,
@@ -86,7 +89,7 @@ internal fun BrandedSpinner(size: Dp = 24.dp, modifier: Modifier = Modifier) {
         val stroke = 2.dp.toPx()
         rotate(rotation?.value ?: 0f) {
             drawArc(
-                palette.primary,
+                color,
                 startAngle = -90f, sweepAngle = 270f, useCenter = false,
                 topLeft = Offset(stroke / 2, stroke / 2),
                 size = Size(this@Canvas.size.width - stroke, this@Canvas.size.height - stroke),

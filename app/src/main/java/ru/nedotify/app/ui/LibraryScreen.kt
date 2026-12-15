@@ -94,7 +94,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     val missing=filter=="playlist" && selectedId.isNotBlank() && loaded && selectedPlaylist==null
     val content: @Composable (String?) -> Unit = { displayedSmartId ->
     when {
-        missing->Column(Modifier.fillMaxSize().padding(18.dp)) {EmptyState("Плейлист недоступен","Он мог быть удалён. Вернитесь к другим плейлистам.","Все плейлисты",onBack)}
+        missing->Column(Modifier.fillMaxSize().padding(top = chromeTopPadding()).padding(18.dp)) {EmptyState("Плейлист недоступен","Он мог быть удалён. Вернитесь к другим плейлистам.","Все плейлисты",onBack)}
         filter=="playlist"->{
             val downloadable=remember(visible,downloadStates){visible.filter {track->canScheduleDownload(track, downloadStates[track.id])}}
             val downloadAction:(()->Unit)?=if(downloadable.isEmpty())null else ({downloadsModel.downloadAll(downloadable)})
@@ -188,7 +188,8 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                     if (isDownloads) {
                         val row = downloadsByTrack.getValue(track.id)
                         DownloadCard(row, downloadsModel, playback, queue, number = index + 1,
-                            active = row.download.state == "complete" && track.id == now.id, playing = now.playing)
+                            active = row.download.state == "complete" && track.id == now.id, playing = now.playing,
+                            onFavorite = { model.favorite(track) })
                     } else LibraryTrackRow(track, model, downloadsModel, playback, queue,
                         allowDelete = true, number = index + 1, playlistLayout = true)
                 },
@@ -269,7 +270,9 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                     Text("Скачано ${ready.size} треков · ${downloadSize(downloads.filter {it.download.state=="complete"}.sumOf {it.download.bytes.coerceAtLeast(0)})}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if(downloads.isEmpty())item(key="downloads-empty") {EmptyState("Пока нет загрузок","Скачайте запись через меню трека. Завершённая музыка останется рядом без интернета.")}
-                items(downloads,key={"download:${it.download.trackId}"}) {LiquidListItem {DownloadCard(it,downloadsModel,playback,ready)}}
+                items(downloads,key={"download:${it.download.trackId}"}) { row ->
+                    LiquidListItem { DownloadCard(row,downloadsModel,playback,ready,onFavorite = { model.favorite(row.track) }) }
+                }
             } else {
                 if(filter=="smart") {
                     item(key="smart-heading") {BrowseHeading("По вашим правилам","Создать"){creatingSmart=true}}

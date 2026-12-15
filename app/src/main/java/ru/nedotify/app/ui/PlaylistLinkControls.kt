@@ -178,6 +178,7 @@ internal val playlistPlatformArtwork = mapOf(
     PlaylistPlatform.YOUTUBE to (R.drawable.ic_import_youtube to Color(0xFFFF3131)),
     PlaylistPlatform.YANDEX to (R.drawable.ic_import_yandex to Color(0xFFFFCC00)),
     PlaylistPlatform.SOUNDCLOUD to (R.drawable.ic_import_soundcloud to Color(0xFFFF6600)),
+    PlaylistPlatform.DEEZER to (R.drawable.ic_import_deezer to Color(0xFFA238FF)),
 )
 
 @Composable

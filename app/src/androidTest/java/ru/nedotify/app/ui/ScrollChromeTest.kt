@@ -6,9 +6,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -68,13 +69,13 @@ class ScrollChromeTest {
         assertTrue(compact.bottom - compact.top < expanded.bottom - expanded.top)
         assertTrue(compact.bottom > expanded.bottom)
         assertEquals(viewport, feed.getUnclippedBoundsInRoot())
-        compose.onNodeWithContentDescription("В избранное").assertDoesNotExist()
+        compose.onNodeWithContentDescription("В избранное").assertIsDisplayed()
         compose.onNodeWithContentDescription("Действия с текущим треком").assertDoesNotExist()
         compose.onNodeWithText("Название").assertIsDisplayed()
         compose.onNodeWithText("Исполнитель").assertIsDisplayed()
         compose.onNodeWithTag("liquid-mini-progress").assertIsDisplayed()
         compose.onNodeWithTag("liquid-mini-toggle").performClick()
-        compose.onNodeWithTag("liquid-mini-progress").performTouchInput { click(center) }
+        compose.onNodeWithTag("liquid-mini-progress").performTouchInput { swipe(center.copy(x = width * .25f), center) }
         compose.runOnIdle {
             assertEquals(1, toggles)
             assertTrue("Compact slider sought to $seekPosition ms", seekPosition in 43_000..47_000)
@@ -84,6 +85,6 @@ class ScrollChromeTest {
         nav.assertIsDisplayed()
         assertEquals(expanded, player.getUnclippedBoundsInRoot())
         compose.onNodeWithContentDescription("В избранное").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Действия с текущим треком").assertIsDisplayed()
+        compose.onNodeWithTag("liquid-mini-open").assertHasClickAction()
     }
 }

@@ -53,11 +53,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.getSystemService
 import dev.chrisbanes.haze.HazeState
@@ -77,6 +79,10 @@ internal val LocalScrollChromeProgress = staticCompositionLocalOf<State<Float>?>
 /** Clearance after the last scroll item, while the scroll viewport extends behind the panels. */
 @Composable
 internal fun chromeBottomPadding() = LocalChromeInsets.current.calculateBottomPadding()
+
+/** Status-bar clearance for full-bleed routes that draw behind the top system bar. */
+@Composable
+internal fun chromeTopPadding() = LocalChromeInsets.current.calculateTopPadding()
 
 /** Actual application chrome, also rendered by isolated native screenshot fixtures. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -102,18 +108,17 @@ fun LiquidAppChrome(
     searchActive: Boolean = false,
     searchContentDescription: String = "Поиск по библиотеке",
     compactHeader: Boolean = false,
-    homeHeader: Boolean = false,
     header: (@Composable (WindowInsets) -> Unit)? = null,
-    switchingTabs: Boolean = false,
     collapseOnScroll: Boolean = false,
     scrollCollapseKey: Any? = selectedTab,
+    applyTopInset: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
     val keyboardVisible = WindowInsets.isImeVisible
     val reduced = LocalReduceMotion.current
     val collapseEnabled = collapseOnScroll && !keyboardVisible
-    val glassEnabled = LocalGlass.current && !performanceMode && !switchingTabs && !keyboardVisible && !LocalPowerSave.current
+    val glassEnabled = LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current
     var collapsed by remember(scrollCollapseKey, collapseEnabled) { mutableStateOf(false) }
     val collapseProgress = animateFloatAsState(
         if (collapsed) 1f else 0f,
@@ -165,7 +170,7 @@ fun LiquidAppChrome(
             if (header != null) header(insets)
             else LiquidReveal(showHeader) {
                 LiquidChromeHeader(title, insets, canGoBack, onBack, showProfile, onProfile, profileName,
-                    onSearch, searchActive, searchContentDescription, compactHeader, homeHeader)
+                    onSearch, searchActive, searchContentDescription, compactHeader)
             }
         },
         bottomBar = {
@@ -176,26 +181,45 @@ fun LiquidAppChrome(
                 exit = if (reduced) ExitTransition.None else
                     fadeOut(tween(110)) + slideOutVertically(tween(150, easing = LiquidEase)) { it / 5 },
             ) {
-                Box(
+                val tabStyle = LocalTabStyle.current
+                // «Стандартный» is the regular floating pill (same as the default "floating");
+                // only the legacy "rounded" option docks the bar to the bottom edge.
+                val docked = tabStyle == "rounded"
+                val outerModifier = if (docked) {
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
+                        .padding(top = 6.dp)
+                } else {
                     Modifier.fillMaxWidth()
                         .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(horizontal = 12.dp, vertical = 6.dp)
+                }
+                Box(
+                    outerModifier
                         .then(if (keyboardVisible) Modifier.semantics { hideFromAccessibility() } else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val bottomEdge = insets.asPaddingValues().calculateBottomPadding() + 6.dp
+                    val navBottomInset = insets.asPaddingValues().calculateBottomPadding()
+                    val bottomEdge = navBottomInset + 6.dp
                     Layout(
-                        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                        modifier = if (docked) Modifier.fillMaxWidth() else Modifier.widthIn(max = 560.dp).fillMaxWidth(),
                         content = {
                             CompositionLocalProvider(LocalChromeBackdrop provides backdrop) {
-                                Box {
+                                Box(if (docked) Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp) else Modifier) {
                                     CompositionLocalProvider(LocalScrollChromeProgress provides collapseProgress) {
                                         miniPlayer()
                                     }
                                 }
                                 val navigationModifier = if (navigationHidden) Modifier.semantics { hideFromAccessibility() } else Modifier
-                                Box(navigationModifier) {
-                                    LiquidBottomNavigation(selectedTab, settingsSelected, onTab, onSettings)
+                                Box(navigationModifier, contentAlignment = Alignment.Center) {
+                                    LiquidBottomNavigation(
+                                        selected = selectedTab,
+                                        settingsSelected = settingsSelected,
+                                        onSelect = onTab,
+                                        onSettings = onSettings,
+                                        tabStyle = tabStyle,
+                                        dockedBottomInset = if (docked) navBottomInset else 0.dp,
+                                    )
                                 }
                             }
                         },
@@ -205,12 +229,14 @@ fun LiquidAppChrome(
                         val navigation = children[1].measure(loose)
                         val gap = if (player.height > 0) 6.dp.roundToPx() else 0
                         val navigationTravel = navigation.height + gap
+                        val playerX = ((constraints.maxWidth - player.width) / 2).coerceAtLeast(0)
+                        val navX = ((constraints.maxWidth - navigation.width) / 2).coerceAtLeast(0)
                         // Keep the list's bottom clearance stable while both surfaces move.
                         layout(constraints.maxWidth, player.height + navigationTravel) {
                             val progress = collapseProgress.value.coerceIn(0f, 1f)
-                            player.placeRelative(0, (navigationTravel * progress).roundToInt())
+                            player.placeRelative(playerX, (navigationTravel * progress).roundToInt())
                             val exit = ((navigationTravel + bottomEdge.roundToPx()) * progress).roundToInt()
-                            if (progress < 1f) navigation.placeRelativeWithLayer(0, player.height + gap + exit) {
+                            if (progress < 1f) navigation.placeRelativeWithLayer(navX, player.height + gap + exit) {
                                 alpha = 1f - progress
                             }
                         }
@@ -220,11 +246,13 @@ fun LiquidAppChrome(
         },
     ) { padding ->
         val layoutDirection = LocalLayoutDirection.current
+        val topInset = padding.calculateTopPadding()
         val edges = PaddingValues(
             start = padding.calculateStartPadding(layoutDirection),
-            top = padding.calculateTopPadding(),
+            top = if (applyTopInset) topInset else 0.dp,
             end = padding.calculateEndPadding(layoutDirection),
         )
+        val chromeInsets = if (keyboardVisible) PaddingValues(top = topInset) else padding
         Box(Modifier.fillMaxSize()
             .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
             .background(palette.background)) {
@@ -232,11 +260,24 @@ fun LiquidAppChrome(
                 .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
                 .consumeWindowInsets(if (keyboardVisible) edges else padding)
                 .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
-                CompositionLocalProvider(LocalChromeInsets provides if (keyboardVisible) PaddingValues(0.dp) else padding) {
+                CompositionLocalProvider(LocalChromeInsets provides chromeInsets) {
                     content()
                 }
             }
         }
+    }
+}
+
+/** Keep each destination's header and viewport in the same animation and layout. */
+@Composable
+internal fun LiquidRouteScene(
+    header: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier.fillMaxSize()) {
+        header()
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
     }
 }
 
@@ -254,18 +295,17 @@ internal fun LiquidChromeHeader(
     searchActive: Boolean = false,
     searchContentDescription: String = "Поиск по библиотеке",
     compactHeader: Boolean = false,
-    homeHeader: Boolean = false,
+    centerTitle: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val palette = MaterialTheme.colorScheme
     val branded = LocalUiStyle.current == UiStyle.Branded
     val gutter = if (branded) DesignTokens.Spacing.xl.dp else DesignTokens.Spacing.lg.dp
     if (branded) {
-        val headerTitle = if (homeHeader) "Soneth" else title
         Row(
             Modifier.testTag("liquid-header").fillMaxWidth()
                 .windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .heightIn(min = if (compactHeader) 56.dp else 66.dp)
-                .then(if (homeHeader) Modifier.homeHeaderWave(palette.primary) else Modifier)
                 .padding(horizontal = if (compactHeader) 16.dp else gutter, vertical = if (compactHeader) 4.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -274,27 +314,30 @@ internal fun LiquidChromeHeader(
                     AnimatedIcon(LiquidIcons.Back, null, Modifier.size(22.dp))
                 }
                 Spacer(Modifier.width(4.dp))
-            } else if (title == "NeDotify" || homeHeader) {
+            } else if (title == "NeDotify") {
                 AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
             }
+            val headingStyle = when {
+                title == "NeDotify" || title == "Soneth" -> MaterialTheme.typography.displaySmall
+                centerTitle -> MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = MaterialTheme.typography.bodyLarge.fontFamily, fontWeight = FontWeight.Bold)
+                compactHeader -> MaterialTheme.typography.headlineSmall
+                else -> MaterialTheme.typography.headlineLarge
+            }
             Text(
-                headerTitle,
-                modifier = Modifier.weight(1f).padding(start = if (title == "NeDotify" || homeHeader) 10.dp else 0.dp),
-                style = when {
-                    compactHeader -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                    headerTitle == "NeDotify" || headerTitle == "Soneth" ->
-                        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                    else -> MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 30.sp,
-                        lineHeight = 36.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
-                    )
-                },
+                title,
+                modifier = Modifier.weight(1f).padding(start = if (title == "NeDotify") 10.dp else 0.dp),
+                style = headingStyle.copy(lineHeight = 1.26.em),
+                autoSize = sonethHeadingAutoSize(headingStyle.fontSize, if (centerTitle) 14.sp else 16.sp),
                 color = palette.onBackground,
-                maxLines = 2,
+                textAlign = if (centerTitle) TextAlign.Center else TextAlign.Start,
+                maxLines = if (title.any(Char::isWhitespace)) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (centerTitle && canGoBack && onSearch == null && !showProfile) {
+                Spacer(Modifier.width(if (trailing == null) 52.dp else 4.dp))
+            }
+            trailing?.invoke()
             if (onSearch != null || showProfile) Spacer(Modifier.width(12.dp))
             if (onSearch != null) {
                 BrandedIconButton(onSearch, contentDescription = searchContentDescription) {
@@ -350,8 +393,11 @@ internal fun LiquidChromeHeader(
             if (canGoBack) IconButton(onBack) { AnimatedIcon(AppIcons.Back, "Назад") }
             else if (title == "NeDotify") AnimatedIcon(LiquidIcons.Wave, null, Modifier.size(24.dp), tint = palette.primary)
             Text(title, Modifier.weight(1f).padding(start = if (title == "NeDotify") 8.dp else 0.dp),
+                textAlign = if (centerTitle) TextAlign.Center else TextAlign.Start,
                 style = if (title == "NeDotify") MaterialTheme.typography.titleLarge
                     else MaterialTheme.typography.headlineMedium, color = palette.onBackground)
+            if (centerTitle && canGoBack && !showProfile && trailing == null) Spacer(Modifier.width(48.dp))
+            trailing?.invoke()
             if (showProfile) IconButton(onProfile, Modifier.size(48.dp)
                 .semantics { contentDescription = "Профиль" }) {
                 Box(Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).background(palette.surfaceContainerHigh),
@@ -372,15 +418,22 @@ private val liquidTabs = listOf(
     Triple(null, "Настройки", AppIcons.Settings),
 )
 
-private val brandedTabs = listOf(
+internal val brandedTabs = listOf(
     Triple(RootTab.HOME, "Главная", LiquidIcons.Home),
     Triple(RootTab.SEARCH, "Поиск", LiquidIcons.Search),
-    Triple(RootTab.LIBRARY, "Библиотека", LiquidIcons.Library),
+    Triple(RootTab.LIBRARY, "Медиатека", LiquidIcons.Library),
     Triple(null, "Профиль", LiquidIcons.Person),
 )
 
 @Composable
-private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean, onSelect: (RootTab) -> Unit, onSettings: () -> Unit) {
+private fun LiquidBottomNavigation(
+    selected: RootTab,
+    settingsSelected: Boolean,
+    onSelect: (RootTab) -> Unit,
+    onSettings: () -> Unit,
+    tabStyle: String = "floating",
+    dockedBottomInset: Dp = 0.dp,
+) {
     val branded = LocalUiStyle.current == UiStyle.Branded
     val tabs = if (branded) brandedTabs else liquidTabs
     val palette = MaterialTheme.colorScheme
@@ -388,6 +441,7 @@ private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean,
     val active = if (settingsSelected) null else selected
     val target = tabs.indexOfFirst { it.first == active }.toFloat()
     val reducedMotion = LocalReduceMotion.current
+    val showLabels = LocalNavLabels.current
     val front = animateFloatAsState(target,
         if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f),
         label = "chrome-selection-front")
@@ -399,26 +453,79 @@ private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean,
         val pillBorder = palette.primary.copy(alpha = if (dark) .28f else .22f)
         val activeTint = if (dark) lerp(palette.onSurface, palette.primary, .24f) else palette.primary
         val inactiveTint = palette.onSurfaceVariant
-        ChromeGlass(30.dp, Modifier.testTag("liquid-navigation").fillMaxWidth().height(62.dp)) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp)) {
+        val isCompact = tabStyle == "compact"
+        val isRounded = tabStyle == "rounded"
+        val isDots = tabStyle == "dots"
+        val barShape = when {
+            isRounded -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+            isCompact -> RoundedCornerShape(26.dp)
+            isDots -> RoundedCornerShape(28.dp)
+            else -> RoundedCornerShape(30.dp)
+        }
+        val barHeight = when {
+            isCompact -> 60.dp
+            isDots -> 62.dp
+            else -> 68.dp
+        }
+        val iconSize = when {
+            isCompact -> 20.dp
+            isDots -> 21.dp
+            else -> 22.dp
+        }
+        val labelSize = if (isCompact) 9.5.sp else 10.5.sp
+        val pillShape = RoundedCornerShape(if (isCompact) 18.dp else 20.dp)
+        val barModifier = Modifier
+            .testTag("liquid-navigation")
+            .then(
+                when {
+                    isCompact -> Modifier.widthIn(max = 300.dp)
+                    isDots -> Modifier.widthIn(max = 360.dp)
+                    else -> Modifier
+                },
+            )
+            .fillMaxWidth()
+            .height(barHeight + dockedBottomInset)
+        ChromeGlass(30.dp, barModifier, shape = barShape) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize()
+                    .padding(bottom = dockedBottomInset)
+                    .padding(horizontal = if (isCompact || isDots) 4.dp else 5.dp, vertical = 4.dp),
+            ) {
                 val slot = maxWidth / tabs.size
                 val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-                Box(Modifier.fillMaxHeight().width(slot).padding(horizontal = 2.dp, vertical = 2.dp)
-                    .graphicsLayer {
-                        val first = front.value.coerceIn(0f, tabs.lastIndex.toFloat())
-                        val last = rear.value.coerceIn(0f, tabs.lastIndex.toFloat())
-                        val stretch = (abs(first - last) * .8f).coerceAtMost(.4f)
-                        translationX = slot.toPx() * ((first + last) / 2f) * direction
-                        scaleX = 1f + stretch
-                        scaleY = 1f - stretch * .32f
+                if (isDots) {
+                    Box(
+                        Modifier.align(Alignment.BottomStart)
+                            .width(slot)
+                            .padding(bottom = 5.dp)
+                            .graphicsLayer {
+                                val first = front.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                                val last = rear.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                                translationX = slot.toPx() * ((first + last) / 2f) * direction
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(activeTint))
                     }
-                    .background(pillColor, CircleShape)
-                    .border(1.dp, pillBorder, CircleShape))
+                } else {
+                    Box(Modifier.fillMaxHeight().width(slot).padding(horizontal = 2.dp, vertical = 2.dp)
+                        .graphicsLayer {
+                            val first = front.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                            val last = rear.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                            val stretch = (abs(first - last) * .8f).coerceAtMost(.4f)
+                            translationX = slot.toPx() * ((first + last) / 2f) * direction
+                            scaleX = 1f + stretch
+                            scaleY = 1f - stretch * .32f
+                        }
+                        .background(pillColor, pillShape)
+                        .border(1.dp, pillBorder, pillShape))
+                }
                 Row(Modifier.fillMaxSize().selectableGroup()) {
                     tabs.forEachIndexed { index, (tab, label, icon) ->
                         val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
                         val tint = lerp(inactiveTint, activeTint, selection)
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                        val selectedLabel = selection > .5f
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(pillShape)
                             .selectable(
                                 selected = active == tab,
                                 interactionSource = remember { MutableInteractionSource() },
@@ -426,9 +533,29 @@ private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean,
                                 role = Role.Tab,
                                 onClick = { if (tab == null) onSettings() else onSelect(tab) },
                             )
-                            .semantics { contentDescription = label },
+                            .semantics { contentDescription = label }
+                            .padding(top = if (isDots) 2.dp else 0.dp, bottom = if (isDots) 8.dp else 0.dp),
                             contentAlignment = Alignment.Center) {
-                            AnimatedIcon(icon, null, Modifier.size(24.dp), tint = tint, selected = active == tab)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                AnimatedIcon(icon, null, Modifier.size(iconSize), tint = tint, selected = active == tab)
+                                if (showLabels) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = label,
+                                        modifier = Modifier.semantics { hideFromAccessibility() },
+                                        color = tint,
+                                        fontSize = labelSize,
+                                        lineHeight = (labelSize.value + 2f).sp,
+                                        fontWeight = if (selectedLabel) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -465,10 +592,12 @@ private fun LiquidBottomNavigation(selected: RootTab, settingsSelected: Boolean,
                         contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             AnimatedIcon(icon, null, Modifier.size(21.dp), tint = tint, selected = active == tab)
-                            Spacer(Modifier.height(2.dp))
-                            Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
-                                color = tint, fontSize = 10.sp, lineHeight = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (showLabels) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
+                                    color = tint, fontSize = 10.sp, lineHeight = 12.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

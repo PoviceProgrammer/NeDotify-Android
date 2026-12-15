@@ -22,6 +22,7 @@ internal class AsyncAudioEffectsController(
     private val main:MainThread=AndroidMainThread,
     private val owner:EffectsOwner=AndroidEffectsOwner(),
     private val create:((MainThread,()->Unit)->AudioEffects)?=null,
+    private val virtualizerModes: () -> Set<Int> = { emptySet() },
     private val onChanged:()->Unit={},
 ):AudioEffects {
     private data class Snapshot(val active:Boolean=false,val first:Boolean=false,val second:Boolean=false,val fading:Boolean=false)
@@ -29,7 +30,7 @@ internal class AsyncAudioEffectsController(
     private val closed=AtomicBoolean(false)
     private lateinit var backend:AudioEffects
     private val runtimeOwner=AudioRuntime.newOwner()
-    init {owner.post {backend=create?.invoke(owner,::publishSnapshot)?:AudioEffectsController(owner,::publishSnapshot,runtimeOwner)}}
+    init {owner.post {backend=create?.invoke(owner,::publishSnapshot)?:AudioEffectsController(owner,::publishSnapshot,runtimeOwner,virtualizerModes)}}
     private fun publishSnapshot() {
         check(owner.isCurrent())
         snapshot=Snapshot(backend.eqControlled,backend.eqControlled(0),backend.eqControlled(1),backend.crossfadeActive)
@@ -42,6 +43,7 @@ internal class AsyncAudioEffectsController(
     override fun session(slot:Int,id:Int,active:Boolean)=submit {session(slot,id,active)}
     override fun active(slot:Int)=submit {active(slot)}
     override fun configure(value:AudioSettings)=submit {configure(value)}
+    override fun refreshOutput()=submit {refreshOutput()}
     override fun crossfade(value:Boolean)=submit {crossfade(value)}
     override val eqControlled:Boolean get()=snapshot.active
     override fun eqControlled(slot:Int):Boolean=if(slot==0)snapshot.first else snapshot.second

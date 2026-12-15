@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -26,7 +27,10 @@ class MusicCatalogRepository internal constructor(
     private val youtubeArtists = LruCache<CatalogKey, Cached<YouTubeArtistPage>>(32)
     private val soundCloudArtists = LruCache<CatalogKey, Cached<ArtistPage>>(32)
     private val releases = LruCache<CatalogKey, Cached<List<CatalogAlbum>>>(32)
+    private val artistRecordings = LruCache<CatalogKey, Cached<List<Track>>>(32)
     private val albums = LruCache<CatalogKey, Cached<AlbumPage>>(64)
+    private val artistAvatars = ArtistAvatarCache(File(context.cacheDir, "artist-avatar-cache-v1.json"))
+    internal val artistProbeCache = ArtistCatalogProbeCache()
 
     suspend fun search(
         query: String,
@@ -61,6 +65,138 @@ class MusicCatalogRepository internal constructor(
         }
     }
 
+    internal suspend fun probeArtistCatalog(key: CatalogKey): ArtistCatalogProbeResult = withContext(Dispatchers.IO) {
+        if (!key.isValid(CatalogKind.ARTIST)) {
+            return@withContext ArtistCatalogProbeResult.InvalidPage(key, "Некорректный идентификатор каталога")
+        }
+        if (key.source == "local") return@withContext probeArtistDirect(key)
+        artistProbeCache.getOrProbe(key) { probeArtistDirect(key) }
+    }
+
+    private suspend fun probeArtistDirect(
+        key: CatalogKey,
+        budget: SearchProviderBudget? = null,
+    ): ArtistCatalogProbeResult = withContext(Dispatchers.IO) {
+        if (!key.isValid(CatalogKind.ARTIST)) {
+            return@withContext ArtistCatalogProbeResult.InvalidPage(key, "Некорректный идентификатор каталога")
+        }
+        when (key.source) {
+            "local" -> try {
+                val (identity, rows) = deviceArtist(key)
+                val deviceTracks = tracks(rows)
+                if (deviceTracks.isEmpty()) {
+                    ArtistCatalogProbeResult.ConfirmedEmpty(key, CatalogArtist(key, identity.displayName))
+                } else {
+                    ArtistCatalogProbeResult.Available(
+                        key = key,
+                        artist = CatalogArtist(
+                            key,
+                            identity.displayName,
+                            deviceTracks.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty(),
+                        ),
+                        trackCount = deviceTracks.size,
+                        sampleTracks = deviceTracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                        sampleReleases = deviceTracks.mapNotNull { it.album.takeIf(::knownAlbum) }.distinct(),
+                    )
+                }
+            } catch (error: Exception) {
+                classifyArtistProbeFailure(key, error)
+            }
+            "youtube" -> {
+                youtubeArtists.get(key)
+                    ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.storedAt < 600_000 }
+                    ?.value
+                    ?.let { cached ->
+                        val releases = cached.releases.map { it.title }.filter(String::isNotBlank).distinct()
+                        val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(cached.profile.description, key = key)
+                        return@withContext if (cached.profile.tracks.isEmpty()) {
+                            ArtistCatalogProbeResult.ConfirmedEmpty(
+                                key = key,
+                                artist = cached.profile.artist,
+                                sampleReleases = releases,
+                                description = cached.profile.description,
+                                crossPlatformRefs = refs,
+                            )
+                        } else {
+                            ArtistCatalogProbeResult.Available(
+                                key = key,
+                                artist = cached.profile.artist,
+                                trackCount = cached.profile.tracks.size,
+                                sampleTracks = cached.profile.tracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                                sampleReleases = releases,
+                                description = cached.profile.description,
+                                crossPlatformRefs = refs,
+                            )
+                        }
+                    }
+                if (preferences.appearance.first().offline) {
+                    return@withContext ArtistCatalogProbeResult.TemporarilyUnavailable(key, message = "Офлайн")
+                }
+                if (budget != null) budget.request("youtube") { youtube.probeArtist(key) }
+                else youtube.probeArtist(key)
+            }
+            "soundcloud" -> {
+                soundCloudArtists.get(key)
+                    ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.storedAt < 600_000 }
+                    ?.value
+                    ?.let { cached ->
+                        val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(cached.description, key = key)
+                        return@withContext if (cached.tracks.isEmpty()) {
+                            ArtistCatalogProbeResult.ConfirmedEmpty(
+                                key = key,
+                                artist = cached.artist,
+                                description = cached.description,
+                                crossPlatformRefs = refs,
+                            )
+                        } else {
+                            ArtistCatalogProbeResult.Available(
+                                key = key,
+                                artist = cached.artist,
+                                trackCount = cached.tracks.size,
+                                sampleTracks = cached.tracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                                sampleReleases = cached.tracks.mapNotNull { it.album.takeIf(String::isNotBlank) }.distinct(),
+                                description = cached.description,
+                                crossPlatformRefs = refs,
+                            )
+                        }
+                    }
+                if (preferences.appearance.first().offline) {
+                    return@withContext ArtistCatalogProbeResult.TemporarilyUnavailable(key, message = "Офлайн")
+                }
+                if (budget != null) budget.request("soundcloud") { soundCloud.probeArtist(key) }
+                else soundCloud.probeArtist(key)
+            }
+            else -> ArtistCatalogProbeResult.InvalidPage(key, "Неизвестный источник")
+        }
+    }
+
+    internal fun artistCatalogSources(budget: SearchProviderBudget): List<ArtistCatalogSource> = listOf(
+        object : ArtistCatalogSource {
+            override val name = "youtube"
+            override suspend fun probeArtist(key: CatalogKey): ArtistCatalogProbeResult =
+                probeArtistDirect(key, budget)
+            override suspend fun searchArtists(query: String): List<CatalogArtist> =
+                budget.request("youtube") { youtube.searchCatalog(query, CatalogKind.ARTIST) }
+                    .filterIsInstance<CatalogArtist>()
+        },
+        object : ArtistCatalogSource {
+            override val name = "soundcloud"
+            override suspend fun probeArtist(key: CatalogKey): ArtistCatalogProbeResult =
+                probeArtistDirect(key, budget)
+            override suspend fun searchArtists(query: String): List<CatalogArtist> =
+                budget.request("soundcloud") { soundCloud.searchCatalog(query, CatalogKind.ARTIST) }
+                    .filterIsInstance<CatalogArtist>()
+        },
+        object : ArtistCatalogSource {
+            override val name = "local"
+            override val isLocal = true
+            override suspend fun probeArtist(key: CatalogKey): ArtistCatalogProbeResult =
+                probeArtistDirect(key)
+            override suspend fun searchArtists(query: String): List<CatalogArtist> =
+                withContext(Dispatchers.IO) { searchDevice(query, CatalogKind.ARTIST).filterIsInstance<CatalogArtist>() }
+        },
+    )
+
     internal suspend fun artistKeyForTrack(trackId: String, name: String): CatalogKey? = withContext(Dispatchers.IO) {
         val source = dao.track(trackId)?.source ?: trackId.substringBefore(':')
         val nameKey = normalizeTagKey(name)
@@ -85,6 +221,76 @@ class MusicCatalogRepository internal constructor(
         }
     }
 
+    internal fun cachedArtistAvatar(artistName: String): ResolvedArtistAvatar? {
+        val key = HomeRecordingIdentity.artistKey(artistName)
+        return artistAvatars.get(key)
+    }
+
+    internal suspend fun clearArtistAvatarCache() = artistAvatars.clear()
+
+    /**
+     * Resolves an artist's avatar (and catalog key) using Soneth's existing
+     * Artist Search providers (YouTube Music, then SoundCloud), caching hits
+     * on disk and in memory so «Твой звук» opens immediately on repeat visits.
+     */
+    internal suspend fun resolveArtistAvatar(
+        artistName: String,
+        forceRefresh: Boolean = false,
+    ): ResolvedArtistAvatar = withContext(Dispatchers.IO) {
+        val term = artistName.trim()
+        val cacheKey = HomeRecordingIdentity.artistKey(term)
+        if (term.isEmpty() || cacheKey.isEmpty()) return@withContext ResolvedArtistAvatar()
+        if (!forceRefresh) {
+            artistAvatars.get(cacheKey)?.let { return@withContext it }
+        }
+        if (preferences.appearance.first().offline) {
+            return@withContext artistAvatars.get(cacheKey) ?: ResolvedArtistAvatar()
+        }
+        val nameKey = normalizeTagKey(term)
+        fun pickBest(hits: List<CatalogHit>): CatalogArtist? {
+            val artists = hits.filterIsInstance<CatalogArtist>()
+            val exact = artists.filter { normalizeTagKey(it.title) == nameKey }
+            val candidates = exact.ifEmpty {
+                artists.filter {
+                    val normalized = normalizeTagKey(it.title)
+                    normalized.startsWith(nameKey) || nameKey.startsWith(normalized) || normalized.contains(nameKey)
+                }
+            }.ifEmpty { artists.take(2) }
+            return candidates.firstOrNull { it.artwork.isNotBlank() && it.verified }
+                ?: candidates.firstOrNull { it.artwork.isNotBlank() }
+                ?: exact.firstOrNull()
+                ?: candidates.firstOrNull()
+        }
+        suspend fun queryProvider(source: String): CatalogArtist? = try {
+            withTimeoutOrNull(6_000) { pickBest(search(term, source, CatalogKind.ARTIST) {}) }
+        } catch (_: Exception) {
+            null
+        }
+
+        val ytHit = queryProvider("youtube")
+        var bestKey = ytHit?.key
+        var bestUrl = ytHit?.artwork.orEmpty().trim()
+
+        if (bestUrl.isEmpty()) {
+            val scHit = queryProvider("soundcloud")
+            if (scHit != null) {
+                if (bestKey == null) bestKey = scHit.key
+                if (scHit.artwork.isNotBlank()) bestUrl = scHit.artwork.trim()
+            }
+        }
+        if (bestUrl.isEmpty() && bestKey != null) {
+            bestUrl = try {
+                withTimeoutOrNull(4_500) { artist(bestKey).artist.artwork.trim() }.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        val resolved = ResolvedArtistAvatar(bestUrl, bestKey)
+        artistAvatars.put(cacheKey, resolved)
+        resolved
+    }
+
     suspend fun artistReleases(key: CatalogKey): List<CatalogAlbum> = withContext(Dispatchers.IO) {
         validate(key, CatalogKind.ARTIST)
         when (key.source) {
@@ -93,6 +299,15 @@ class MusicCatalogRepository internal constructor(
             else -> deviceArtist(key).second.filter { knownAlbum(it.album) }
                 .groupBy { it.albumIdentity() }.entries.map { (identity, rows) -> deviceRelease(identity, rows) }
                 .sortedBy { it.title.lowercase(Locale.ROOT) }
+        }
+    }
+
+    suspend fun artistTracks(key: CatalogKey): List<Track> = withContext(Dispatchers.IO) {
+        validate(key, CatalogKind.ARTIST)
+        when (key.source) {
+            "youtube" -> artistRecordings.cached(key) { bounded { youtube.artistTracks(youtubeArtist(key)) } }
+            "soundcloud" -> artistRecordings.cached(key) { bounded { soundCloud.artistTracks(key) } }
+            else -> tracks(deviceArtist(key).second)
         }
     }
 

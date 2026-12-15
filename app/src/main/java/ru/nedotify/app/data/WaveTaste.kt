@@ -1,0 +1,199 @@
+package ru.nedotify.app.data
+
+import kotlin.math.pow
+
+internal data class WaveTaste(
+    val recordings: Map<Long, Double> = emptyMap(),
+    val artists: Map<String, Double> = emptyMap(),
+    val anchors: List<String> = emptyList(),
+    val neighbors: Map<String, Set<String>> = emptyMap(),
+    val favorites: Set<String> = emptySet(),
+    val reasons: Map<Long, String> = emptyMap(),
+    val mutedArtists: Set<String> = emptySet(),
+)
+
+private const val DAY_MS = 86_400_000L
+private const val NEIGHBOR_DISTANCE = 5
+private const val HISTORY_NEIGHBOR_MS = 30 * 60_000L
+private val featuredArtist = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+""")
+private val embeddedArtist = Regex("""\s+[-–—|]\s+""")
+
+private data class TasteCredit(val key: String, val name: String)
+private data class TasteEvidence(val points: Double, val reason: String)
+private data class TastePlay(val recording: Long, val at: Long, val evidence: TasteEvidence)
+
+private class DailyTaste {
+    var positive: TasteEvidence? = null
+        private set
+    var penalty = 0.0
+        private set
+
+    fun add(evidence: TasteEvidence) {
+        if (evidence.points < 0.0) penalty = minOf(penalty, evidence.points)
+        else if (evidence.points > (positive?.points ?: 0.0)) positive = evidence
+    }
+}
+
+internal fun waveTaste(
+    library: WaveLibrary,
+    chosenArtists: List<String>,
+    now: Long,
+    config: WaveRankingConfig,
+    artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+): WaveTaste {
+    val rowsByTrack = library.rows.associateBy { it.track.id }
+    val rowsByRecording = library.rows.mapNotNull { row ->
+        library.links[row.track.id]?.takeUnless { it in library.blocked }?.let { it to row }
+    }.groupBy({ it.first }, { it.second })
+    val credits = rowsByRecording.mapNotNull { (id, rows) ->
+        rows.firstNotNullOfOrNull { it.track.tasteCredit() }?.let { id to it }
+    }.toMap()
+    val saved = library.playlistLinks.filter(PlaylistTrack::savedByUser)
+        .mapNotNullTo(hashSetOf()) { library.links[it.trackId] }
+
+    val plays = tastePlays(library, rowsByTrack, now, config)
+    val daily = mutableMapOf<Pair<Long, Long>, DailyTaste>()
+    for (play in plays) {
+        val decay = 0.5.pow((now - play.at).toDouble() / config.tasteHalfLifeMs)
+        daily.getOrPut(play.recording to (play.at / DAY_MS), ::DailyTaste)
+            .add(play.evidence.copy(points = play.evidence.points * decay))
+    }
+    val dailyByRecording = daily.entries.groupBy({ it.key.first }, { it.value })
+    val recordingPoints = mutableMapOf<Long, Double>()
+    val artistPoints = mutableMapOf<String, Double>()
+    val names = mutableMapOf<String, String>()
+    val reasons = mutableMapOf<Long, String>()
+    for ((id, rows) in rowsByRecording) {
+        val days = dailyByRecording[id].orEmpty()
+        val positives = days.mapNotNull { it.positive }.toMutableList()
+        if (rows.any { it.track.favorite }) positives += TasteEvidence(config.favoritePoints, "В избранном")
+        if (id in saved || rows.any { it.playlistSaved }) positives += TasteEvidence(config.playlistPoints, "Сохранено в плейлисте")
+        val points = positives.sumOf(TasteEvidence::points) + days.sumOf(DailyTaste::penalty)
+        if (points > 0) {
+            recordingPoints[id] = points
+            reasons[id] = positives.maxBy(TasteEvidence::points).reason
+        }
+        val credit = credits[id] ?: continue
+        if (points == 0.0) continue
+        artistPoints.merge(credit.key, points, Double::plus)
+        names.putIfAbsent(credit.key, credit.name)
+    }
+    for (name in chosenArtists.map(RiffTrackIdentity::stripYoutubeTopic).distinctBy(HomeRecordingIdentity::artistKey)) {
+        val key = HomeRecordingIdentity.artistKey(name)
+        if (key.isBlank()) continue
+        artistPoints.merge(key, config.listenPoints, Double::plus)
+        names.putIfAbsent(key, name)
+    }
+    val muted = artistFrequencies.filterValues { it == ArtistTasteFrequency.NEVER }.keys
+    val adjustedArtists = buildMap {
+        for ((key, points) in artistPoints) {
+            if (points <= 0.0 || key in muted) continue
+            val multiplier = when (artistFrequencies[key]) {
+                ArtistTasteFrequency.MORE -> 1.65
+                ArtistTasteFrequency.LESS -> 0.35
+                ArtistTasteFrequency.NEVER -> 0.0
+                else -> 1.0
+            }
+            val weighted = points * multiplier
+            if (weighted > 0.0) put(key, weighted)
+        }
+    }
+    val anchors = adjustedArtists.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }
+        .thenBy { it.key }).take(config.anchorLimit).map { names.getValue(it.key) }
+    fun normalized(points: Double) = points / (points + config.favoritePoints.coerceAtLeast(1.0))
+    return WaveTaste(
+        recordings = recordingPoints.mapValues { normalized(it.value) },
+        artists = adjustedArtists.mapValues { normalized(it.value) },
+        anchors = anchors,
+        neighbors = tasteNeighbors(library, plays, credits, adjustedArtists.keys),
+        favorites = adjustedArtists.keys,
+        reasons = reasons,
+        mutedArtists = muted,
+    )
+}
+
+private fun Track.tasteCredit(): TasteCredit? {
+    val key = HomeRecordingIdentity.artistKey(this)
+    if (key.isBlank()) return null
+    val credited = RiffTrackIdentity.stripYoutubeTopic(artist).split(featuredArtist, limit = 2).first().trim()
+    val name = sequenceOf(credited, title.split(embeddedArtist, limit = 2).first().trim())
+        .firstOrNull { HomeRecordingIdentity.artistKey(it) == key } ?: return null
+    return TasteCredit(key, name)
+}
+
+private fun tastePlays(
+    library: WaveLibrary,
+    rows: Map<String, DiscoveryCandidate>,
+    now: Long,
+    config: WaveRankingConfig,
+): List<TastePlay> {
+    val since = (now - config.memoryMs).coerceAtLeast(0)
+    val sessionEvents = library.events.filter {
+        it.sessionId != null && it.occurredAt in since..now &&
+            (it.kind == WaveEventKind.FINISH.name || it.kind == WaveEventKind.EARLY_SKIP.name)
+    }.groupBy { it.sessionId }
+    val firstListen = mutableMapOf<Long, Long>()
+    val plays = mutableListOf<TastePlay>()
+    for (session in mergeWaveProgress(library.sessions)) {
+        if (session.startedAt !in since..now || session.listenedMs <= 0) continue
+        val recording = library.links[session.trackId] ?: continue
+        if (recording in library.blocked) continue
+        val duration = rows[session.trackId]?.track?.durationMs ?: 0L
+        val facts = sessionEvents[session.id].orEmpty().filter {
+            it.recordingId == recording && it.occurredAt >= session.startedAt
+        }
+        val skip = config.earlySkip(session.listenedMs) &&
+            (session.earlySkip || facts.any { it.kind == WaveEventKind.EARLY_SKIP.name })
+        val meaningful = session.listenedMs >= meaningfulWaveMs(duration)
+        val finished = (duration > 0 && session.listenedMs >= duration * config.finishRatio) ||
+            (meaningful && (session.completed || facts.any { it.kind == WaveEventKind.FINISH.name }))
+        val replay = !skip && meaningful && session.startedAt >
+            firstListen.getOrPut(recording) { session.startedAt } && session.selectedByUser
+        val evidence = when {
+            skip -> TasteEvidence(config.skipPoints, "")
+            replay -> TasteEvidence(config.replayPoints, "Вы выбирали запись повторно")
+            finished -> TasteEvidence(config.finishPoints, "Вы дослушивали запись")
+            meaningful -> TasteEvidence(config.listenPoints, "Вы слушали запись")
+            else -> continue
+        }
+        plays += TastePlay(recording, session.startedAt, evidence)
+    }
+    return plays
+}
+
+private fun tasteNeighbors(
+    library: WaveLibrary,
+    plays: List<TastePlay>,
+    credits: Map<Long, TasteCredit>,
+    positiveArtists: Set<String>,
+): Map<String, Set<String>> {
+    val neighbors = mutableMapOf<String, MutableSet<String>>()
+    fun relate(first: Long, second: Long) {
+        val left = credits[first]?.key ?: return
+        val right = credits[second]?.key ?: return
+        if (left == right) return
+        if (left in positiveArtists) neighbors.getOrPut(right) { linkedSetOf() } += left
+        if (right in positiveArtists) neighbors.getOrPut(left) { linkedSetOf() } += right
+    }
+
+    val heard = plays.filter { it.evidence.points > 0 }
+    for ((index, play) in heard.withIndex()) {
+        for (next in index + 1 until minOf(index + NEIGHBOR_DISTANCE + 1, heard.size)) {
+            val neighbor = heard[next]
+            if (neighbor.at - play.at > HISTORY_NEIGHBOR_MS) break
+            relate(play.recording, neighbor.recording)
+        }
+    }
+    for (playlist in library.playlistLinks.groupBy(PlaylistTrack::playlistId).values) {
+        val ordered = playlist.sortedBy(PlaylistTrack::position)
+        for ((index, link) in ordered.withIndex()) {
+            val id = library.links[link.trackId] ?: continue
+            for (next in index + 1 until ordered.size) {
+                val neighbor = ordered[next]
+                if (neighbor.position - link.position > NEIGHBOR_DISTANCE) break
+                library.links[neighbor.trackId]?.let { relate(id, it) }
+            }
+        }
+    }
+    return neighbors
+}

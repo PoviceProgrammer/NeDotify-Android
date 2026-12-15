@@ -83,7 +83,23 @@ internal class HomeDeezerCatalog(private val network: MusicNetwork) {
         if (!catalogId.matches(id)) return emptyList()
         val entry = sourceObject(network.get("https://api.deezer.com/track/$id", maxBytes = 256 * 1024))
         if (entry.optText("id") != id) return emptyList()
+        val bpm = entry.optDouble("bpm").takeIf { it.isFinite() && it in 30.0..260.0 }
+        val gain = entry.optDouble("gain").takeIf { it.isFinite() }
         val release = entry.optJSONObject("album")
+        val parsedDate = WaveReleaseDateParser.parse(
+            entry.optText("release_date").ifBlank { release?.optText("release_date").orEmpty() },
+        )
+        if (bpm != null || gain != null || parsedDate != null) {
+            WaveMetadataCache.putTrack(
+                "deezer:$id",
+                WaveTrackMetadata(
+                    bpm = bpm,
+                    gainDb = gain,
+                    releaseDate = parsedDate?.formatted.orEmpty(),
+                    releaseTimestampMs = parsedDate?.timestampMs ?: 0L,
+                ),
+            )
+        }
         val albumId = release?.optText("id")?.takeIf(catalogId::matches)
         val main = entry.optJSONObject("artist")?.optText("id")
         val guest = entry.optJSONArray("contributors")?.objects().orEmpty()

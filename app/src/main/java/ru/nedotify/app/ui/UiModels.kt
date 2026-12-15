@@ -21,6 +21,7 @@ data class SearchState(
     val warning: String? = null,
     val suggestedQuery: String? = null,
     val moreSections: Set<SearchSection> = emptySet(),
+    val excludedBestArtistKeys: Set<CatalogKey> = emptySet(),
 )
 data class ReportState(val busy:Boolean=true,val report:ListeningReport?=null,val error:String?=null)
 internal data class AnnualReportState(
@@ -34,7 +35,37 @@ internal data class MonthlyReportState(
     val failed: Boolean = false,
 )
 data class ProfileSaveState(val busy:Boolean=false,val error:String?=null,val revision:Long=0)
-data class LyricsState(val trackId:String="",val loading:Boolean=false,val plain:String="",
-    val lines:List<LrcLine> = emptyList(),val error:String?=null,val instrumental:Boolean=false,val source:String="") {
+data class LyricsState(
+    val trackId: String = "",
+    val loading: Boolean = false,
+    val plain: String = "",
+    val lines: List<LrcLine> = emptyList(),
+    val error: String? = null,
+    val instrumental: Boolean = false,
+    val source: String = "",
+    val isManual: Boolean = false,
+    val translationEnabled: Boolean = false,
+    val translationLoading: Boolean = false,
+    val translatedLines: List<String> = emptyList(),
+    val translationError: String? = null,
+    val translationNotice: String? = null,
+    val detectedLanguage: String = "",
+    val translationTargetCode: String = "",
+    val translationFingerprint: String = "",
+) {
     internal val hasContent: Boolean get() = instrumental || plain.isNotBlank() || lines.isNotEmpty()
+    internal val hasTranslatableText: Boolean get() = !instrumental && (lines.any { it.text.isNotBlank() } || plain.isNotBlank())
 }
+
+internal data class ManualLyricsSearchState(
+    val trackId: String = "",
+    val query: String = "",
+    val loading: Boolean = false,
+    val candidates: List<ManualLyricsCandidate> = emptyList(),
+    val error: String? = null,
+    val previewCandidate: ManualLyricsCandidate? = null,
+    val previewLoading: Boolean = false,
+    val previewResult: LyricsResult? = null,
+    val previewError: String? = null,
+    val applying: Boolean = false,
+)
