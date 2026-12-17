@@ -1,10 +1,28 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,25 +36,39 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ru.nedotify.app.data.PlayerBackgroundStyle
+import ru.nedotify.app.data.PlayerCustomizationState
 import ru.nedotify.app.data.PlayerPlayButtonShape
 import ru.nedotify.app.data.PlayerQueueStyle
 import ru.nedotify.app.data.PlayerSeekBarStyle
 import ru.nedotify.app.data.PlayerStyle
 import ru.nedotify.app.data.PlayerTitleAlignment
+import ru.nedotify.app.ui.style.BrandedMotion
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 /**
  * Miniature layout thumbnail for Section 1 («Стиль плеера»).
@@ -518,6 +550,415 @@ internal fun PlayButtonShapePreview(
                     tint = cleanGlyphTint,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Compact live player preview shown at the top of «Плеер».
+ *
+ * It deliberately composes the real background renderer, seek-bar renderer, queue preview,
+ * vinyl physics and play/pause control, so changing any parameter on the cards below is
+ * reflected here through the same code paths that drive the full-screen player.
+ */
+@Composable
+internal fun PlayerSettingsLivePreview(
+    state: PlayerCustomizationState,
+    previewState: MiniPlayerPreviewState,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val reduced = LocalReduceMotion.current
+    val powerSave = LocalPowerSave.current
+    val animated = !reduced && !powerSave
+    val shape = RoundedCornerShape(20.dp)
+    val track = previewState.track
+    val darkBackdrop = state.backgroundStyle.usesDarkBackdrop(isDark)
+    val backgroundEnabled = state.backgroundStyle != PlayerBackgroundStyle.NONE
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (animated) BrandedMotion.runner() else snap(),
+            )
+            .clip(shape)
+            .background(if (isDark) colors.surfaceContainer else colors.surface)
+            .border(
+                width = 1.dp,
+                color = colors.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.72f),
+                shape = shape,
+            )
+            .testTag("player-settings-preview"),
+    ) {
+        PlayerAtmosphere(
+            atmosphere = previewState.atmosphere,
+            enabled = backgroundEnabled,
+            frosted = true,
+            dark = darkBackdrop,
+            backgroundStyle = state.backgroundStyle,
+            playing = track.isPlaying,
+        ) {
+            PlayerSettingsPreviewContent(
+                state = state,
+                previewState = previewState,
+                animated = animated,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsPreviewContent(
+    state: PlayerCustomizationState,
+    previewState: MiniPlayerPreviewState,
+    animated: Boolean,
+) {
+    val frost = LocalPlayerFrost.current
+    val colors = MaterialTheme.colorScheme
+    val ink = frost?.ink ?: colors.onSurface
+    val muted = frost?.muted ?: colors.onSurfaceVariant
+    val accent = frost?.active ?: colors.primary
+    val track = previewState.track
+
+    val alignSpec = if (animated) BrandedMotion.runner<Float>() else snap<Float>()
+    val alignmentBias by animateFloatAsState(
+        targetValue = when (state.titleAlignment) {
+            PlayerTitleAlignment.START -> -1f
+            PlayerTitleAlignment.CENTER -> 0f
+            PlayerTitleAlignment.END -> 1f
+        },
+        animationSpec = alignSpec,
+        label = "player-settings-preview-title-bias",
+    )
+    val titleAlign = when {
+        alignmentBias < -0.33f -> TextAlign.Start
+        alignmentBias > 0.33f -> TextAlign.End
+        else -> TextAlign.Center
+    }
+    val vinylAngle = rememberVinylRotationAngle(
+        enabled = state.style == PlayerStyle.VINYL,
+        playing = track.isPlaying,
+        saveKey = "player-settings-preview-vinyl-angle",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        PlayerSettingsPreviewArtwork(
+            style = state.style,
+            track = track,
+            ink = ink,
+            accent = accent,
+            animated = animated,
+            vinylAngle = vinylAngle,
+            modifier = Modifier.testTag("player-preview-artwork-${state.style.storageKey}"),
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp)
+                .testTag("player-preview-title-${state.titleAlignment.storageKey}"),
+            contentAlignment = BiasAlignment(alignmentBias, 0f),
+        ) {
+            Crossfade(
+                targetState = track.title,
+                animationSpec = if (animated) tween(DesignTokens.Motion.normal) else snap(),
+                label = "player-settings-preview-title",
+            ) { title ->
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = ink,
+                    textAlign = titleAlign,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp),
+            horizontalArrangement = Arrangement.aligned(BiasAlignment.Horizontal(alignmentBias)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.coverInCover,
+                enter = if (!animated) EnterTransition.None else
+                    fadeIn(BrandedMotion.state(false)) +
+                        expandHorizontally(BrandedMotion.state(false)),
+                exit = if (!animated) ExitTransition.None else
+                    fadeOut(BrandedMotion.switch(false)) +
+                        shrinkHorizontally(BrandedMotion.switch(false)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PlayerSettingsPreviewMiniCover(
+                        track = track,
+                        accent = accent,
+                        ink = ink,
+                        vinylStyle = state.style == PlayerStyle.VINYL,
+                        modifier = Modifier.testTag("player-preview-cover-in-cover"),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+            }
+            Crossfade(
+                targetState = track.artist,
+                animationSpec = if (animated) tween(DesignTokens.Motion.normal) else snap(),
+                label = "player-settings-preview-artist",
+            ) { artist ->
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                    color = muted,
+                    textAlign = titleAlign,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(20.dp)
+                .testTag("player-preview-seekbar-${state.seekBarStyle.storageKey}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            SeekBarStylePreview(
+                style = state.seekBarStyle,
+                active = true,
+                compactChip = false,
+                modifier = Modifier.fillMaxSize(),
+                animate = animated,
+            )
+        }
+
+        Spacer(Modifier.height(3.dp))
+
+        AnimatedContent(
+            targetState = state.queueStyle,
+            transitionSpec = {
+                if (!animated) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    (fadeIn(tween(DesignTokens.MotionBranded.state, easing = LiquidEase)) +
+                        expandVertically(BrandedMotion.runner())) togetherWith
+                        (fadeOut(tween(DesignTokens.Motion.fast)) +
+                            shrinkVertically(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)))
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = "player-settings-preview-queue",
+        ) { queueStyle ->
+            QueueStylePreview(
+                style = queueStyle,
+                active = true,
+                compactChip = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("player-preview-queue-${queueStyle.storageKey}"),
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedIcon(
+                LiquidIcons.SkipDouble,
+                null,
+                Modifier
+                    .size(17.dp)
+                    .scale(-1f, 1f),
+                tint = ink.copy(alpha = 0.68f),
+            )
+            Spacer(Modifier.width(18.dp))
+            PlayerPlayToggle(
+                playing = track.isPlaying,
+                buffering = false,
+                playWhenReady = track.isPlaying,
+                hasTrack = true,
+                shape = state.playButtonShape,
+                onClick = {},
+                size = 48.dp,
+                compact = true,
+                interactive = false,
+                modifier = Modifier.testTag("player-preview-toggle"),
+                shapeTestTag = "player-preview-play-shape-${state.playButtonShape.storageKey}",
+            )
+            Spacer(Modifier.width(18.dp))
+            AnimatedIcon(
+                LiquidIcons.SkipDouble,
+                null,
+                Modifier.size(17.dp),
+                tint = ink.copy(alpha = 0.68f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsPreviewArtwork(
+    style: PlayerStyle,
+    track: MiniPlayerPreviewTrack,
+    ink: Color,
+    accent: Color,
+    animated: Boolean,
+    vinylAngle: State<Float>,
+    modifier: Modifier = Modifier,
+) {
+    val motionSpec: AnimationSpec<Dp> = if (animated) {
+        BrandedMotion.runner()
+    } else {
+        snap()
+    }
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val targetWidth = if (style == PlayerStyle.LARGE) maxWidth else 56.dp
+        val targetHeight = if (style == PlayerStyle.LARGE) 68.dp else 56.dp
+        val width by animateDpAsState(targetWidth, motionSpec, label = "player-preview-artwork-width")
+        val height by animateDpAsState(targetHeight, motionSpec, label = "player-preview-artwork-height")
+        val corner by animateDpAsState(
+            targetValue = if (style == PlayerStyle.VINYL) 28.dp else 14.dp,
+            animationSpec = motionSpec,
+            label = "player-preview-artwork-corner",
+        )
+
+        Box(
+            modifier = Modifier
+                .width(width)
+                .height(height)
+                .graphicsLayer {
+                    rotationZ = if (style == PlayerStyle.VINYL) vinylAngle.value else 0f
+                }
+                .clip(RoundedCornerShape(corner))
+                .background(ink.copy(alpha = 0.10f)),
+        ) {
+            Crossfade(
+                targetState = if (track.hasTrack) track.artwork else "",
+                animationSpec = if (animated) tween(DesignTokens.Motion.player) else snap(),
+                label = "player-preview-artwork-crossfade",
+            ) { artwork ->
+                if (track.hasTrack && artwork.isNotBlank()) {
+                    Cover(
+                        url = artwork,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    PlayerSettingsPreviewArtworkFallback(accent = accent, ink = ink)
+                }
+            }
+            if (style == PlayerStyle.VINYL) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val radius = size.minDimension / 2f
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.18f),
+                        radius = radius * 0.47f,
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.30f),
+                        radius = radius * 0.10f,
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.20f),
+                        radius = radius * 0.026f,
+                    )
+                }
+            }
+            if (style == PlayerStyle.LARGE) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.58f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.24f),
+                            ),
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsPreviewArtworkFallback(
+    accent: Color,
+    ink: Color,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ink.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.78f)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.20f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedIcon(
+                AppIcons.Music,
+                null,
+                Modifier.size(20.dp),
+                tint = accent.copy(alpha = 0.86f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsPreviewMiniCover(
+    track: MiniPlayerPreviewTrack,
+    accent: Color,
+    ink: Color,
+    vinylStyle: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val shape = if (vinylStyle) CircleShape else RoundedCornerShape(4.dp)
+    Box(
+        modifier = modifier
+            .size(16.dp)
+            .clip(shape)
+            .background(ink.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (track.hasTrack && track.artwork.isNotBlank()) {
+            Cover(
+                url = track.artwork,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AnimatedIcon(
+                AppIcons.Music,
+                null,
+                Modifier.size(9.dp),
+                tint = accent.copy(alpha = 0.86f),
+            )
         }
     }
 }

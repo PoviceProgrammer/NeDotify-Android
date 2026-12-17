@@ -7,6 +7,9 @@ import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.core.content.ContextCompat
@@ -61,7 +64,7 @@ val LocalOffline=staticCompositionLocalOf { false }
 val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop") }
 
 @Composable
-internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,content:@Composable ()->Unit) {
+internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,powerSave:Boolean=LocalPowerSave.current,content:@Composable ()->Unit) {
     val systemReduceMotion = LocalSystemReduceMotion.current ?: rememberReducedMotion()
     val reduceMotion = appearance.reduceMotion || systemReduceMotion
     val resolvedAccentColor = when (appearance.accent) {
@@ -103,6 +106,7 @@ internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color
             dynamicColors = false,
             uiStyle = UiStyle.Branded,
             brandedTypography = typography,
+            powerSave = powerSave,
             content = content,
         )
     }
@@ -124,8 +128,9 @@ fun NeDotifyTheme(
     artworkColor: Color? = null,
     dynamicColors: Boolean = accent == "system",
     uiStyle: UiStyle = UiStyle.Classic,
+    powerSave: Boolean = LocalPowerSave.current,
     content: @Composable () -> Unit,
-) = NeDotifyTheme(dark, accent, artworkColor, dynamicColors, uiStyle, sonethTypography, content)
+) = NeDotifyTheme(dark, accent, artworkColor, dynamicColors, uiStyle, sonethTypography, powerSave, content)
 
 @Composable
 private fun NeDotifyTheme(
@@ -135,6 +140,7 @@ private fun NeDotifyTheme(
     dynamicColors: Boolean,
     uiStyle: UiStyle,
     brandedTypography: Typography,
+    powerSave: Boolean,
     content: @Composable () -> Unit,
 ) {
     val target=if(dynamicColors && artworkColor==null) {
@@ -159,7 +165,7 @@ private fun NeDotifyTheme(
             }
         }
     }
-    val colors=animatedPalette(target)
+    val colors=animatedPalette(target, powerSave)
     fun type(size:Int,line:Int,weight:Int)=androidx.compose.ui.text.TextStyle(
         fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=FontWeight(weight))
     val body=type(DesignTokens.Typography.Body.size,DesignTokens.Typography.Body.lineHeight,DesignTokens.Typography.Body.weight)
@@ -180,11 +186,11 @@ private fun NeDotifyTheme(
 }
 
 @Composable
-private fun animatedPalette(target:ColorScheme):ColorScheme {
-    if (LocalReduceMotion.current) return target
+private fun animatedPalette(target:ColorScheme, powerSave:Boolean):ColorScheme {
+    if (LocalReduceMotion.current || powerSave) return target
     val transition=updateTransition(target,label="app-palette")
     @Composable fun color(label:String, role:(ColorScheme)->Color):Color = transition.animateColor(
-        transitionSpec={tween(380,easing=LiquidEase)},label=label) { role(it) }.value
+        transitionSpec={tween(DesignTokens.MotionBranded.palette,easing=LiquidEase)},label=label) { role(it) }.value
     val background=color("background"){it.background}
     val surface=color("surface"){it.surface}
     val primary=color("primary"){it.primary}
@@ -248,8 +254,10 @@ fun Modifier.glass(radius:Dp=DesignTokens.Radius.medium.dp,frosted:Boolean=false
         else -> (style.blurPx * 0.7f).dp
     }
     val targetAlpha = if (glassOn) (1f - (style.opacity / 100f) * 0.72f).coerceIn(0.24f, 0.96f) else 1f
-    val blur by androidx.compose.animation.core.animateDpAsState(targetBlur,tween(290,easing=LiquidEase),label="glass-blur")
-    val tint by androidx.compose.animation.core.animateFloatAsState(targetAlpha,tween(290,easing=LiquidEase),label="glass-tint")
+    val glassSpec = if (LocalReduceMotion.current || LocalPowerSave.current) snap<Dp>() else tween(DesignTokens.Motion.player, easing = LiquidEase)
+    val tintSpec = if (LocalReduceMotion.current || LocalPowerSave.current) snap<Float>() else tween(DesignTokens.Motion.player, easing = LiquidEase)
+    val blur by animateDpAsState(targetBlur, glassSpec, label = "glass-blur")
+    val tint by animateFloatAsState(targetAlpha, tintSpec, label = "glass-tint")
     return this.clip(shape).then(if(canBlur && (enabled || blur>0.dp))Modifier.hazeEffect(LocalBackdrop.current,HazeStyle(
         backgroundColor=colors.surface,tint=HazeTint(colors.surface.copy(alpha=tint)),blurRadius=blur,
         noiseFactor=0f,fallbackTint=HazeTint(colors.surface))) else Modifier.background(colors.surface.copy(alpha = tint)))

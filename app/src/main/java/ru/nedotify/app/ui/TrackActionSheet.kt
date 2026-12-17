@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -247,11 +248,12 @@ private fun TrackSheetAction(
     val pressed by interaction.collectIsPressedAsState()
     val press = animateFloatAsState(if (pressed) 1f else 0f, BrandedMotion.press(reduced), label = "track-action-press")
     val colors = MaterialTheme.colorScheme
-    val tint = when {
+    val targetTint = when {
         !enabled -> colors.onSurface.copy(alpha = .38f)
         selected -> colors.primary
         else -> colors.onSurface
     }
+    val tint by animateColorAsState(targetTint, BrandedMotion.state(reduced), label = "track-action-tint")
     Row(
         modifier.then(if (iconOnly) Modifier else Modifier.fillMaxWidth()).heightIn(min = 48.dp)
             .clip(if (iconOnly) CircleShape else RoundedCornerShape(12.dp))

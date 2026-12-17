@@ -8,12 +8,12 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -135,13 +136,19 @@ internal fun WelcomeWizardContent(
 ) {
     val dark = appearanceIsDark(draft.appearance, isSystemInDarkTheme())
     val focus = LocalFocusManager.current
+    val stepScrolls = rememberSaveable(
+        saver = listSaver<List<ScrollState>, Int>(
+            save = { states -> states.map { it.value } },
+            restore = { values -> values.map { ScrollState(it) } },
+        ),
+    ) { List(LAST_WELCOME_STEP + 1) { ScrollState(0) } }
     BackHandler {
         if (!draft.submitting) {
             focus.clearFocus()
             if (draft.step == 0) onSkip() else onChangeStep(-1)
         }
     }
-    NeDotifyTheme(draft.appearance, dark, null) {
+    NeDotifyTheme(draft.appearance, dark, null, powerSave = powerSave) {
         val colors = MaterialTheme.colorScheme
         val backdrop = remember { HazeState() }
         val density = LocalDensity.current
@@ -203,7 +210,7 @@ internal fun WelcomeWizardContent(
                                 label = "welcome-step",
                                 direction = { from, to -> to.compareTo(from) },
                             ) { step ->
-                                val scroll = rememberScrollState()
+                                val scroll = stepScrolls[step]
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1044,13 +1051,23 @@ private fun WelcomeTabStylePicker(
                                 animationSpec = BrandedMotion.state(reduced),
                                 label = "tab-style-bg-${option.id}",
                             )
+                            val borderWidth by animateDpAsState(
+                                targetValue = if (isSelected) 2.dp else 1.dp,
+                                animationSpec = BrandedMotion.state(reduced),
+                                label = "tab-style-border-width-${option.id}",
+                            )
+                            val textColor by animateColorAsState(
+                                targetValue = if (isSelected) colors.onSurface else colors.onSurfaceVariant,
+                                animationSpec = BrandedMotion.state(reduced),
+                                label = "tab-style-text-${option.id}",
+                            )
                             val shape = RoundedCornerShape(14.dp)
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(shape)
                                     .background(tileBg)
-                                    .border(if (isSelected) 2.dp else 1.dp, borderColor, shape)
+                                    .border(borderWidth, borderColor, shape)
                                     .selectable(
                                         selected = isSelected,
                                         role = Role.RadioButton,
@@ -1067,7 +1084,7 @@ private fun WelcomeTabStylePicker(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (isSelected) colors.onSurface else colors.onSurfaceVariant,
+                                    color = textColor,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,

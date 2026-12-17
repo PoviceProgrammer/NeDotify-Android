@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasTestTag
@@ -56,7 +57,10 @@ class PlayerCustomizationScreenTest {
         }
 
         compose.setContent {
-            CompositionLocalProvider(LocalHapticFeedback provides spyHaptic) {
+            CompositionLocalProvider(
+                LocalHapticFeedback provides spyHaptic,
+                LocalReduceMotion provides true,
+            ) {
                 NeDotifyTheme(dark = false, accent = "mint", uiStyle = UiStyle.Branded) {
                     PlayerSettingsContent(
                         state = state,
@@ -73,70 +77,136 @@ class PlayerCustomizationScreenTest {
             }
         }
 
-        // Top bar pill title and back button
+        // Top bar title and back button
         compose.onNodeWithText("Плеер").assertIsDisplayed()
         compose.onNodeWithTag("player-settings-back").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, backClicks) }
 
-        // Section 1: Player Style
-        compose.onNodeWithText("Стиль плеера").assertIsDisplayed()
+        // Compact live preview starts visible and uses the real renderers
+        compose.onNodeWithTag("player-settings-preview").assertIsDisplayed()
+
+        // Style card: all variants are inline
         compose.onNodeWithTag("player-style-standard").assertIsSelected()
         compose.onNodeWithTag("player-style-vinyl").performClick()
         compose.runOnIdle { assertEquals(PlayerStyle.VINYL, state.style) }
+        compose.onNodeWithTag("player-style-row").performScrollToNode(hasTestTag("player-style-large"))
         compose.onNodeWithTag("player-style-large").performClick()
         compose.runOnIdle { assertEquals(PlayerStyle.LARGE, state.style) }
 
-        // Section 2: Player Background
+        // Background card: four inline variants, «Цвет» intentionally absent
         val list = compose.onNodeWithTag("player-settings-list")
         list.performScrollToNode(hasTestTag("player-background-card"))
-        compose.onNodeWithTag("player-background-blended").performClick()
+        compose.onNodeWithTag("player-background-option-color").assertDoesNotExist()
+        val backgroundRow = compose.onNodeWithTag("player-background-row")
+        backgroundRow.performScrollToNode(hasTestTag("player-background-option-blended"))
+        compose.onNodeWithTag("player-background-option-blended").performClick()
         compose.runOnIdle { assertEquals(PlayerBackgroundStyle.BLENDED, state.backgroundStyle) }
-        compose.onNodeWithTag("player-background-cover").performClick()
+        backgroundRow.performScrollToNode(hasTestTag("player-background-option-cover"))
+        compose.onNodeWithTag("player-background-option-cover").performClick()
         compose.runOnIdle { assertEquals(PlayerBackgroundStyle.COVER, state.backgroundStyle) }
 
-        // Section 3: Modal Bottom Sheets & Switch
-        list.performScrollToNode(hasTestTag("player-elements-card"))
-
-        // Queue Bottom Sheet
-        compose.onNodeWithTag("player-setting-queue").performClick()
-        compose.onNodeWithText("Обычный").assertIsDisplayed()
-        compose.onNodeWithText("Расширенный").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(PlayerQueueStyle.EXPANDED, state.queueStyle) }
-
-        // Title Alignment Bottom Sheet
-        compose.onNodeWithTag("player-setting-title-alignment").performClick()
-        compose.onNodeWithText("Слева").assertIsDisplayed()
-        compose.onNodeWithText("По центру").assertIsDisplayed()
-        compose.onNodeWithText("Справа").assertIsDisplayed().performClick()
+        // Title alignment card
+        list.performScrollToNode(hasTestTag("player-title-card"))
+        compose.onNodeWithTag("player-title-row").performScrollToNode(hasTestTag("player-title-option-end"))
+        compose.onNodeWithTag("player-title-option-end").performClick()
         compose.runOnIdle { assertEquals(PlayerTitleAlignment.END, state.titleAlignment) }
 
-        // SeekBar Bottom Sheet (7 options)
+        // Queue card
+        list.performScrollToNode(hasTestTag("player-queue-card"))
+        compose.onNodeWithText("Обычный").assertIsDisplayed()
+        compose.onNodeWithText("Расширенный").assertIsDisplayed()
+        compose.onNodeWithTag("player-queue-option-expanded").performClick()
+        compose.runOnIdle { assertEquals(PlayerQueueStyle.EXPANDED, state.queueStyle) }
+
+        // SeekBar bottom sheet (7 live options, preserved layout)
+        list.performScrollToNode(hasTestTag("player-setting-seekbar-card"))
         compose.onNodeWithTag("player-setting-seekbar").performClick()
-        compose.onNodeWithText("Классический").assertExists()
-        compose.onNodeWithText("Тонкий").assertExists()
-        compose.onNodeWithText("Плавный").assertExists()
-        compose.onNodeWithText("Волнистый").assertExists()
-        compose.onNodeWithText("Переливы").assertExists()
-        compose.onNodeWithText("Волновой").assertExists()
+        PlayerSeekBarStyle.entries.forEachIndexed { index, _ ->
+            compose.onNodeWithTag("sheet-seekbar-option-$index").assertExists()
+        }
         compose.onNodeWithText("Живая волна").performScrollTo().assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(PlayerSeekBarStyle.LIVE_WAVE, state.seekBarStyle) }
 
-        // Play Button Shape Bottom Sheet (3 options)
-        compose.onNodeWithTag("player-setting-play-button").performClick()
-        compose.onNodeWithText("Круг").assertIsDisplayed()
-        compose.onNodeWithText("Квадрат").assertIsDisplayed()
-        compose.onNodeWithText("Чистый").assertIsDisplayed()
-        compose.onNodeWithText("Квадрат").performClick()
+        // Play button shape card
+        list.performScrollToNode(hasTestTag("player-playbutton-card"))
+        compose.onNodeWithTag("player-playbutton-row").performScrollToNode(hasTestTag("player-playbutton-option-square"))
+        compose.onNodeWithText("Круг").assertExists()
+        compose.onNodeWithText("Квадрат").assertExists()
+        compose.onNodeWithText("Чистый").assertExists()
+        compose.onNodeWithTag("player-playbutton-option-square").performClick()
         compose.runOnIdle { assertEquals(PlayerPlayButtonShape.SQUARE, state.playButtonShape) }
 
-        // Cover-in-cover Switch
+        // Cover-in-cover switch
+        list.performScrollToNode(hasTestTag("player-setting-cover-in-cover"))
         compose.onNodeWithTag("player-setting-cover-in-cover").performClick()
         compose.runOnIdle { assertTrue(state.coverInCover) }
         compose.onNodeWithTag("player-setting-cover-in-cover").performClick()
         compose.runOnIdle {
             assertFalse(state.coverInCover)
-            assertTrue("Expected haptic feedback for radio, sheets, and switches", haptics.size >= 10)
+            assertTrue("Expected haptic feedback for inline options, sheet and switch", haptics.size >= 10)
         }
+
+        // The live preview reflects the final state after scrolling back to the top
+        list.performScrollToIndex(0)
+        compose.onNodeWithTag("player-settings-preview").assertIsDisplayed()
+        compose.onNodeWithTag("player-preview-artwork-large").assertExists()
+        compose.onNodeWithTag("player-preview-title-end").assertExists()
+        compose.onNodeWithTag("player-preview-queue-expanded").assertExists()
+        compose.onNodeWithTag("player-preview-seekbar-live_wave").assertExists()
+        compose.onNodeWithTag("player-preview-play-shape-square", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("player-background-cover").assertExists()
+    }
+
+    @Test
+    fun livePreviewReflectsEveryCustomizationChangeAndHidesLegacyColorOption() {
+        var state by mutableStateOf(PlayerCustomizationState())
+
+        compose.setContent {
+            CompositionLocalProvider(LocalReduceMotion provides true) {
+                NeDotifyTheme(dark = true, accent = "mint", uiStyle = UiStyle.Branded) {
+                    PlayerSettingsContent(
+                        state = state,
+                        onBack = {},
+                        onStyle = { state = state.copy(style = it) },
+                        onBackgroundStyle = { state = state.copy(backgroundStyle = it) },
+                        onQueueStyle = { state = state.copy(queueStyle = it) },
+                        onTitleAlignment = { state = state.copy(titleAlignment = it) },
+                        onSeekBarStyle = { state = state.copy(seekBarStyle = it) },
+                        onPlayButtonShape = { state = state.copy(playButtonShape = it) },
+                        onCoverInCover = { state = state.copy(coverInCover = it) },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("player-settings-preview").assertIsDisplayed()
+        compose.onNodeWithTag("player-preview-title-center").assertExists()
+        compose.onNodeWithTag("player-preview-queue-compact").assertExists()
+        compose.onNodeWithTag("player-preview-seekbar-classic").assertExists()
+        compose.onNodeWithTag("player-preview-play-shape-clean", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("player-background-tint").assertExists()
+        compose.onNodeWithTag("player-background-option-color").assertDoesNotExist()
+
+        compose.runOnIdle {
+            state = PlayerCustomizationState(
+                style = PlayerStyle.VINYL,
+                backgroundStyle = PlayerBackgroundStyle.COVER,
+                queueStyle = PlayerQueueStyle.EXPANDED,
+                titleAlignment = PlayerTitleAlignment.START,
+                seekBarStyle = PlayerSeekBarStyle.WAVY,
+                playButtonShape = PlayerPlayButtonShape.SQUARE,
+                coverInCover = true,
+            )
+        }
+
+        compose.onNodeWithTag("player-preview-artwork-vinyl").assertExists()
+        compose.onNodeWithTag("player-preview-title-start").assertExists()
+        compose.onNodeWithTag("player-preview-queue-expanded").assertExists()
+        compose.onNodeWithTag("player-preview-seekbar-wavy").assertExists()
+        compose.onNodeWithTag("player-preview-play-shape-square", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("player-preview-cover-in-cover").assertExists()
+        compose.onNodeWithTag("player-background-cover").assertExists()
+        compose.onNodeWithTag("player-background-option-color").assertDoesNotExist()
     }
 
     @Test

@@ -44,7 +44,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -291,6 +292,12 @@ internal fun LiquidPlayerContent(
                 if (frost != null) 460.dp else 360.dp
             }
             val largeRatio = if (customization.queueStyle == PlayerQueueStyle.EXPANDED) 0.38f else 0.47f
+            // Stable decode targets: Coil must not restart for every frame of the artwork's spring morph.
+            val standardDecodeSize = minOf(maxWidth, maxArt)
+            val largeDecodeSize = maxOf(
+                maxWidth,
+                (maxHeight * largeRatio).coerceIn(170.dp, 460.dp).coerceAtMost(maxHeight),
+            )
             PortraitMorphingPlayerLayout(
                 largeProgressState = largeProgressState,
                 topInset = topInset,
@@ -303,21 +310,19 @@ internal fun LiquidPlayerContent(
                 largeRatio = largeRatio,
                 modifier = Modifier.fillMaxSize().then(rootAccessibility),
                 artwork = {
-                    BoxWithConstraints(Modifier.fillMaxSize()) {
-                        PlayerMorphingArtwork(
-                            now = now,
-                            painter = artworkPainter,
-                            width = maxWidth,
-                            height = maxHeight,
-                            style = customization.style,
-                            largeProgressState = largeProgressState,
-                            vinylProgressState = vinylProgressState,
-                            vinylAngle = vinylAngle,
-                            swipeOffset = swipe.offset,
-                            artworkTaps = artworkTaps,
-                            tapFeedbackIcon = artworkTapCue?.second,
-                        )
-                    }
+                    PlayerMorphingArtwork(
+                        now = now,
+                        painter = artworkPainter,
+                        modifier = Modifier.fillMaxSize(),
+                        decodeSize = if (customization.style == PlayerStyle.LARGE) largeDecodeSize else standardDecodeSize,
+                        style = customization.style,
+                        largeProgressState = largeProgressState,
+                        vinylProgressState = vinylProgressState,
+                        vinylAngle = vinylAngle,
+                        swipeOffset = swipe.offset,
+                        artworkTaps = artworkTaps,
+                        tapFeedbackIcon = artworkTapCue?.second,
+                    )
                 },
                 topScrim = {
                     Box(
@@ -368,8 +373,8 @@ internal fun LiquidPlayerContent(
                             PlayerMorphingArtwork(
                                 now = now,
                                 painter = artworkPainter,
-                                width = artSize,
-                                height = artSize,
+                                modifier = Modifier.size(artSize),
+                                decodeSize = artSize,
                                 style = customization.style,
                                 largeProgressState = largeProgressState,
                                 vinylProgressState = vinylProgressState,
@@ -573,17 +578,45 @@ internal fun PlayerIconButton(onClick: () -> Unit, enabled: Boolean = true, cont
     )
 }
 
+private fun morphCornerRadiusPx(
+    minSpanPx: Float,
+    standardCornerPx: Float,
+    largeProgress: Float,
+    vinylProgress: Float,
+): Float {
+    val lp = largeProgress.coerceIn(0f, 1f)
+    val vp = vinylProgress.coerceIn(0f, 1f)
+    val standardWeight = (1f - lp - vp).coerceIn(0f, 1f)
+    return (standardCornerPx * standardWeight + (minSpanPx / 2f) * vp).coerceAtLeast(0f)
+}
+
+private fun DrawScope.drawMorphBorder(widthPx: Float, color: Color, cornerRadiusPx: Float) {
+    if (widthPx <= 0f || color.alpha <= 0.001f) return
+    val inset = widthPx / 2f
+    val innerWidth = (size.width - widthPx).coerceAtLeast(0f)
+    val innerHeight = (size.height - widthPx).coerceAtLeast(0f)
+    if (innerWidth <= 0f || innerHeight <= 0f) return
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(inset, inset),
+        size = Size(innerWidth, innerHeight),
+        cornerRadius = CornerRadius((cornerRadiusPx - inset).coerceAtLeast(0f)),
+        style = Stroke(width = widthPx),
+    )
+}
+
 /**
  * Single continuous morphing artwork view for STANDARD ↔ VINYL ↔ LARGE:
  * morphs corner radius, elevation, bottom gradient fade, vinyl groove/spindle overlay,
  * and inertial turntable rotation seamlessly without unmounting the image.
+ * Spring progress is read only in layer/draw phases so morphing does not recompose the artwork.
  */
 @Composable
 private fun PlayerMorphingArtwork(
     now: NowPlaying,
     painter: Painter?,
-    width: Dp,
-    height: Dp,
+    modifier: Modifier,
+    decodeSize: Dp,
     style: PlayerStyle,
     largeProgressState: State<Float>,
     vinylProgressState: State<Float>,
@@ -592,69 +625,78 @@ private fun PlayerMorphingArtwork(
     artworkTaps: Modifier,
     tapFeedbackIcon: ImageVector? = null,
 ) {
-    if (width <= 0.dp || height <= 0.dp) return
     val frost = LocalPlayerFrost.current
     val reduced = LocalReduceMotion.current
-    val largeProgress = largeProgressState.value.coerceIn(0f, 1f)
-    val vinylProgress = vinylProgressState.value.coerceIn(0f, 1f)
-    val minSpan = minOf(width, height)
-
     val standardCorner = if (frost == null) 24.dp else 28.dp
-    // Phase-locked corner radius computed directly from the spring-driven style weights (zero chase lag).
-    val standardWeight = (1f - largeProgress - vinylProgress).coerceIn(0f, 1f)
-    val cornerDp = (standardCorner * standardWeight + (minSpan / 2f) * vinylProgress).coerceAtLeast(0.dp)
-    val shape = RoundedCornerShape(cornerDp)
-    val shadowElevation = ((1f - largeProgress) * 10f).dp
-    val depth = if (frost != null && !frost.lightweight && shadowElevation > 0.5.dp) {
-        Modifier.shadow(shadowElevation, shape, clip = false)
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val borderInk = frost?.ink ?: MaterialTheme.colorScheme.onSurface
+    val baseBorderAlpha = if (frost == null) .18f else .30f
+    val shadowModifier = if (frost != null && !frost.lightweight) {
+        Modifier.graphicsLayer {
+            val lp = largeProgressState.value.coerceIn(0f, 1f)
+            val vp = vinylProgressState.value.coerceIn(0f, 1f)
+            shape = RoundedCornerShape(
+                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp).toDp(),
+            )
+            clip = false
+            shadowElevation = ((1f - lp) * 10f).dp.toPx()
+        }
     } else {
         Modifier
     }
+    val showVinyl by remember(style, vinylProgressState) {
+        derivedStateOf { style == PlayerStyle.VINYL || vinylProgressState.value > 0.01f }
+    }
 
-    val bottomFadeModifier = if (largeProgress > 0.01f) {
-        Modifier
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
+    val artworkBoxModifier = modifier
+        .then(artworkTaps)
+        .testTag("liquid-full-artwork")
+        .sharedPlayerArtwork(now.id)
+        .then(shadowModifier)
+        .graphicsLayer {
+            val lp = largeProgressState.value.coerceIn(0f, 1f)
+            val vp = vinylProgressState.value.coerceIn(0f, 1f)
+            shape = RoundedCornerShape(
+                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp).toDp(),
+            )
+            clip = true
+            compositingStrategy = if (lp > 0.001f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+        }
+        .drawWithContent {
+            drawContent()
+            val lp = largeProgressState.value.coerceIn(0f, 1f)
+            val vp = vinylProgressState.value.coerceIn(0f, 1f)
+            val cornerRadiusPx = morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp)
+            drawMorphBorder(
+                // Matches Modifier.border: Dp.Hairline is one physical pixel, not 0.dp.
+                widthPx = 1f,
+                color = borderInk.copy(alpha = baseBorderAlpha * (1f - lp) * (1f - vp)),
+                cornerRadiusPx = cornerRadiusPx,
+            )
+            drawMorphBorder(
+                widthPx = 2.dp.toPx() * vp,
+                color = Color.Black.copy(alpha = 0.30f * vp),
+                cornerRadiusPx = cornerRadiusPx,
+            )
+            if (lp > 0.001f) {
                 drawRect(
                     brush = Brush.verticalGradient(
                         0f to Color.Black,
                         0.56f to Color.Black,
-                        0.82f to Color.Black.copy(alpha = 1f - 0.58f * largeProgress),
-                        1f to Color.Black.copy(alpha = 1f - largeProgress),
+                        0.82f to Color.Black.copy(alpha = 1f - 0.58f * lp),
+                        1f to Color.Black.copy(alpha = 1f - lp),
                     ),
                     blendMode = BlendMode.DstIn,
                 )
             }
-    } else {
-        Modifier
-    }
-
-    val borderWidth = if (vinylProgress > 0.5f) (2f * vinylProgress).dp else Dp.Hairline
-    val borderColor = if (vinylProgress > 0.5f) {
-        Color.Black.copy(alpha = 0.30f * vinylProgress)
-    } else {
-        (frost?.ink ?: MaterialTheme.colorScheme.onSurface)
-            .copy(alpha = (if (frost == null) .18f else .30f) * (1f - largeProgress))
-    }
-
-    val artworkBoxModifier = Modifier
-        .size(width, height)
-        .then(artworkTaps)
-        .testTag("liquid-full-artwork")
-        .sharedPlayerArtwork(now.id)
-        .then(depth)
-        .clip(shape)
-        .then(bottomFadeModifier)
-        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        .then(if (largeProgress < 0.95f) Modifier.border(borderWidth, borderColor, shape) else Modifier)
+        }
+        .background(surfaceColor)
         .semantics { if (now.title.isNotBlank()) contentDescription = now.title }
 
     val imageMotion = Modifier.fillMaxSize().graphicsLayer {
+        val vp = vinylProgressState.value.coerceIn(0f, 1f)
         translationX = swipeOffset.value * .82f
-        if (vinylProgress > 0.01f) {
-            rotationZ = vinylAngle.value * vinylProgress
-        }
+        rotationZ = if (vp > 0.01f) vinylAngle.value * vp else 0f
     }
 
     Box(artworkBoxModifier, contentAlignment = Alignment.Center) {
@@ -662,7 +704,7 @@ private fun PlayerMorphingArtwork(
             Box(Modifier.matchParentSize().testTag("player-style-large-artwork"))
         }
         if (painter == null) {
-            PlayerCoverImage(now, maxOf(width, height), imageMotion)
+            PlayerCoverImage(now, decodeSize, imageMotion)
         } else {
             LiquidSwap(
                 now,
@@ -675,10 +717,11 @@ private fun PlayerMorphingArtwork(
                 Image(painter, null, imageMotion, contentScale = ContentScale.Crop)
             }
         }
-        if (vinylProgress > 0.01f || style == PlayerStyle.VINYL) {
+        if (showVinyl) {
             VinylDiscOverlay(
-                artSize = minSpan,
-                progress = if (style == PlayerStyle.VINYL && reduced) 1f else vinylProgress,
+                progress = vinylProgressState,
+                forceFull = style == PlayerStyle.VINYL && reduced,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         AnimatedVisibility(
@@ -706,13 +749,16 @@ private fun PlayerMorphingArtwork(
 }
 
 @Composable
-private fun VinylDiscOverlay(artSize: Dp, progress: Float) {
+private fun VinylDiscOverlay(
+    progress: State<Float>,
+    forceFull: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val surface = MaterialTheme.colorScheme.surface
-    val p = progress.coerceIn(0f, 1f)
     Box(
-        Modifier
-            .fillMaxSize()
+        modifier
             .graphicsLayer {
+                val p = (if (forceFull) 1f else progress.value).coerceIn(0f, 1f)
                 alpha = p
                 val s = 0.72f + 0.28f * p
                 scaleX = s
@@ -737,15 +783,16 @@ private fun VinylDiscOverlay(artSize: Dp, progress: Float) {
                 color = Color.Black.copy(alpha = 0.28f),
                 radius = radius * 0.17f,
             )
+            val spindlePx = (size.minDimension * 0.105f).coerceIn(18.dp.toPx(), 30.dp.toPx())
+            val spindleRadius = spindlePx / 2f
+            drawCircle(color = Color(0xFFF3F4F6), radius = spindleRadius)
+            val borderWidth = 1.5.dp.toPx()
+            drawCircle(
+                color = surface.copy(alpha = 0.55f),
+                radius = (spindleRadius - borderWidth / 2f).coerceAtLeast(0f),
+                style = Stroke(width = borderWidth),
+            )
         }
-        val spindleSize = (artSize * 0.105f).coerceIn(18.dp, 30.dp)
-        Box(
-            Modifier
-                .size(spindleSize)
-                .clip(CircleShape)
-                .background(Color(0xFFF3F4F6))
-                .border(1.5.dp, surface.copy(alpha = 0.55f), CircleShape),
-        )
     }
 }
 

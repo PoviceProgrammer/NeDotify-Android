@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.PlayerPlayButtonShape
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 
 @Composable
@@ -65,59 +66,8 @@ internal fun FullPlayerTransport(
     compact: Boolean = false,
     playButtonShape: PlayerPlayButtonShape = PlayerPlayButtonShape.CLEAN,
 ) {
-    val frost = LocalPlayerFrost.current
-    val palette = MaterialTheme.colorScheme
-    val reduced = LocalReduceMotion.current
-    val haptic = LocalHapticFeedback.current
     val hasTrack = now.id.isNotBlank()
-    val ink = frost?.ink ?: palette.onSurface
     val toggleSize = if (compact) 52.dp else 64.dp
-    val pauseState = now.playing || (now.buffering && now.playWhenReady)
-
-    val targetCorner = when (playButtonShape) {
-        PlayerPlayButtonShape.CIRCLE -> toggleSize / 2f
-        PlayerPlayButtonShape.SQUARE -> if (compact) 16.dp else 20.dp
-        PlayerPlayButtonShape.CLEAN -> toggleSize / 2f
-    }
-    val targetContainerColor = when (playButtonShape) {
-        PlayerPlayButtonShape.CLEAN -> Color.Transparent
-        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (hasTrack) {
-            frost?.ink ?: palette.primary
-        } else {
-            ink.copy(alpha = 0.14f)
-        }
-    }
-    val targetGlyphTint = when (playButtonShape) {
-        PlayerPlayButtonShape.CLEAN -> ink.copy(alpha = if (hasTrack) 1f else .38f)
-        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (!hasTrack) {
-            ink.copy(alpha = .38f)
-        } else if (frost != null) {
-            val preferred = if (targetContainerColor.luminance() > 0.5f) Color(0xFF14151A) else Color(0xFFFFFDF7)
-            contrastInk(targetContainerColor, preferred)
-        } else {
-            palette.onPrimary
-        }
-    }
-    val targetGlyphSize = when (playButtonShape) {
-        PlayerPlayButtonShape.CLEAN -> if (compact) 35.dp else 43.dp
-        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (compact) 26.dp else 30.dp
-    }
-
-    val morphSpringDp = if (reduced) snap<Dp>() else spring(dampingRatio = 0.72f, stiffness = 360f)
-    val morphColorSpec = if (reduced) snap<Color>() else tween(260, easing = LiquidEase)
-
-    val cornerRadius by animateDpAsState(targetCorner, morphSpringDp, label = "play-button-corner")
-    val containerColor by animateColorAsState(targetContainerColor, morphColorSpec, label = "play-button-bg")
-    val glyphTint by animateColorAsState(targetGlyphTint, morphColorSpec, label = "play-button-tint")
-    val glyphSize by animateDpAsState(targetGlyphSize, morphSpringDp, label = "play-button-glyph-size")
-    val ringSize by animateDpAsState(
-        if (playButtonShape == PlayerPlayButtonShape.CLEAN) 48.dp else 38.dp,
-        morphSpringDp,
-        label = "play-button-ring-size",
-    )
-
-    val playInteraction = remember { MutableInteractionSource() }
-    val animatedShape = RoundedCornerShape(cornerRadius)
 
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("liquid-full-transport")) {
         val sideWidth = ((maxWidth - toggleSize) / 4).coerceIn(0.dp, 48.dp)
@@ -134,37 +84,17 @@ internal fun FullPlayerTransport(
                 "Предыдущий трек", LiquidIcons.SkipDouble, onPrevious, enabled = hasTrack,
                 width = sideWidth, iconSize = 32.dp, iconModifier = Modifier.scale(-1f, 1f),
             )
-            Box(
-                Modifier
-                    .size(toggleSize)
-                    .testTag("liquid-full-toggle")
-                    .clip(animatedShape)
-                    .background(containerColor)
-                    .semantics {
-                        contentDescription = toggleLabel(now.playing, now.buffering, now.playWhenReady)
-                        if (now.buffering) stateDescription = "Буферизация"
-                    }
-                    .clickable(
-                        interactionSource = playInteraction,
-                        indication = rememberBrandedIndication(),
-                        enabled = hasTrack,
-                        role = Role.Button,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggle()
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.matchParentSize().testTag("play-button-shape-${playButtonShape.storageKey}"))
-                MorphingPlayPauseGlyph(
-                    pause = pauseState,
-                    buffering = now.buffering,
-                    tint = glyphTint,
-                    size = glyphSize,
-                    ring = ringSize,
-                )
-            }
+            PlayerPlayToggle(
+                playing = now.playing,
+                buffering = now.buffering,
+                playWhenReady = now.playWhenReady,
+                hasTrack = hasTrack,
+                shape = playButtonShape,
+                onClick = onToggle,
+                size = toggleSize,
+                compact = compact,
+                modifier = Modifier.testTag("liquid-full-toggle"),
+            )
             PlayerActionIcon(
                 "Следующий трек", LiquidIcons.SkipDouble, onNext, enabled = now.canSkipNext,
                 width = sideWidth, iconSize = 32.dp,
@@ -184,6 +114,115 @@ internal fun FullPlayerTransport(
                 },
             )
         }
+    }
+}
+
+/**
+ * Central play/pause control shared by the full player and the live settings preview.
+ * Owns the shape/color/glyph morph animation so every surface reacts identically to
+ * [PlayerPlayButtonShape] changes.
+ */
+@Composable
+internal fun PlayerPlayToggle(
+    playing: Boolean,
+    buffering: Boolean,
+    playWhenReady: Boolean,
+    hasTrack: Boolean,
+    shape: PlayerPlayButtonShape,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 64.dp,
+    compact: Boolean = false,
+    interactive: Boolean = true,
+    hapticOnClick: Boolean = true,
+    shapeTestTag: String = "play-button-shape-${shape.storageKey}",
+) {
+    val frost = LocalPlayerFrost.current
+    val palette = MaterialTheme.colorScheme
+    val reduced = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val ink = frost?.ink ?: palette.onSurface
+    val pauseState = playing || (buffering && playWhenReady)
+
+    val targetCorner = when (shape) {
+        PlayerPlayButtonShape.CIRCLE -> size / 2f
+        PlayerPlayButtonShape.SQUARE -> if (compact || size < 58.dp) 16.dp else 20.dp
+        PlayerPlayButtonShape.CLEAN -> size / 2f
+    }
+    val targetContainerColor = when (shape) {
+        PlayerPlayButtonShape.CLEAN -> Color.Transparent
+        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (hasTrack) {
+            frost?.ink ?: palette.primary
+        } else {
+            ink.copy(alpha = 0.14f)
+        }
+    }
+    val targetGlyphTint = when (shape) {
+        PlayerPlayButtonShape.CLEAN -> ink.copy(alpha = if (hasTrack) 1f else .38f)
+        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (!hasTrack) {
+            ink.copy(alpha = .38f)
+        } else if (frost != null) {
+            val preferred = if (targetContainerColor.luminance() > 0.5f) Color(0xFF14151A) else Color(0xFFFFFDF7)
+            contrastInk(targetContainerColor, preferred)
+        } else {
+            palette.onPrimary
+        }
+    }
+    val targetGlyphSize = when (shape) {
+        PlayerPlayButtonShape.CLEAN -> if (compact || size < 58.dp) 35.dp else 43.dp
+        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (compact || size < 58.dp) 26.dp else 30.dp
+    }
+
+    val morphSpringDp = if (reduced) snap<Dp>() else spring(dampingRatio = 0.72f, stiffness = 360f)
+    val morphColorSpec = if (reduced) snap<Color>() else tween(260, easing = LiquidEase)
+
+    val cornerRadius by animateDpAsState(targetCorner, morphSpringDp, label = "play-button-corner")
+    val containerColor by animateColorAsState(targetContainerColor, morphColorSpec, label = "play-button-bg")
+    val glyphTint by animateColorAsState(targetGlyphTint, morphColorSpec, label = "play-button-tint")
+    val glyphSize by animateDpAsState(targetGlyphSize, morphSpringDp, label = "play-button-glyph-size")
+    val ringSize by animateDpAsState(
+        if (shape == PlayerPlayButtonShape.CLEAN) 48.dp else 38.dp,
+        morphSpringDp,
+        label = "play-button-ring-size",
+    )
+
+    val playInteraction = remember { MutableInteractionSource() }
+    val animatedShape = RoundedCornerShape(cornerRadius)
+    val clickModifier = if (interactive) {
+        Modifier.clickable(
+            interactionSource = playInteraction,
+            indication = rememberBrandedIndication(),
+            enabled = hasTrack,
+            role = Role.Button,
+            onClick = {
+                if (hapticOnClick) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier
+            .size(size)
+            .clip(animatedShape)
+            .background(containerColor)
+            .semantics {
+                contentDescription = toggleLabel(playing, buffering, playWhenReady)
+                if (buffering) stateDescription = "Буферизация"
+            }
+            .then(clickModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.matchParentSize().testTag(shapeTestTag))
+        MorphingPlayPauseGlyph(
+            pause = pauseState,
+            buffering = buffering,
+            tint = glyphTint,
+            size = glyphSize,
+            ring = ringSize,
+        )
     }
 }
 
@@ -271,11 +310,12 @@ internal fun PlayerActionIcon(
     val reduced = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val ink = frost?.ink ?: palette.onSurface
-    val tint = when {
+    val targetTint = when {
         !enabled -> ink.copy(alpha = .38f)
         active -> frost?.active ?: palette.primary
         else -> ink
     }
+    val tint by animateColorAsState(targetTint, BrandedMotion.state(reduced), label = "player-action-tint")
     val interaction = remember { MutableInteractionSource() }
     val clickAction: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

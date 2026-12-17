@@ -4,7 +4,6 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -115,8 +114,13 @@ private fun GestureChoice(slot: GestureSlot, selected: GestureAction, onSelect: 
     val chooseActionCd = stringResource(R.string.settings_gestures_choose_action_cd, slotLabel)
     val chevronRotation by animateFloatAsState(
         if (expanded) 180f else 0f,
-        if (reduced) snap() else tween(180, easing = LiquidEase),
+        BrandedMotion.state(reduced),
         label = "gesture-chevron",
+    )
+    val chevronTint by animateColorAsState(
+        if (expanded) colors.primary else colors.onSurfaceVariant,
+        BrandedMotion.state(reduced),
+        label = "gesture-chevron-tint",
     )
     val pillBorder by animateColorAsState(
         if (expanded) colors.primary.copy(alpha = .75f) else colors.outlineVariant.copy(alpha = .60f),
@@ -166,7 +170,7 @@ private fun GestureChoice(slot: GestureSlot, selected: GestureAction, onSelect: 
                         Icons.Outlined.KeyboardArrowDown,
                         null,
                         Modifier.size(16.dp).rotate(chevronRotation),
-                        tint = if (expanded) colors.primary else colors.onSurfaceVariant,
+                        tint = chevronTint,
                     )
                 }
                 LiquidMenu(expanded, { expanded = false }) {

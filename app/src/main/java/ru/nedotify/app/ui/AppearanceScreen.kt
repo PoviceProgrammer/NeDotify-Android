@@ -1,12 +1,23 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,8 +45,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
@@ -58,9 +69,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import ru.nedotify.app.data.Appearance
 import ru.nedotify.app.data.PreferenceValues
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.controls.BrandedIconButton
 import ru.nedotify.app.ui.style.controls.BrandedSlider
 import ru.nedotify.app.ui.style.controls.BrandedSwitch
+import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 private data class AppearanceModeOption(
@@ -96,18 +109,18 @@ private val inlineTabStyleOptions = listOf(
 )
 
 internal fun appearanceAccentLabel(id: String): String = when (id) {
-    "track" -> "Трек"
-    "neutral" -> "Нейтральная"
-    "amoled" -> "AMOLED"
-    "blue" -> "Небо"
-    "mint" -> "Мята"
-    "violet" -> "Фиолетовая"
-    "floral" -> "Цветочная"
-    "sand" -> "Песочная"
-    "cyan" -> "Аква"
-    "sunset" -> "Закат"
-    "graphite" -> "Графит"
-    "system" -> "Система"
+    "track" -> "Спектр"
+    "neutral" -> "Туман"
+    "amoled" -> "Полночь"
+    "blue" -> "Лазурь"
+    "mint" -> "Эвкалипт"
+    "violet" -> "Аметист"
+    "floral" -> "Сакура"
+    "sand" -> "Дюна"
+    "cyan" -> "Лагуна"
+    "sunset" -> "Янтарь"
+    "graphite" -> "Антрацит"
+    "system" -> "Синхро"
     else -> id.replaceFirstChar { it.uppercase() }
 }
 
@@ -610,8 +623,10 @@ internal fun AppearanceRadioSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val reduced = LocalReduceMotion.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pending by remember(selectedId) { mutableStateOf(selectedId) }
+    val rowMotion = BrandedMotion.state<Color>(reduced)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -645,13 +660,36 @@ internal fun AppearanceRadioSheet(
                 options.forEach { option ->
                     val isSelected = pending == option.id
                     val rowShape = RoundedCornerShape(14.dp)
+                    val rowBackground by animateColorAsState(
+                        targetValue = if (isSelected) colors.surfaceContainerHigh else Color.Transparent,
+                        animationSpec = rowMotion,
+                        label = "radio-row-bg-${option.id}",
+                    )
+                    val iconBackground by animateColorAsState(
+                        targetValue = if (isSelected) colors.primaryContainer else colors.surfaceContainerHigh,
+                        animationSpec = rowMotion,
+                        label = "radio-icon-bg-${option.id}",
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                        animationSpec = rowMotion,
+                        label = "radio-icon-tint-${option.id}",
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressScale by rememberCardPressScale(interaction, reduced)
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = pressScale
+                                scaleY = pressScale
+                            }
                             .clip(rowShape)
-                            .background(if (isSelected) colors.surfaceContainerHigh else Color.Transparent)
+                            .background(rowBackground)
                             .selectable(
                                 selected = isSelected,
+                                interactionSource = interaction,
+                                indication = rememberBrandedIndication(),
                                 role = Role.RadioButton,
                                 onClick = {
                                     if (confirmActions) pending = option.id else onConfirm(option.id)
@@ -670,14 +708,14 @@ internal fun AppearanceRadioSheet(
                                 Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) colors.primaryContainer else colors.surfaceContainerHigh),
+                                    .background(iconBackground),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AnimatedIcon(
                                     option.icon,
                                     null,
                                     Modifier.size(18.dp),
-                                    tint = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                                    tint = iconTint,
                                 )
                             }
                         }
@@ -748,23 +786,36 @@ internal fun AppearanceRadioSheet(
 @Composable
 private fun RadioCheckIndicator(selected: Boolean) {
     val colors = MaterialTheme.colorScheme
-    if (selected) {
-        Box(
-            Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(colors.primary),
-            contentAlignment = Alignment.Center,
+    val reduced = LocalReduceMotion.current
+    val fill by animateColorAsState(
+        targetValue = if (selected) colors.primary else Color.Transparent,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "radio-check-fill",
+    )
+    val stroke by animateColorAsState(
+        targetValue = if (selected) Color.Transparent else colors.outline,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "radio-check-stroke",
+    )
+    Box(
+        Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .border(1.5.dp, stroke, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = selected,
+            enter = if (reduced) EnterTransition.None else
+                fadeIn(BrandedMotion.state(false)) +
+                    scaleIn(BrandedMotion.state(false), initialScale = .6f),
+            exit = if (reduced) ExitTransition.None else
+                fadeOut(BrandedMotion.switch(false)) +
+                    scaleOut(BrandedMotion.switch(false), targetScale = .6f),
         ) {
             AnimatedIcon(LiquidIcons.Check, null, Modifier.size(13.dp), tint = colors.onPrimary)
         }
-    } else {
-        Box(
-            Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .border(1.5.dp, colors.outline, CircleShape),
-        )
     }
 }
 
@@ -824,6 +875,11 @@ private fun ModePreviewTile(
         animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
         label = "mode-label",
     )
+    val ringWidth by animateDpAsState(
+        targetValue = if (selected) 1.75.dp else 1.dp,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "mode-ring-width",
+    )
     val outerShape = RoundedCornerShape(16.dp)
     val previewShape = RoundedCornerShape(11.dp)
     val diagonalPath = remember { Path() }
@@ -832,7 +888,7 @@ private fun ModePreviewTile(
         modifier
             .clip(outerShape)
             .background(cardBackground)
-            .border(if (selected) 1.75.dp else 1.dp, ringColor, outerShape)
+            .border(ringWidth, ringColor, outerShape)
             .selectable(
                 selected = selected,
                 role = Role.RadioButton,
@@ -900,10 +956,18 @@ private fun ModePreviewTile(
                 )
             }
 
-            if (selected) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = selected,
+                modifier = Modifier.align(Alignment.TopEnd),
+                enter = if (reduced) EnterTransition.None else
+                    fadeIn(BrandedMotion.state(false)) +
+                        scaleIn(BrandedMotion.state(false), initialScale = .6f),
+                exit = if (reduced) ExitTransition.None else
+                    fadeOut(BrandedMotion.switch(false)) +
+                        scaleOut(BrandedMotion.switch(false), targetScale = .6f),
+            ) {
                 Box(
                     Modifier
-                        .align(Alignment.TopEnd)
                         .padding(5.dp)
                         .size(18.dp)
                         .clip(CircleShape)
@@ -1150,6 +1214,11 @@ private fun AccentSwatchTile(
         animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
         label = "swatch-label",
     )
+    val ringWidth by animateDpAsState(
+        targetValue = if (selected) 1.5.dp else 1.dp,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "swatch-border-width",
+    )
     val chipShape = RoundedCornerShape(12.dp)
 
     val scale = appearanceFontScale()
@@ -1158,7 +1227,7 @@ private fun AccentSwatchTile(
             .heightIn(min = 42.dp)
             .clip(chipShape)
             .background(chipBg)
-            .border(if (selected) 1.5.dp else 1.dp, ringColor, chipShape)
+            .border(ringWidth, ringColor, chipShape)
             .selectable(
                 selected = selected,
                 role = Role.RadioButton,
@@ -1167,41 +1236,59 @@ private fun AccentSwatchTile(
             .padding(horizontal = 5.dp, vertical = 8.dp)
             .testTag("appearance-accent-$id"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AccentColorSwatchBox(id = id)
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = (10.5f * scale).sp,
-                lineHeight = (14f * scale).sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.sp,
-            ),
-            color = labelColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            autoSize = TextAutoSize.StepBased(
-                minFontSize = (7.5f * scale).sp,
-                maxFontSize = (10.5f * scale).sp,
-            ),
-            modifier = Modifier.weight(1f),
-        )
-        if (selected) {
-            Box(
-                Modifier
-                    .size(14.dp)
-                    .clip(CircleShape)
-                    .background(hostColors.primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                AnimatedIcon(
-                    LiquidIcons.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(9.dp),
-                    tint = hostColors.onPrimary,
-                )
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AccentColorSwatchBox(id = id)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = (10.5f * scale).sp,
+                    lineHeight = (14f * scale).sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = (7.5f * scale).sp,
+                    maxFontSize = (10.5f * scale).sp,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = selected,
+            enter = if (reduced) EnterTransition.None else
+                expandHorizontally(BrandedMotion.state(false)) +
+                    fadeIn(BrandedMotion.state(false)) +
+                    scaleIn(BrandedMotion.state(false), initialScale = .7f),
+            exit = if (reduced) ExitTransition.None else
+                shrinkHorizontally(BrandedMotion.switch(false)) +
+                    fadeOut(BrandedMotion.switch(false)) +
+                    scaleOut(BrandedMotion.switch(false), targetScale = .7f),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(hostColors.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedIcon(
+                        LiquidIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(9.dp),
+                        tint = hostColors.onPrimary,
+                    )
+                }
             }
         }
     }
@@ -1428,9 +1515,14 @@ private fun TabStyleSegmentedPill(
                 animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
                 label = "tab-seg-fg-${option.id}",
             )
+            val elevation by animateDpAsState(
+                targetValue = if (selected) 1.dp else 0.dp,
+                animationSpec = BrandedMotion.state(reduced),
+                label = "tab-seg-elevation-${option.id}",
+            )
             Box(
                 Modifier
-                    .then(if (selected) Modifier.shadow(1.dp, segmentShape) else Modifier)
+                    .shadow(elevation, segmentShape)
                     .clip(segmentShape)
                     .background(bg)
                     .selectable(
@@ -1456,11 +1548,23 @@ private fun TabStyleSegmentedPill(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (index < inlineTabStyleOptions.lastIndex && !selected && !nextSelected) {
+            if (index < inlineTabStyleOptions.lastIndex) {
+                val dividerVisible = !selected && !nextSelected
+                val dividerWidth by animateDpAsState(
+                    targetValue = if (dividerVisible) 1.dp else 0.dp,
+                    animationSpec = BrandedMotion.state(reduced),
+                    label = "tab-seg-divider-w-${option.id}",
+                )
+                val dividerAlpha by animateFloatAsState(
+                    targetValue = if (dividerVisible) 1f else 0f,
+                    animationSpec = BrandedMotion.state(reduced),
+                    label = "tab-seg-divider-a-${option.id}",
+                )
                 Box(
                     Modifier
-                        .width(1.dp)
+                        .width(dividerWidth)
                         .height(12.dp)
+                        .graphicsLayer { alpha = dividerAlpha }
                         .background(colors.outlineVariant.copy(alpha = 0.7f)),
                 )
             }
@@ -1540,8 +1644,17 @@ internal fun TabStyleMiniPreview(
     active: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
-    val barColor = if (active) colors.primary.copy(alpha = 0.30f) else colors.surfaceContainerHighest
-    val dotActive = if (active) colors.primary else colors.onSurfaceVariant
+    val reduced = LocalReduceMotion.current
+    val barColor by animateColorAsState(
+        targetValue = if (active) colors.primary.copy(alpha = 0.30f) else colors.surfaceContainerHighest,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "tab-preview-bar",
+    )
+    val dotActive by animateColorAsState(
+        targetValue = if (active) colors.primary else colors.onSurfaceVariant,
+        animationSpec = BrandedMotion.state(reduced),
+        label = "tab-preview-dot",
+    )
     val dotMuted = colors.onSurfaceVariant.copy(alpha = 0.5f)
     Box(
         Modifier

@@ -4,8 +4,10 @@ import android.app.ActivityManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
@@ -112,10 +114,14 @@ fun LiquidAppChrome(
     collapseOnScroll: Boolean = false,
     scrollCollapseKey: Any? = selectedTab,
     applyTopInset: Boolean = true,
+    miniPlayerGap: Dp = 6.dp,
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
     val keyboardVisible = WindowInsets.isImeVisible
+    val ime = WindowInsets.ime
+    val chromeWindowInsets = insets.exclude(ime)
+    val scaffoldWindowInsets = chromeWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     val reduced = LocalReduceMotion.current
     val collapseEnabled = collapseOnScroll && !keyboardVisible
     val glassEnabled = LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current
@@ -153,7 +159,6 @@ fun LiquidAppChrome(
             }
         }
     }
-    val ime = WindowInsets.ime
     val context = LocalContext.current
     val lowRam = remember(context) { context.getSystemService<ActivityManager>()?.isLowRamDevice == true }
     val hazeState = remember { HazeState() }
@@ -164,12 +169,12 @@ fun LiquidAppChrome(
         modifier.fillMaxSize(),
         containerColor = Color.Transparent,
         contentColor = palette.onBackground,
-        contentWindowInsets = insets.union(ime),
+        contentWindowInsets = scaffoldWindowInsets,
         snackbarHost = snackbar,
         topBar = {
-            if (header != null) header(insets)
+            if (header != null) header(chromeWindowInsets)
             else LiquidReveal(showHeader) {
-                LiquidChromeHeader(title, insets, canGoBack, onBack, showProfile, onProfile, profileName,
+                LiquidChromeHeader(title, chromeWindowInsets, canGoBack, onBack, showProfile, onProfile, profileName,
                     onSearch, searchActive, searchContentDescription, compactHeader)
             }
         },
@@ -177,9 +182,13 @@ fun LiquidAppChrome(
             AnimatedVisibility(
                 visible = !keyboardVisible,
                 enter = if (reduced) EnterTransition.None else
-                    fadeIn(tween(190, easing = LiquidEase)) + slideInVertically(tween(190, easing = LiquidEase)) { it / 5 },
+                    expandVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
+                        fadeIn(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) +
+                        slideInVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) { it / 5 },
                 exit = if (reduced) ExitTransition.None else
-                    fadeOut(tween(110)) + slideOutVertically(tween(150, easing = LiquidEase)) { it / 5 },
+                    shrinkVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
+                        fadeOut(tween(CHROME_BAR_FADE_OUT_MILLIS)) +
+                        slideOutVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase)) { it / 5 },
             ) {
                 val tabStyle = LocalTabStyle.current
                 // «Стандартный» is the regular floating pill (same as the default "floating");
@@ -187,11 +196,11 @@ fun LiquidAppChrome(
                 val docked = tabStyle == "rounded"
                 val outerModifier = if (docked) {
                     Modifier.fillMaxWidth()
-                        .windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(chromeWindowInsets.only(WindowInsetsSides.Horizontal))
                         .padding(top = 6.dp)
                 } else {
                     Modifier.fillMaxWidth()
-                        .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(chromeWindowInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 }
                 Box(
@@ -199,7 +208,7 @@ fun LiquidAppChrome(
                         .then(if (keyboardVisible) Modifier.semantics { hideFromAccessibility() } else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val navBottomInset = insets.asPaddingValues().calculateBottomPadding()
+                    val navBottomInset = chromeWindowInsets.asPaddingValues().calculateBottomPadding()
                     val bottomEdge = navBottomInset + 6.dp
                     Layout(
                         modifier = if (docked) Modifier.fillMaxWidth() else Modifier.widthIn(max = 560.dp).fillMaxWidth(),
@@ -227,7 +236,7 @@ fun LiquidAppChrome(
                         val loose = constraints.copy(minHeight = 0)
                         val player = children[0].measure(loose)
                         val navigation = children[1].measure(loose)
-                        val gap = if (player.height > 0) 6.dp.roundToPx() else 0
+                        val gap = if (player.height > 0) miniPlayerGap.roundToPx() else 0
                         val navigationTravel = navigation.height + gap
                         val playerX = ((constraints.maxWidth - player.width) / 2).coerceAtLeast(0)
                         val navX = ((constraints.maxWidth - navigation.width) / 2).coerceAtLeast(0)
@@ -252,7 +261,7 @@ fun LiquidAppChrome(
             top = if (applyTopInset) topInset else 0.dp,
             end = padding.calculateEndPadding(layoutDirection),
         )
-        val chromeInsets = if (keyboardVisible) PaddingValues(top = topInset) else padding
+        // The bar animates its measured height, so the scaffold padding (and LocalChromeInsets) follow it to 0.
         Box(Modifier.fillMaxSize()
             .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
             .background(palette.background)) {
@@ -260,7 +269,7 @@ fun LiquidAppChrome(
                 .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
                 .consumeWindowInsets(if (keyboardVisible) edges else padding)
                 .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
-                CompositionLocalProvider(LocalChromeInsets provides chromeInsets) {
+                CompositionLocalProvider(LocalChromeInsets provides padding) {
                     content()
                 }
             }

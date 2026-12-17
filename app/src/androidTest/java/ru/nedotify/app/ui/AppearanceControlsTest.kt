@@ -261,9 +261,9 @@ class AppearanceControlsTest {
         compose.onNodeWithText("Светлая").performClick().assertIsSelected()
         compose.runOnIdle { assertEquals("light", appearance.value.mode) }
 
-        // Dynamic theme swatch selection (AMOLED, Цветочная, Трек, etc.)
+        // Dynamic theme swatch selection (Полночь, Сакура, Спектр, etc.)
         compose.onNodeWithText("Цветовая тема").assertIsDisplayed()
-        compose.onNodeWithText("Цветочная").assertExists()
+        compose.onNodeWithText("Сакура").assertExists()
         compose.onNodeWithTag("appearance-accent-amoled").performScrollTo().performClick().assertIsSelected()
         compose.runOnIdle { assertEquals("amoled", appearance.value.accent) }
         compose.onNodeWithTag("appearance-accent-floral").performScrollTo().performClick().assertIsSelected()

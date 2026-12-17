@@ -4,8 +4,6 @@ import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,8 +40,6 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
             }
         }
     }
-    val resize = if (LocalReduceMotion.current) Modifier
-        else Modifier.animateContentSize(tween(DesignTokens.Motion.normal, easing = LiquidEase))
     val playNext: (() -> Unit)? = if (item.state == "complete") ({ playback.playNext(track) }) else null
     val colors = MaterialTheme.colorScheme
     val surface = when {
@@ -55,7 +51,7 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
     val enqueue: (() -> Unit)? = if (item.state == "complete") ({ playback.addToQueue(track) }) else null
     LibraryTrackSwipe(track.id, true, playNext, enqueue, onFavorite) {
         Column(Modifier.fillMaxWidth().then(surface).clickable(enabled=item.state=="complete"){playback.play(track,queue)}
-            .then(resize).padding(
+            .padding(
                 horizontal = if (number == null) DesignTokens.Spacing.md.dp else 0.dp,
                 vertical = if (number == null) DesignTokens.Spacing.md.dp else 6.dp,
             )) {
@@ -69,7 +65,7 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                     Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,
                         color=if (active) colors.primary else colors.onSurface)
                     Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    LiquidSwap(item.state, label = "download-state", motion = { _, _ -> LiquidTransition.Fade }) { phase ->
+                    LiquidSwap(item.state, label = "download-state", motion = { _, _ -> LiquidTransition.Fade }, resize = true) { phase ->
                     Text(when(phase) {
                         "complete"->"Скачано · ${downloadSize(item.bytes)}"
                         "downloading"->"${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
@@ -90,7 +86,8 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                     },style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                LiquidSwap(item.state,Modifier.size(48.dp),label="download-action") { phase ->
+                LiquidSwap(item.state,Modifier.size(48.dp),label="download-action",
+                    motion = { _, _ -> LiquidTransition.Fade }) { phase ->
                 when(phase) {
                     "queued","preparing","downloading"->BrandedIconButton({model.pauseDownload(track.id)},contentDescription="Приостановить загрузку"){AnimatedIcon(AppIcons.Pause,null)}
                     "paused","failed"->BrandedIconButton({model.resumeDownload(track.id)},contentDescription=if(phase=="failed")"Повторить загрузку" else "Продолжить загрузку"){AnimatedIcon(AppIcons.Play,null,tint=Blue)}

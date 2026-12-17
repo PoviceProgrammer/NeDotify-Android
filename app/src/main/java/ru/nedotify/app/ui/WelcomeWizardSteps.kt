@@ -1,9 +1,15 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -216,14 +222,14 @@ private fun WelcomePermissionCard(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (granted) colors.primaryContainer else colors.surfaceContainerHigh),
+                        .background(badgeBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedIcon(
                         icon,
                         null,
                         Modifier.size(20.dp),
-                        tint = if (granted) colors.primary else colors.onSurfaceVariant,
+                        tint = badgeInk,
                     )
                 }
                 Text(
@@ -240,10 +246,20 @@ private fun WelcomePermissionCard(
                         .background(badgeBg)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (granted) {
-                        AnimatedIcon(LiquidIcons.Check, null, Modifier.size(13.dp), tint = badgeInk)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = granted,
+                        enter = if (reduced) EnterTransition.None else
+                            fadeIn(BrandedMotion.state(false)) +
+                                scaleIn(BrandedMotion.state(false), initialScale = .6f),
+                        exit = if (reduced) ExitTransition.None else
+                            fadeOut(BrandedMotion.switch(false)) +
+                                scaleOut(BrandedMotion.switch(false), targetScale = .6f),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AnimatedIcon(LiquidIcons.Check, null, Modifier.size(13.dp), tint = badgeInk)
+                            Spacer(Modifier.width(4.dp))
+                        }
                     }
                     Text(
                         text = if (granted) "Разрешено" else "Не выдано",

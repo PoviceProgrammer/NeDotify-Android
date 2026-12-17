@@ -173,6 +173,8 @@ private fun MiniPlayerLayout(
                 .coerceIn(0.0, 1.0).toFloat()
         } else 0f
     }
+    // Collapse shifts the row inside the measured height: the inner reduction is added back here,
+    // so when the row fits the reduced card the bar height and LocalChromeInsets stay constant.
     val reserveHeight = if (compact == null) Modifier else Modifier.layout { measurable, constraints ->
         val child = measurable.measure(constraints)
         val reduction = (collapsibleHeight.toPx() * compact.value.coerceIn(0f, 1f)).roundToInt()
@@ -241,7 +243,9 @@ private fun MiniPlayerLayout(
                             }
                             LiquidSwap(now, Modifier.weight(1f).padding(start = if (coverVisible) metrics.contentGap else 0.dp, end = 4.dp)
                                 .sharedPlayerTitle(now.id), label = "mini-track", direction = ::playerTrackDirection,
-                                contentKey = { Triple(it.id, it.title, it.artist) }) { track ->
+                                contentKey = { Triple(it.id, it.title, it.artist) },
+                                motion = { from, to -> if (playerTrackDirection(from, to) == 0) LiquidTransition.Fade else LiquidTransition.Slide },
+                                resize = true) { track ->
                                 Column(Modifier.fillMaxWidth().padding(vertical = 2.dp).testTag("liquid-mini-metadata")) {
                                     Text(track.title.ifBlank { "Без названия" }, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium.copy(

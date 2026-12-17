@@ -21,6 +21,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -211,7 +212,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         retainWhileLoading = true,
     )
     val trackThemeAccent = if (appearance.accent == "track") trackThemeAtmosphere?.accent else null
-    NeDotifyTheme(appearance, dark || darkImmersionRoute, artworkColor = trackThemeAccent) {
+    NeDotifyTheme(appearance, dark || darkImmersionRoute, artworkColor = trackThemeAccent, powerSave = powerSave) {
         TopNotificationTimeout(snack)
         val transferNotice = playlistTransferNotice(connections)
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
@@ -246,6 +247,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         collapseOnScroll = hasCurrentTrack,
                         scrollCollapseKey = destination to openedMixId.takeIf { mixOpen },
                         applyTopInset = false,
+                        miniPlayerGap = 0.dp,
                         onTab={navigate(navigation.selectChromeTab(it))},
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
                         miniPlayer={
@@ -431,9 +433,9 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                     playerVisibility.AnimatedVisibility(visible = { it }, modifier = Modifier.fillMaxSize(),
                         enter = if (reducedMotion) EnterTransition.None else slideInVertically(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase)) { it / 8 } +
                             scaleIn(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase), initialScale = .97f, transformOrigin = playerOrigin) +
-                            fadeIn(tween(400, easing = PlayerOpenEase)),
-                        exit = if (reducedMotion) ExitTransition.None else slideOutVertically(tween(340, easing = LiquidEase)) { it / 8 } +
-                            fadeOut(tween(260, easing = LiquidEase))) {
+                            fadeIn(tween(PLAYER_ENTER_FADE_MILLIS, easing = PlayerOpenEase)),
+                        exit = if (reducedMotion) ExitTransition.None else slideOutVertically(tween(PLAYER_CLOSE_MILLIS, easing = LiquidEase)) { it / 8 } +
+                            fadeOut(tween(PLAYER_EXIT_FADE_MILLIS, easing = LiquidEase))) {
                         val playerAtmosphere = rememberCoverAtmosphere(
                             playerArtwork, appearance.offline, retainWhileLoading = frostedPlayer,
                         )
@@ -576,20 +578,30 @@ private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,
     SideEffect {if(now.id.isNotBlank())lastTrack=now}
     val reducedMotion = LocalReduceMotion.current
     AnimatedVisibility(now.id.isNotBlank(),
-        enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(220, easing = LiquidEase)) +
-            slideInVertically(tween(280, easing = LiquidEase)) { it / 6 },
-        exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(120))) {
+        enter = if (reducedMotion) EnterTransition.None else
+            expandVertically(tween(MINI_PLAYER_SHOW_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
+                fadeIn(tween(MINI_PLAYER_SHOW_FADE_MILLIS, easing = LiquidEase)) +
+                slideInVertically(tween(MINI_PLAYER_SHOW_MILLIS, easing = LiquidEase)) { it / 6 },
+        exit = if (reducedMotion) ExitTransition.None else
+            shrinkVertically(tween(MINI_PLAYER_HIDE_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
+                fadeOut(tween(MINI_PLAYER_HIDE_FADE_MILLIS)) +
+                slideOutVertically(tween(MINI_PLAYER_HIDE_MILLIS, easing = LiquidEase)) { it / 6 }) {
+        // The 6dp gap belongs to the animated height; LiquidAppChrome gets miniPlayerGap = 0.dp here.
         playerVisibility.AnimatedVisibility(visible = { !it },
-            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(240, delayMillis = 120, easing = LiquidEase)),
-            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(180, easing = LiquidEase))) {
-            CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion,this,playerVisibility.targetState)) {
-                val shown = if (now.id.isBlank()) lastTrack else now
-                val active by remember(library, shown.id) {
-                    library.trackIndex.map { it[shown.id] }.distinctUntilChanged()
-                }.collectAsStateWithLifecycle(null)
-                val track = active?.takeIf { it.id == shown.id }
-                MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
-                    track?.let { { library.favorite(it) } }, onQueue, config)
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(PLAYER_CLOSE_MILLIS, easing = LiquidEase)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase))) {
+            val miniVisibility = this
+            Column {
+                CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion, miniVisibility, playerVisibility.targetState)) {
+                    val shown = if (now.id.isBlank()) lastTrack else now
+                    val active by remember(library, shown.id) {
+                        library.trackIndex.map { it[shown.id] }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(null)
+                    val track = active?.takeIf { it.id == shown.id }
+                    MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
+                        track?.let { { library.favorite(it) } }, onQueue, config)
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
     }

@@ -102,6 +102,7 @@ internal fun ProfileSettingsScreen(
     if (section == ProfileSection.PLAYER) {
         PlayerSettingsScreen(
             settings = settings,
+            playback = playback,
             onBack = onBack ?: {},
         )
         return

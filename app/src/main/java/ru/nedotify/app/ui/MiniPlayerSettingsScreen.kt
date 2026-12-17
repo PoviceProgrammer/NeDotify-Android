@@ -5,8 +5,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -101,9 +99,11 @@ import ru.nedotify.app.data.MiniPlayerProgressIndicator
 import ru.nedotify.app.data.MiniPlayerStyle
 import ru.nedotify.app.ui.state.PlaybackConnection
 import ru.nedotify.app.ui.state.SettingsViewModel
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.rememberBrandedIndication
+import ru.nedotify.app.ui.tokens.DesignTokens
 
-internal const val MINI_PLAYER_CARD_TRANSITION_MS = 220
+internal const val MINI_PLAYER_CARD_TRANSITION_MS = DesignTokens.Motion.normal
 internal const val MINI_PLAYER_SCRIM_FADE_MS = 250
 internal const val MINI_PLAYER_SCRIM_TARGET_ALPHA = 0.45f
 internal const val MINI_PLAYER_SHEET_DISMISS_DELAY_MS = 150L
@@ -585,8 +585,8 @@ private fun MiniPlayerStyleCard(
     }
     val targetBorderWidth = if (selected) 2.dp else 1.dp
 
-    val colorSpec = if (reduced) snap<Color>() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)
-    val dpSpec = if (reduced) snap() else tween<androidx.compose.ui.unit.Dp>(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)
+    val colorSpec = if (reduced) snap<Color>() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase)
+    val dpSpec = if (reduced) snap() else tween<androidx.compose.ui.unit.Dp>(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase)
 
     val containerBg by animateColorAsState(targetBg, colorSpec, label = "style-card-bg-${style.storageKey}")
     val borderColor by animateColorAsState(targetBorderColor, colorSpec, label = "style-card-border-${style.storageKey}")
@@ -665,7 +665,7 @@ private fun MiniPlayerStyleCard(
 }
 
 @Composable
-private fun rememberCardPressScale(
+internal fun rememberCardPressScale(
     interactionSource: MutableInteractionSource,
     reducedMotion: Boolean,
 ): androidx.compose.runtime.State<Float> {
@@ -674,7 +674,7 @@ private fun rememberCardPressScale(
         targetValue = if (pressed && !reducedMotion) MINI_PLAYER_CARD_PRESS_SCALE else 1f,
         animationSpec = when {
             reducedMotion -> snap()
-            pressed -> tween(100, easing = FastOutSlowInEasing)
+            pressed -> BrandedMotion.press(false)
             else -> spring(dampingRatio = 0.72f, stiffness = 460f)
         },
         label = "mini-player-card-press-scale",
@@ -682,9 +682,11 @@ private fun rememberCardPressScale(
 }
 
 @Composable
-private fun StyleSelectionBadge(
+internal fun StyleSelectionBadge(
     selected: Boolean,
     modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 22.dp,
+    testTagPrefix: String = "mini-player-style",
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = colors.background.luminance() < 0.5f
@@ -692,30 +694,28 @@ private fun StyleSelectionBadge(
 
     val checkScale by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reduced) {
-            snap()
-        } else if (selected) {
-            spring(dampingRatio = 0.58f, stiffness = 480f)
-        } else {
-            tween(160, easing = FastOutSlowInEasing)
+        animationSpec = when {
+            reduced -> snap()
+            selected -> BrandedMotion.select()
+            else -> BrandedMotion.switch(false)
         },
         label = "selection-badge-scale",
     )
     val checkAlpha by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reduced) snap() else tween(180, easing = FastOutSlowInEasing),
+        animationSpec = BrandedMotion.state(reduced),
         label = "selection-badge-alpha",
     )
     val outlineAlpha by animateFloatAsState(
         targetValue = if (selected) 0f else 1f,
-        animationSpec = if (reduced) snap() else tween(160, easing = FastOutSlowInEasing),
+        animationSpec = BrandedMotion.switch(reduced),
         label = "selection-badge-outline-alpha",
     )
 
     Box(
         modifier = modifier
-            .size(22.dp)
-            .testTag(if (selected) "mini-player-style-badge-selected" else "mini-player-style-badge-unselected"),
+            .size(size)
+            .testTag(if (selected) "$testTagPrefix-badge-selected" else "$testTagPrefix-badge-unselected"),
         contentAlignment = Alignment.Center,
     ) {
         if (outlineAlpha > 0.001f) {
@@ -747,7 +747,7 @@ private fun StyleSelectionBadge(
                 Icon(
                     imageVector = LiquidIcons.Check,
                     contentDescription = null,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size((size.value * 0.59f).dp),
                     tint = colors.onPrimary,
                 )
             }
@@ -843,7 +843,7 @@ private fun MiniPlayerParameterRow(
     }
     val pillBorder by animateColorAsState(
         targetValue = targetPillBorder,
-        animationSpec = if (reduced) snap() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing),
+        animationSpec = if (reduced) snap() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase),
         label = "param-pill-border",
     )
 
@@ -900,9 +900,6 @@ private fun MiniPlayerParameterRow(
                 .clip(CircleShape)
                 .background(pillBg)
                 .border(1.dp, pillBorder, CircleShape)
-                .animateContentSize(
-                    animationSpec = if (reduced) snap() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing),
-                )
                 .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -913,17 +910,21 @@ private fun MiniPlayerParameterRow(
                     if (reduced) {
                         EnterTransition.None togetherWith ExitTransition.None
                     } else {
-                        (fadeIn(tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)) { height ->
+                        (fadeIn(BrandedMotion.state(false)) +
+                            slideInVertically(BrandedMotion.state(false)) { height ->
                                 (height * 0.45f).toInt()
                             })
                             .togetherWith(
-                                fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                                    slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { height ->
+                                fadeOut(tween(DesignTokens.Motion.fast, easing = LiquidEase)) +
+                                    slideOutVertically(BrandedMotion.state(false)) { height ->
                                         -(height * 0.35f).toInt()
                                     },
                             )
-                            .using(SizeTransform(clip = false))
+                            .using(
+                                SizeTransform(clip = false) { _, _ ->
+                                    tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase)
+                                },
+                            )
                     }
                 },
                 modifier = Modifier.weight(1f, fill = false),
@@ -994,17 +995,18 @@ private fun <T> MiniPlayerSheetHost(
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (scrimVisible) MINI_PLAYER_SCRIM_TARGET_ALPHA else 0f,
-        animationSpec = if (reduced) snap() else tween(MINI_PLAYER_SCRIM_FADE_MS, easing = FastOutSlowInEasing),
+        animationSpec = if (reduced) snap() else tween(MINI_PLAYER_SCRIM_FADE_MS, easing = LiquidEase),
         label = "mini-player-sheet-scrim-alpha",
     )
 
     fun dismissSmoothly(delayMs: Long = 0L) {
+        if (closing) return
+        closing = true
         pendingDismissJob?.cancel()
         pendingDismissJob = scope.launch {
             if (delayMs > 0L && !reduced) {
                 delay(delayMs)
             }
-            closing = true
             scrimVisible = false
             try {
                 sheetState.hide()
@@ -1152,8 +1154,8 @@ private fun <T> MiniPlayerSheetOptionCard(
     }
     val targetBorderWidth = if (selected) 2.dp else 1.dp
 
-    val colorSpec = if (reduced) snap<Color>() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)
-    val dpSpec = if (reduced) snap() else tween<androidx.compose.ui.unit.Dp>(MINI_PLAYER_CARD_TRANSITION_MS, easing = FastOutSlowInEasing)
+    val colorSpec = if (reduced) snap<Color>() else tween(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase)
+    val dpSpec = if (reduced) snap() else tween<androidx.compose.ui.unit.Dp>(MINI_PLAYER_CARD_TRANSITION_MS, easing = LiquidEase)
 
     val cardBg by animateColorAsState(targetBg, colorSpec, label = "sheet-option-bg-${option.tagSuffix}")
     val borderColor by animateColorAsState(targetBorderColor, colorSpec, label = "sheet-option-border-${option.tagSuffix}")

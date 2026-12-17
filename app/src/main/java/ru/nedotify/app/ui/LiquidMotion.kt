@@ -61,6 +61,16 @@ import ru.nedotify.app.ui.tokens.DesignTokens
 internal val LiquidEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
 internal val PlayerOpenEase = CubicBezierEasing(.35f, 0f, .2f, 1f)
 internal const val PLAYER_OPEN_MILLIS = 550
+internal const val PLAYER_CLOSE_MILLIS = 340
+internal const val PLAYER_ENTER_FADE_MILLIS = 400
+internal const val PLAYER_EXIT_FADE_MILLIS = 260
+internal const val MINI_PLAYER_SHOW_MILLIS = 280
+internal const val MINI_PLAYER_SHOW_FADE_MILLIS = 220
+internal const val MINI_PLAYER_HIDE_MILLIS = 220
+internal const val MINI_PLAYER_HIDE_FADE_MILLIS = 120
+internal const val CHROME_BAR_ENTER_MILLIS = 190
+internal const val CHROME_BAR_EXIT_MILLIS = 150
+internal const val CHROME_BAR_FADE_OUT_MILLIS = 110
 internal val LiquidPlacement = spring<IntOffset>(dampingRatio = .88f, stiffness = 370f)
 internal val LiquidItemIn = tween<Float>(220, easing = LiquidEase)
 internal val LiquidItemOut = tween<Float>(130)
@@ -80,7 +90,8 @@ internal class PlayerSharedMotion(
     val opening: Boolean,
 ) {
     fun boundsAnimation() =
-        if (opening) tween<Rect>(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase) else tween<Rect>(450, easing = LiquidEase)
+        if (opening) tween<Rect>(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase)
+        else tween<Rect>(PLAYER_CLOSE_MILLIS, easing = LiquidEase)
 }
 internal val LocalPlayerSharedMotion = compositionLocalOf<PlayerSharedMotion?> { null }
 
@@ -144,10 +155,10 @@ internal fun <T> Transition<T>.LiquidSwap(
     val reduced = LocalReduceMotion.current
     AnimatedContent(modifier.clipToBounds(), contentKey = contentKey, transitionSpec = {
         if (reduced) return@AnimatedContent (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
-        val size = if (resize) SizeTransform(clip = false) { _, _ -> tween(245, easing = LiquidEase) } else null
+        val size = if (resize) SizeTransform(clip = false) { _, _ -> tween(DesignTokens.MotionBranded.screen, easing = LiquidEase) } else null
         val kind = motion(initialState, targetState)
         if (kind == LiquidTransition.Fade) return@AnimatedContent (
-            fadeIn(tween(180, easing = LiquidEase)) togetherWith fadeOut(tween(120))
+            fadeIn(tween(DesignTokens.MotionBranded.state, easing = LiquidEase)) togetherWith fadeOut(tween(DesignTokens.Motion.fast))
         ).using(size)
         if (kind == LiquidTransition.Lyrics) {
             val opening = direction(initialState, targetState) > 0
@@ -159,22 +170,22 @@ internal fun <T> Transition<T>.LiquidSwap(
         }
         val travelDirection = direction(initialState, targetState) * layoutDirection
         if (kind == LiquidTransition.Tab) {
-            val enter = fadeIn(tween(240, easing = LiquidEase)) +
-                slideInHorizontally(tween(240, easing = LiquidEase)) { tabDistance * travelDirection }
-            val exit = fadeOut(tween(180, easing = LiquidEase)) +
-                slideOutHorizontally(tween(180, easing = LiquidEase)) { -distance * travelDirection }
+            val enter = fadeIn(tween(DesignTokens.MotionBranded.screen, easing = LiquidEase)) +
+                slideInHorizontally(tween(DesignTokens.MotionBranded.screen, easing = LiquidEase)) { tabDistance * travelDirection }
+            val exit = fadeOut(tween(DesignTokens.MotionBranded.state, easing = LiquidEase)) +
+                slideOutHorizontally(tween(DesignTokens.MotionBranded.state, easing = LiquidEase)) { -distance * travelDirection }
             return@AnimatedContent (enter togetherWith exit).using(null)
         }
         val offset = distance * travelDirection
         if (kind == LiquidTransition.Page) return@AnimatedContent (
-            (fadeIn(tween(220, easing = LiquidEase)) + slideIn(tween(300, easing = LiquidEase)) { IntOffset(offset * 2, 0) }) togetherWith
-                (fadeOut(tween(170)) + slideOut(tween(245, easing = LiquidEase)) { IntOffset(-offset, 0) })
+            (fadeIn(tween(DesignTokens.Motion.normal, easing = LiquidEase)) + slideIn(tween(DesignTokens.Motion.player, easing = LiquidEase)) { IntOffset(offset * 2, 0) }) togetherWith
+                (fadeOut(tween(DesignTokens.MotionBranded.switch)) + slideOut(tween(DesignTokens.MotionBranded.screen, easing = LiquidEase)) { IntOffset(-offset, 0) })
         ).using(size)
         val enter = fadeIn(tween(225, 45, LiquidEase)) +
             slideIn(tween(340, easing = LiquidEase)) { IntOffset(offset, 0) } +
             scaleIn(tween(340, easing = LiquidEase), initialScale = .985f)
         val exit = fadeOut(tween(150)) + slideOut(tween(210, easing = LiquidEase)) { IntOffset(-offset / 2, 0) }
-        (enter togetherWith exit).using(null)
+        (enter togetherWith exit).using(size)
     }) { item ->
         val accessibility = if (contentKey(item) == contentKey(activeState)) Modifier else Modifier.semantics { hideFromAccessibility() }
         Box(accessibility) { content(item) }
@@ -215,7 +226,7 @@ internal fun <T> rememberLiquidBackTransition(
             if (latestCommitted == committed) onBack()
         } catch (cancelled: CancellationException) {
             if (preview) settle = scope.launch {
-                if (latestCommitted == committed) state.animateTo(committed, tween(170, easing = LiquidEase))
+                if (latestCommitted == committed) state.animateTo(committed, tween(DesignTokens.MotionBranded.switch, easing = LiquidEase))
             }
             throw cancelled
         }
@@ -230,9 +241,11 @@ internal fun LiquidReveal(visible: Boolean, modifier: Modifier = Modifier, conte
         return
     }
     AnimatedVisibility(visible, modifier,
-        enter = expandVertically(tween(310, easing = LiquidEase), expandFrom = Alignment.Top) +
-            fadeIn(tween(220, 35, LiquidEase)) + slideInVertically(tween(280, easing = LiquidEase)) { -it / 5 },
-        exit = shrinkVertically(tween(245, easing = LiquidEase), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
+        enter = expandVertically(tween(DesignTokens.Motion.player, easing = LiquidEase), expandFrom = Alignment.Top) +
+            fadeIn(tween(DesignTokens.Motion.normal, delayMillis = 35, easing = LiquidEase)) +
+            slideInVertically(tween(DesignTokens.Motion.player, easing = LiquidEase)) { -it / 5 },
+        exit = shrinkVertically(tween(DesignTokens.MotionBranded.screen, easing = LiquidEase), shrinkTowards = Alignment.Top) +
+            fadeOut(tween(DesignTokens.Motion.fast)),
         content = { Column(content = content) })
 }
 
@@ -348,23 +361,48 @@ internal fun LiquidMenuAction(
     closeOnClick: Boolean = false,
 ) {
     val palette = MaterialTheme.colorScheme
-    val tint = when {
+    val reduced = LocalReduceMotion.current
+    val targetTint = when {
         !enabled -> palette.onSurface.copy(alpha = .38f)
         destructive -> palette.error
         selected -> palette.primary
         else -> palette.onSurface
     }
+    val tint by animateColorAsState(targetTint, BrandedMotion.state(reduced), label = "menu-action-tint")
+    val background by animateColorAsState(
+        if (selected) palette.surfaceContainer else Color.Transparent,
+        BrandedMotion.state(reduced),
+        label = "menu-action-bg",
+    )
     val exit = LocalWindowExit.current
     val click = if (closeOnClick && exit != null) ({ exit(onClick) }) else onClick
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-        .background(if (selected) palette.surfaceContainer else Color.Transparent)
+        .background(background)
         .clickable(enabled = enabled && !LocalWindowClosing.current, role = Role.Button, onClick = click)
         .semantics { if (selected) this.selected = true }
         .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        icon?.let { AnimatedIcon(it, null, Modifier.size(20.dp), tint = tint) }
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Start) {
+        icon?.let {
+            AnimatedIcon(it, null, Modifier.size(20.dp), tint = tint)
+            Spacer(Modifier.width(12.dp))
+        }
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = tint)
-        if (selected) AnimatedIcon(AppIcons.Check, null, Modifier.size(18.dp), tint = tint)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = selected,
+            enter = if (reduced) EnterTransition.None else
+                expandHorizontally(BrandedMotion.state(false)) +
+                    fadeIn(BrandedMotion.state(false)) +
+                    scaleIn(BrandedMotion.state(false), initialScale = .8f),
+            exit = if (reduced) ExitTransition.None else
+                shrinkHorizontally(BrandedMotion.switch(false)) +
+                    fadeOut(BrandedMotion.switch(false)) +
+                    scaleOut(BrandedMotion.switch(false), targetScale = .8f),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(12.dp))
+                AnimatedIcon(AppIcons.Check, null, Modifier.size(18.dp), tint = tint)
+            }
+        }
     }
 }
 
