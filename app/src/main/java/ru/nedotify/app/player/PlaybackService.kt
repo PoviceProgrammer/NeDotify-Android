@@ -85,7 +85,8 @@ class PlaybackService:MediaSessionService() {
             // The old three-step sequence could write the row back after the
             // user had deleted it.
             repository.recordSession(record)
-            pendingListens.remove(record.id, record)
+            // Equal elapsed times can carry different end reasons. Only retire this exact snapshot.
+            pendingListens.computeIfPresent(record.id) { _, latest -> latest.takeUnless { it === record } }
         }
         catch(cancelled:CancellationException){throw cancelled}
         catch(error:Exception) {
@@ -135,7 +136,7 @@ class PlaybackService:MediaSessionService() {
     private var explicitQueueBoundaryIndex=-1
     private var explicitlySelectedQueue=false
     private var restartedSelectedTrack=false
-    private data class HistorySeek(val index:Int,val earlySkip:Boolean,val selectedItem:Boolean)
+    private data class HistorySeek(val index:Int,val manualNext:Boolean,val selectedItem:Boolean)
     private var historySeek:HistorySeek?=null
     private var selectedRepeatId:String?=null
     private val isControllerRequest get()=::session.isInitialized && session.controllerForCurrentRequest!=null
@@ -682,7 +683,7 @@ class PlaybackService:MediaSessionService() {
                 if(!decks.isHandover)history.transition(item?.mediaId,
                     reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason==Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
                     forceNewSession=!alreadyRestarted && (newQueue || reason!=Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED),
-                    selectedByUser=queueSelection || manualSeek?.selectedItem==true || chosenRepeat,userSkippedPrevious=manualSeek?.earlySkip==true, wave=item?.waveOccurrence()!=null)
+                    selectedByUser=queueSelection || manualSeek?.selectedItem==true || chosenRepeat,userSkippedPrevious=manualSeek?.manualNext==true, wave=item?.waveOccurrence()!=null)
                 showWaveItem(item)
                 scheduleWave()
                 syncOriginIsland()

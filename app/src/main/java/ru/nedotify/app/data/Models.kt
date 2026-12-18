@@ -71,7 +71,10 @@ data class ListeningSession(
     val completed: Boolean,
     @ColumnInfo(defaultValue = "0") val selectedByUser: Boolean = false,
     @ColumnInfo(defaultValue = "0") val earlySkip: Boolean = false,
-)
+) {
+    // Transport only. The durable end reason belongs to wave_events, not the history schema.
+    @field:Ignore @Transient internal var manualNextAt: Long? = null
+}
 
 data class PlaylistWithCount(@Embedded val playlist: Playlist, val count: Int)
 data class PlaylistCover(val playlistId:String,val coverUrl:String)
@@ -245,7 +248,7 @@ interface LibraryDao {
     @Query("UPDATE wave_recordings SET blockedAt=NULL WHERE id=:id AND blockedAt IS NOT NULL")
     suspend fun unblockWaveRecording(id: Long): Int
 
-    @Query("DELETE FROM wave_events WHERE trackId=:id AND kind IN ('SHOW','LISTEN','EARLY_SKIP','FINISH','LIKE','UNLIKE')")
+    @Query("DELETE FROM wave_events WHERE trackId=:id AND kind IN ('SHOW','LISTEN','EARLY_SKIP','FINISH','LIKE','UNLIKE','$WAVE_MANUAL_NEXT')")
     suspend fun deleteWaveTrackActivity(id: String)
 
     @Transaction suspend fun registerWaveRecording(
@@ -344,6 +347,10 @@ interface LibraryDao {
         }
         if (kind != null) {
             recordWaveEvent(track, kind, System.currentTimeMillis(), session.id, "${kind.name}:${session.id}")
+        } else if (session.listenedMs < listenThreshold) {
+            val at = session.manualNextAt ?: return
+            val recording = registerWaveRecording(track, at)
+            session.manualNextEvent(recording, track.durationMs)?.let { insertWaveEvent(it) }
         }
     }
     @Upsert suspend fun putAll(tracks: List<Track>)

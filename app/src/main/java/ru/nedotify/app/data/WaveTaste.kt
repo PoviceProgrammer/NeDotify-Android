@@ -37,16 +37,16 @@ private class DailyTaste {
     var positive: TasteEvidence? = null
         private set
     private var confirmedPenalty = 0.0
-    private var inferredPenalty = 0.0
-    val penalty get() = minOf(confirmedPenalty, inferredPenalty)
+    private var softPenalty = 0.0
+    val penalty get() = minOf(confirmedPenalty, softPenalty)
 
     fun add(evidence: TasteEvidence) {
         when {
-            evidence.softSkip -> inferredPenalty = minOf(inferredPenalty, evidence.points)
+            evidence.softSkip -> softPenalty = minOf(softPenalty, evidence.points)
             evidence.points < 0.0 -> confirmedPenalty = minOf(confirmedPenalty, evidence.points)
             evidence.points > 0.0 -> {
                 // A later real listen to the recording (even another copy) supersedes an incomplete play.
-                inferredPenalty = 0.0
+                softPenalty = 0.0
                 if (evidence.points > (positive?.points ?: 0.0)) positive = evidence
             }
         }
@@ -163,7 +163,7 @@ private fun tastePlays(
     val since = (now - config.memoryMs).coerceAtLeast(0)
     val sessionEvents = library.events.filter {
         it.sessionId != null && it.occurredAt in since..now &&
-            (it.kind == WaveEventKind.FINISH.name || it.kind == WaveEventKind.EARLY_SKIP.name)
+            (it.kind == WaveEventKind.FINISH.name || it.kind == WaveEventKind.EARLY_SKIP.name || it.kind == WAVE_MANUAL_NEXT)
     }.groupBy { it.sessionId }
     val firstListen = mutableMapOf<Long, Long>()
     val plays = mutableListOf<TastePlay>()
@@ -188,7 +188,8 @@ private fun tastePlays(
             replay -> TasteEvidence(config.replayPoints, "Вы выбирали запись повторно")
             finished -> TasteEvidence(config.finishPoints, "Вы дослушивали запись")
             meaningful -> TasteEvidence(config.listenPoints, "Вы слушали запись")
-            !completed && session.id != activeSessionId && session.listenedMs > config.maximumEarlySkipMs ->
+            !completed && session.id != activeSessionId && session.listenedMs > config.maximumEarlySkipMs &&
+                facts.any { it.kind == WAVE_MANUAL_NEXT && it.trackId == session.trackId } ->
                 TasteEvidence(config.softSkipPoints, "", softSkip = true)
             else -> continue
         }

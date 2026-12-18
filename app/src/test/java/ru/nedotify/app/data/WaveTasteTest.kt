@@ -85,12 +85,21 @@ class WaveTasteTest {
         for (id in listOf(3L, 4L)) assertEquals(normalized(6.0), profile.recordings.getValue(id), 1e-12)
     }
 
+    @Test fun interruptedAndLegacyPlaysWithoutAManualNextDoNotReduceTaste() {
+        val sessions = listOf(session(1, 15_000, id = "wave:interrupted"),
+            session(2, 20_000, id = "legacy", manual = true))
+        val snapshot = library(row(1, favorite = true), row(2, favorite = true), sessions = sessions)
+        val profile = taste(snapshot)
+        for (id in 1L..2L) assertEquals(normalized(10.0), profile.recordings.getValue(id), 1e-12)
+    }
+
     @Test fun unfinishedPlayAfterTwelveSecondsOnlyWeakensTaste() {
         val sessions = listOf(session(1, 15_000), session(2, 5_000, earlySkip = true),
             session(3, 15_000, completed = true), session(4, 90_000, completed = true),
             session(5, 30_000), session(6, 15_000))
         val snapshot = library(*(1L..6L).map { row(it, favorite = true) }.toTypedArray(), sessions = sessions,
-            events = listOf(WaveEvent("finish", 6L, "6", sessions.last().id, "FINISH", now)))
+            events = listOf(WaveEvent("next", 1L, "1", sessions.first().id, "MANUAL_NEXT", now),
+                WaveEvent("finish", 6L, "6", sessions.last().id, "FINISH", now)))
         val profile = taste(snapshot)
         assertEquals(normalized(8.5), profile.recordings.getValue(1L), 1e-12)
         assertEquals(normalized(6.0), profile.recordings.getValue(2L), 1e-12)
@@ -103,9 +112,32 @@ class WaveTasteTest {
         assertFalse(memory.allowed(2L, now))
     }
 
+    @Test fun manualNextMustMatchTheExactPlayAndCannotOverrideCompletionOrCooldownRules() {
+        val play = session(1, 15_000, now - 20_000, id = "wave:one")
+        val next = WaveEvent("next", 1L, "1", play.id, "MANUAL_NEXT", now)
+        val snapshot = library(row(1, favorite = true), sessions = listOf(play))
+        fun score(vararg events: WaveEvent, current: ListeningSession = play) =
+            taste(snapshot.copy(sessions = listOf(current), events = events.toList())).recordings.getValue(1L)
+        for (invalid in listOf(next.copy(sessionId = "other"), next.copy(trackId = "other"),
+            next.copy(recordingId = 2L), next.copy(occurredAt = play.startedAt - 1), next.copy(occurredAt = now + 1))) {
+            assertEquals(normalized(10.0), score(invalid), 1e-12)
+        }
+        assertEquals(normalized(10.0), score(next, current = play.copy(completed = true)), 1e-12)
+        assertEquals(normalized(10.0), score(next, current = play.copy(listenedMs = 12_000)), 1e-12)
+        assertEquals(normalized(10.0), score(next, next.copy(id = "end", kind = "FINISH")), 1e-12)
+        assertEquals(normalized(12.0), score(next, current = play.copy(startedAt = now, listenedMs = 30_000)), 1e-12)
+        assertEquals(score(next), score(next, next), 0.0)
+        val memory = waveMemory(listOf(play), listOf(next), snapshot.links, emptyMap(), now, config)
+        assertTrue(memory.allowed(1L, now))
+        val inbox = WaveInbox(restored = false)
+        inbox.update(listOf(WaveFeedbackRow(1, "artist", next.kind, now, 15_000, next.id, play.id)), emptyMap())
+        assertTrue(inbox.events.isEmpty())
+    }
+
     @Test fun anActiveCheckpointIsNotASoftSkipAndARealSkipStillCounts() {
         val play = session(1, 15_000)
-        val snapshot = library(row(1, favorite = true), sessions = listOf(play))
+        val snapshot = library(row(1, favorite = true), sessions = listOf(play),
+            events = listOf(WaveEvent("next", 1L, "1", play.id, "MANUAL_NEXT", now)))
         val active = waveTaste(snapshot, emptyList(), now, config, activeSessionId = play.id)
         assertEquals(normalized(10.0), active.recordings.getValue(1L), 1e-12)
         val hard = session(1, 5_000, id = "hard", earlySkip = true)

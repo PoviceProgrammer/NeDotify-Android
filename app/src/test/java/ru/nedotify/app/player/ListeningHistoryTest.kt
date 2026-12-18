@@ -3,8 +3,52 @@ package ru.nedotify.app.player
 import org.junit.Assert.*
 import org.junit.Test
 import ru.nedotify.app.data.ListeningSession
+import ru.nedotify.app.data.manualNextEvent
 
 class ListeningHistoryTest {
+    @Test fun manualNextAfterACheckpointPublishesTheReasonEvenWithUnchangedElapsedTime() {
+        var time = 0L
+        val records = mutableListOf<ListeningSession>()
+        val history = ListeningHistory({ time }, { 1_000 + time }, records::add)
+        history.transition("first", false, wave = true)
+        history.playing(true)
+        time = 15_000
+        history.checkpoint()
+        val checkpoint = records.single()
+        assertNull(checkpoint.manualNextEvent(1, 180_000))
+        history.transition("second", false, userSkippedPrevious = true)
+        assertEquals(2, records.size)
+        val ended = records.last()
+        assertFalse(ended.earlySkip)
+        assertNull(ended.manualNextEvent(1, 25_000))
+        val event = requireNotNull(ended.manualNextEvent(1, 180_000))
+        assertEquals("MANUAL_NEXT", event.kind)
+        assertEquals(checkpoint.id, event.sessionId)
+        assertEquals("first", event.trackId)
+        assertEquals(16_000L, event.occurredAt)
+        assertEquals(event, ended.manualNextEvent(1, 180_000))
+        assertNull(checkpoint.manualNextEvent(1, 180_000))
+    }
+
+    @Test fun automaticTransitionsErrorsSeeksAndStopsNeverConfirmALateSkip() {
+        fun checkTransition(target: String?, next: Boolean, completed: Boolean = false, invalid: Boolean = false) {
+            var time = 0L
+            val records = mutableListOf<ListeningSession>()
+            val history = ListeningHistory({ time }, { 1_000 + time }, records::add)
+            history.transition("first", false)
+            history.playing(true)
+            time = 15_000
+            if (invalid) history.invalidateEarlySkip()
+            history.transition(target, completed, userSkippedPrevious = next)
+            assertNull(records.single().manualNextEvent(1, 180_000))
+        }
+        checkTransition("second", next = false)
+        checkTransition("second", next = true, completed = true)
+        checkTransition("second", next = true, invalid = true)
+        checkTransition("first", next = true)
+        checkTransition(null, next = true)
+    }
+
     @Test fun `same recording source replacement keeps one measured session but explicit replay starts another`() {
         var time=0L;val records=mutableListOf<ListeningSession>()
         val history=ListeningHistory({time},{1000},records::add)

@@ -1,6 +1,8 @@
 package ru.nedotify.app.player
 
 import ru.nedotify.app.data.ListeningSession
+import ru.nedotify.app.data.WaveRankingConfig
+import ru.nedotify.app.data.meaningfulWaveMs
 import java.util.UUID
 
 class ListeningHistory(
@@ -9,13 +11,14 @@ class ListeningHistory(
     private val publish: (ListeningSession) -> Unit,
 ) {
     private val clock = ListeningClock(monotonic)
+    private val skipConfig = WaveRankingConfig()
     private var trackId: String? = null
     private var sessionId: String? = null
     private var startedAt = 0L
     private var completed = false
     private var selectedByUser = false
     private var earlySkip = false
-    private var canBeEarlySkip = true
+    private var canBeManualSkip = true
     private var sent: ListeningSession? = null
     private var pendingResume: ListeningSession? = null
 
@@ -42,9 +45,10 @@ class ListeningHistory(
             return
         }
         clock.tick()
-        earlySkip = earlySkip || (canBeEarlySkip && userSkippedPrevious && id != null && id != trackId &&
-            !completed && !completedPrevious && clock.elapsedMs in 1_000L until 12_000L)
-        checkpoint(completedPrevious)
+        val manualNext = canBeManualSkip && userSkippedPrevious && id != null && id != trackId &&
+            !completed && !completedPrevious
+        earlySkip = earlySkip || (manualNext && skipConfig.earlySkip(clock.elapsedMs))
+        publishCheckpoint(completedPrevious, manualNext)
 
         trackId = id
         sessionId = resumed?.id ?: id?.let { (if (wave) "wave:" else "") + UUID.randomUUID() }
@@ -52,7 +56,7 @@ class ListeningHistory(
         completed = resumed?.completed ?: false
         this.selectedByUser = resumed?.selectedByUser ?: selectedByUser
         earlySkip = resumed?.earlySkip ?: false
-        canBeEarlySkip = true
+        canBeManualSkip = true
         sent = resumed
         clock.reset(resumed?.listenedMs ?: 0L)
     }
@@ -65,7 +69,7 @@ class ListeningHistory(
     }
 
     fun invalidateEarlySkip() {
-        canBeEarlySkip = false
+        canBeManualSkip = false
     }
 
     fun playing(value: Boolean) {
@@ -75,12 +79,20 @@ class ListeningHistory(
 
     fun checkpoint(finished: Boolean = false) {
         clock.tick()
+        publishCheckpoint(finished, manualNext = false)
+    }
+
+    private fun publishCheckpoint(finished: Boolean, manualNext: Boolean) {
         completed = completed || finished
         val id = trackId ?: return
         val session = sessionId ?: return
         if (clock.elapsedMs <= 0) return
         val record = ListeningSession(session, id, startedAt, clock.elapsedMs, completed, selectedByUser, earlySkip)
-        if (record != sent) {
+        // The DAO checks the actual duration. Unknown duration gives the longest possible window.
+        if (manualNext && clock.elapsedMs > skipConfig.maximumEarlySkipMs && clock.elapsedMs < meaningfulWaveMs(0)) {
+            record.manualNextAt = wallTime()
+        }
+        if (record != sent || record.manualNextAt != null) {
             publish(record)
             sent = record
         }

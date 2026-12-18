@@ -6,6 +6,15 @@ import kotlinx.coroutines.flow.first
 internal fun meaningfulWaveMs(duration: Long) =
     if (duration > 0) (duration / 2).coerceIn(3_000, 30_000) else 30_000L
 
+// Private history evidence only. Keep out of WaveEventKind and observeWaveFeedback.
+internal const val WAVE_MANUAL_NEXT = "MANUAL_NEXT"
+
+internal fun ListeningSession.manualNextEvent(recording: Long, duration: Long): WaveEvent? {
+    val at = manualNextAt ?: return null
+    if (completed || earlySkip || at < startedAt || listenedMs >= meaningfulWaveMs(duration)) return null
+    return WaveEvent("$WAVE_MANUAL_NEXT:$id", recording, trackId, id, WAVE_MANUAL_NEXT, at)
+}
+
 internal data class WaveRecall(
     val shown: Long? = null,
     val heard: Long? = null,
@@ -44,15 +53,20 @@ internal suspend fun LibraryDao.waveLibrary(now: Long, config: WaveRankingConfig
     val knownTracks = rows.asSequence().filter {
         it.track.favorite || it.track.importedPlayCount > 0 || it.playlistLinked || it.lastPlayed > 0
     }.map { it.track }.toList()
-    val sessions = mergeWaveProgress(waveSessions(since, now) + pending.filter {
+    val accepted = pending.filter {
         it.startedAt in since..now && DeletedTracks.accepts(it)
-    })
-    val events = (waveEventsSince(since) + shows).filter { it.occurredAt in since..now }.distinctBy { it.id }
+    }
+    val sessions = mergeWaveProgress(waveSessions(since, now) + accepted)
     val recent = sessions.mapTo(hashSetOf()) { it.trackId }
     val links = linkWaveLibrary(knownTracks + rows.filter { it.track.id in recent }.map { it.track }, now)
     val blocked = observeWaveBlocked().first().mapTo(hashSetOf()) { it.id }
     val known = (knownTracks.map { it.id } + recent).mapNotNullTo(hashSetOf()) { links[it] }
     val durations = rows.associate { it.track.id to it.track.durationMs }
+    val endings = accepted.mapNotNull { play ->
+        val recording = links[play.trackId] ?: return@mapNotNull null
+        play.manualNextEvent(recording, durations[play.trackId] ?: 0L)
+    }
+    val events = (waveEventsSince(since) + shows + endings).filter { it.occurredAt in since..now }.distinctBy { it.id }
     val memory = waveMemory(sessions, events, links, durations, now, config)
     return WaveLibrary(rows, links, sessions, events, blocked, known, memory, allPlaylistLinks())
 }
@@ -73,7 +87,7 @@ internal fun waveMemory(sessions: List<ListeningSession>, events: List<WaveEvent
     durations: Map<String, Long>, now: Long, config: WaveRankingConfig): WaveMemory {
     val records = mutableMapOf<Long, WaveRecall>()
     val skipped = mutableMapOf<Long, MutableList<Long>>()
-    val bySession = events.filter { it.sessionId != null }.groupBy { it.sessionId }
+    val bySession = events.filter { it.sessionId != null && it.kind != WAVE_MANUAL_NEXT }.groupBy { it.sessionId }
     for (event in events) {
         if (event.kind != WaveEventKind.SHOW.name || event.occurredAt !in 0..now) continue
         val row = records[event.recordingId] ?: WaveRecall()

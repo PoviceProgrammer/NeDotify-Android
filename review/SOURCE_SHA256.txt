@@ -186,7 +186,7 @@ e394e88ab66629d86b9346b883627819fd9393a3fefb74b2d83760b145812a0a  app/src/main/j
 e630d383cd7d701a6f0c782a8fde6ad5b1c505e20eb58e78c64381efa750c2c5  app/src/main/java/ru/nedotify/app/data/MediaStatus.kt
 04ae522c6cb79d68517f44a1a1fa43f97c7d0b610cc047bd7aa8a3388bea4d74  app/src/main/java/ru/nedotify/app/data/MediaUrlPolicy.kt
 b8d938081f7567e74b9b8714b3b43df828df1002e627daf2759b271e77f8c321  app/src/main/java/ru/nedotify/app/data/MiniPlayerConfig.kt
-746b83fe58d077cdc94f93e26c20b3f1bf9cbb2aa5805aec3bd6c814a080e6b3  app/src/main/java/ru/nedotify/app/data/Models.kt
+402f222e94dd5a489baefdfbea28d75634be40528a3169304afdc67ca9323c6a  app/src/main/java/ru/nedotify/app/data/Models.kt
 8cf5686c4f5e29876693658c39eef18c273501f2e32d214f769c5a777175960d  app/src/main/java/ru/nedotify/app/data/MonthlyListeningReport.kt
 cb657dea457aed4cb434dbc55955a11494459ba193af4c8b03ee212497f4a090  app/src/main/java/ru/nedotify/app/data/Mp3StreamDuration.kt
 27a7b9a5339e245411265701dc4219bc813a80b872bf97e91a1c8bbafdd1527f  app/src/main/java/ru/nedotify/app/data/MusicCatalog.kt
@@ -232,13 +232,13 @@ dc8db0354dc6374dda9e05d8bcba9b3ce344843638a6c0d6ac6b08b6351c135f  app/src/main/j
 56925a7878fb4709b8385db6709cee13cace541c30e4758f6f227d186b7fc0f1  app/src/main/java/ru/nedotify/app/data/WaveBatch.kt
 f4de51ad12c1249366bcddf985cf5e579eb7e23a603e209728ccb361d96887c3  app/src/main/java/ru/nedotify/app/data/WaveCatalog.kt
 b0f4f19b072a48461bfa9b44c24a27074befeac09835f03775ac5912039e6bbf  app/src/main/java/ru/nedotify/app/data/WaveIdentity.kt
-49afcc240367ec052680035548306cc2744e41d2da764963cb2b898a7ca3dba6  app/src/main/java/ru/nedotify/app/data/WaveMemory.kt
+eb9091f7f94c7fa35841c60d19be15d2f7efc4cd564d7e9294b43b882c04b488  app/src/main/java/ru/nedotify/app/data/WaveMemory.kt
 db19202c58cb2dc35dcb214268bbf6b7b90980407aa2ae15c9cb1d4fd9498586  app/src/main/java/ru/nedotify/app/data/WaveMode.kt
 6c7b61fde3b061cbe044b6623d485a2a82d928998f4e407d12930b083e715aea  app/src/main/java/ru/nedotify/app/data/WaveRanking.kt
 c1f4a0def1ec0ad5dc887668da94b74894e4b9c0c78cb94263fddb69b31229ec  app/src/main/java/ru/nedotify/app/data/WaveReaction.kt
 744ac962975a115c6883d3345efde2871a4b95ae6e4067ea8280283b9a9ad839  app/src/main/java/ru/nedotify/app/data/WaveRecommendations.kt
 a45088a4abf590a0ed2a6d2830c1356331fc4b3d1df857a28a875252675677cf  app/src/main/java/ru/nedotify/app/data/WaveSignals.kt
-40169ea0883bdce3eabbc8410d67026c3de89f69549ef0ff0c4d84de9102b913  app/src/main/java/ru/nedotify/app/data/WaveTaste.kt
+027e2c56d6bc1892e6c9d660b3a46d22d24e086c1c5fa609b41750663232070f  app/src/main/java/ru/nedotify/app/data/WaveTaste.kt
 078e7abce147fed48777c5749d00286d950a233e521c481770d4383c676cc94e  app/src/main/java/ru/nedotify/app/data/YandexDownloadInfo.kt
 d820d18f0c047cc63d6a6b8d3afa9ee3899d4ae3d39426dabb09b6d73c1a9aae  app/src/main/java/ru/nedotify/app/data/YourSoundProfile.kt
 15554d104508736cdcd631a35d1ebb04802bd0bf77945e8cf9bfbbef855b688a  app/src/main/java/ru/nedotify/app/data/YouTubeCatalog.kt
@@ -267,7 +267,7 @@ f4882c9a708a1ade5ae2606b1d149208b7770ce1e1f9be781882bfd332d46b71  app/src/main/j
 ce3911f3a6d8682a2531389110e565f31c1318f302be5c339ca41b53fe41f223  app/src/main/java/ru/nedotify/app/player/CrossfadePolicy.kt
 973cf6b3d280b5d73cf5abe493db73ee6f5aa7293684f8802d8e97878fe6859b  app/src/main/java/ru/nedotify/app/player/DualDeckPlayer.kt
 793c8bf53637e0f7c62fc84e1d0db102414aaec8a1ddbd7d6241b2b4ab379972  app/src/main/java/ru/nedotify/app/player/ListeningClock.kt
-404da1f746d823839d39ffe5e39e68258514aa68a6f06dd323a74f91eb0591d3  app/src/main/java/ru/nedotify/app/player/ListeningHistory.kt
+7b216e8bc7be1bc83f4c6efbc6dfca04ae503144c778260ab49ab2e582365f18  app/src/main/java/ru/nedotify/app/player/ListeningHistory.kt
 76795150c2d0ac72d08a160226f52cd16325e76d29a45f38bb5c6ea1f77620f6  app/src/main/java/ru/nedotify/app/player/MediaButtonPlay.kt
 462064b53545d9b153237428fa6bfcdbb0c1d06634c970596ab66ed408a2e68a  app/src/main/java/ru/nedotify/app/player/OemIslandCompatibility.kt
 ce5a414eb8feda9fc1f4a90b206237f2c14fa47d9903aa75279e117db00685cc  app/src/main/java/ru/nedotify/app/player/OfflinePlaybackCommand.kt
@@ -280,7 +280,7 @@ f1173b2cca59d4570b418b5f24848a399b462fcbdae00fe7988bc1cab95d054c  app/src/main/j
 dd035ed9ba95bdde76be8793c393682cbfe494d002e73e27b99f6fce7eb72c6e  app/src/main/java/ru/nedotify/app/player/PlaybackForegroundController.kt
 2a962ddfd9948cd648afffc7c780c050ff94b9a30aa73f882bcdc949699bb2f1  app/src/main/java/ru/nedotify/app/player/PlaybackMutation.kt
 717a585726fdc98bd8dbd34baf71d648c3d8aaca7eaf72c64dba6b1636bdac56  app/src/main/java/ru/nedotify/app/player/PlaybackRefusal.kt
-d634269a8a02914c3d92745742932353caecd30bd0f5ee1265df134c546e27b0  app/src/main/java/ru/nedotify/app/player/PlaybackService.kt
+6c0195b24c9548228b35ddf9d042a76636575e9999581b76559456349bc7d725  app/src/main/java/ru/nedotify/app/player/PlaybackService.kt
 a379eca853dc6d45923f4ccc307b2804ed848210655387881815214340aaeac1  app/src/main/java/ru/nedotify/app/player/PlaybackSleepTimer.kt
 36a2bd0bc0c96040d00d05b6fdc96172bfec7282bc19f7e6cc785f9e1b4ecc52  app/src/main/java/ru/nedotify/app/player/PlaybackStartIntent.kt
 f10645a45e181a13bbf50c59e5fb28066f87c960205d2dbbb4a4e9d0ddda011e  app/src/main/java/ru/nedotify/app/player/QueueBoundary.kt
@@ -515,13 +515,14 @@ a1f289f63be3dde9c85400baa070f84f3ac4c091c31dc672e916eef62336e042  app/src/test/j
 9a8578169bf040558571540e468278eff73cb9892e19de74ab18d786868a15df  app/src/test/java/ru/nedotify/app/data/WaveAuditReproTest.kt
 4d8efe8fa5016dea120e5e11646bc4bedf4422a1e18490c1dbf270752b99f721  app/src/test/java/ru/nedotify/app/data/WaveBalanceTest.kt
 32e0702ba180676c1e3f6f50661b41b61551bcc319bbf126f74b4dc2bb64128e  app/src/test/java/ru/nedotify/app/data/WaveBenchmarkTest.kt
+a98bfef816cd63cc47f74ecf1432f27e91f7fbf11e1d74b9d7425d00c438b644  app/src/test/java/ru/nedotify/app/data/WaveManualNextTest.kt
 b08b9d0b95216bf36be87a5c43a0e009d3fbea3fcd951aca4060b906449d69a1  app/src/test/java/ru/nedotify/app/data/WaveMemoryTest.kt
 e062fc9f143c0eaf65d6fb07b29ed37505fc7bb2c4a3ddb6141a4177498d4b53  app/src/test/java/ru/nedotify/app/data/WaveModePreferencesTest.kt
 3f1d778313c22510ca4b4dd0090c2e6f2d7d6ea04ce35afd72e1551503cbc607  app/src/test/java/ru/nedotify/app/data/WaveModesTest.kt
 522fee673d211bda69f2b625b133936843ffcba9543bbaf3960573d01cd5ebd4  app/src/test/java/ru/nedotify/app/data/WaveRankingTest.kt
 524464e1d299b03641d98f8aba85e792be583a4ed4779ccf2388bd5f3093f812  app/src/test/java/ru/nedotify/app/data/WaveReactionTest.kt
 80b5164a24ca00457ca04b843fc3586932598d154f00b1f92e71d35dabebf6b5  app/src/test/java/ru/nedotify/app/data/WaveSignalsTest.kt
-c97d1d220fa12604b9d2f685144ae2a40c3c774ad0e1fbf969f2b2f60a990958  app/src/test/java/ru/nedotify/app/data/WaveTasteTest.kt
+ec56e291744b4672cb5fd26e1012e395851564509ff67b1cd76f2149a5648ad4  app/src/test/java/ru/nedotify/app/data/WaveTasteTest.kt
 6e8607803efbe39344386857e9d8ac931b7abef902ec920aa4164c3bf4ce0ff3  app/src/test/java/ru/nedotify/app/data/YourSoundProfileTest.kt
 2cc722cab4213196e51ecff265d2cdb3dcc206b97a86154febe24570adffbb7d  app/src/test/java/ru/nedotify/app/data/YouTubeMediaResolverTest.kt
 85c1f47c16aec55f9087901a605a14962cb6e878c751501a72e6c6b1b90e8dba  app/src/test/java/ru/nedotify/app/data/YouTubeMetadataTest.kt
@@ -541,7 +542,7 @@ d2b47331b6399fe117f8ace69ca681c033734ed8c0205928fec0a892777119ee  app/src/test/j
 db8bd87ec5af20c72482a28ff321da431bf834de9a2059e27cdd6b1ec3d9b282  app/src/test/java/ru/nedotify/app/player/CrossfadePolicyTest.kt
 c55f493f49553a09697eb48dcb9d6ab5dc1dc1d283ece756d06f2e8c0e951899  app/src/test/java/ru/nedotify/app/player/HistoryWriteWiringTest.kt
 4ee2a0f89e65102655df7a9b240eeb3d681ae01d3352b92eda4410c473ee9cd9  app/src/test/java/ru/nedotify/app/player/ListeningClockTest.kt
-503b1dea58a42878e9e3df21862215e2cbb017aa872600e129a1bd5d465c6666  app/src/test/java/ru/nedotify/app/player/ListeningHistoryTest.kt
+30f642ae217c8f1bf66fe382506e3fa8108a9393ffbbc68fbb6082fa5a54b18d  app/src/test/java/ru/nedotify/app/player/ListeningHistoryTest.kt
 530ba512de2f48d1acbb9ecd6e8dfa4ce1ad18d3d308d54e67ad577ef9e66360  app/src/test/java/ru/nedotify/app/player/MediaButtonPlayTest.kt
 1b534284a72c5ecaad417b7156a3c67774e5a274840a8be7e628ca16b9e94a90  app/src/test/java/ru/nedotify/app/player/OriginIslandExperimentalAdapterTest.kt
 2d6256e5fc422420eaa3d777c5d4de95fcf8d3be84226836108e0ea4a567efe8  app/src/test/java/ru/nedotify/app/player/PendingSelectionGateTest.kt
@@ -662,7 +663,7 @@ b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13  gradle/wrapper
 fb68debc1b1acf8ec55dc0d5e5495e1dedd0bd6b61f304bee61613eeb2bd9b92  gradlew
 fedad02c18e266ec094995a5751b7fe1eb6e74f66bf75db64fae2e50eb22c234  gradlew.bat
 29528b8a6467f7d9cd6fe2ecce10ce4e5b5092f4e9f3010276308020a3cfa33a  lint.xml
-cd95f57733caae640abb1178d5e3678454c5adb577640532222ec48a44e80f61  PORTING_STATUS.md
+d427449975645fff3ccb11a06bf7128b716564e1c9cf7f78f3bb16695e448129  PORTING_STATUS.md
 8ab0482f89d459ef46f648e6d1affab353bb4b0ccc48f9ba76d6a5ff46a07caf  README.md
 054d34b51168e74ef310ffb0a51aaa1b102bdd306edbc4730a60ede3cc9ece0e  review/DEVICE_ACCEPTANCE.md
 9bf04d47507237296f5f247b532038f5b3e5dddde59ae492a9098ee578b58ade  review/implementation/scenarios.json
