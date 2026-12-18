@@ -1,5 +1,7 @@
 package ru.nedotify.app.data
 
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.random.Random
@@ -16,6 +18,12 @@ internal data class WaveRankingConfig(
     val transitionBpmRange: Double = 32.0,
     val unknownModePenalty: Double = 0.04,
     val moodCatalogLimit: Int = 10,
+    val timeOfDayWeight: Double = 0.0,
+    val timeOfDayZone: ZoneId = ZoneId.systemDefault(),
+    val morningStartHour: Int = 6,
+    val dayStartHour: Int = 12,
+    val eveningStartHour: Int = 18,
+    val nightStartHour: Int = 23,
     val preferredArtistGap: Int = 6,
     val maximumDeficit: Double = 1.5,
     val shareWindow: Int = 12,
@@ -75,10 +83,20 @@ internal data class WaveRankingConfig(
         require(transitionBpmRange.isFinite() && transitionBpmRange > 0.0)
         require(unknownModePenalty in 0.0..0.15)
         require(moodCatalogLimit in 1..10)
+        require(timeOfDayWeight in 0.0..0.10)
+        require(morningStartHour in 0 until dayStartHour && dayStartHour < eveningStartHour &&
+            eveningStartHour < nightStartHour && nightStartHour <= 23)
         require(minimumShareSignals in 1..shareWindow)
         require(maximumShareShift in 0.0..0.10)
         require(shares.values.all { it in 0.0..1.0 })
         require(shares.keys.containsAll(WaveCategory.entries) && kotlin.math.abs(shares.values.sum() - 1) < 1e-6)
+    }
+
+    fun dayPart(atMs: Long): WaveDayPart = when (Instant.ofEpochMilli(atMs).atZone(timeOfDayZone).hour) {
+        in morningStartHour until dayStartHour -> WaveDayPart.MORNING
+        in dayStartHour until eveningStartHour -> WaveDayPart.DAY
+        in eveningStartHour until nightStartHour -> WaveDayPart.EVENING
+        else -> WaveDayPart.NIGHT
     }
 
     fun earlySkip(listenedMs: Long) = listenedMs in minimumEarlySkipMs until maximumEarlySkipMs
@@ -257,6 +275,7 @@ internal data class WaveSelection(
     val settings: WaveSettings = WaveSettings(),
     val trackSignals: Map<String, TrackMoodSignal> = emptyMap(),
     val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
+    val timePreferences: Map<WaveDayPart, WaveTimePreference> = emptyMap(),
 )
 
 /** Commits an already ranked selection against the live timeline without drawing exploration again. */
@@ -404,6 +423,9 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
             baseEligible(relaxFamiliarCooldown = true)
         } else strictEligible
         val session = waveSignals(pastFeedback, nowMs, effectiveConfig)
+        val context = if (effectiveConfig.timeOfDayWeight > 0.0)
+            selection.timePreferences[effectiveConfig.dayPart(nowMs)] else null
+        val timeMatches = mutableMapOf<String, Boolean>()
         val result = mutableListOf<WaveCandidate>()
         val analyzed = mutableMapOf<String, TrackMoodSignal>()
         fun signalFor(candidate: WaveCandidate) = selection.trackSignals[candidate.track.id] ?: candidate.moodSignal
@@ -441,8 +463,11 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 else -> 0.0
             }
             val modeBias = WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, effectiveConfig)
+            val timeBonus = if (context != null && timeMatches.getOrPut(candidate.track.id) {
+                    candidate.artistKey in context.artists || candidate.track.waveCatalogTags().any { it in context.tags }
+                }) effectiveConfig.timeOfDayWeight else 0.0
             val score = effectiveConfig.mmrRelevance *
-                (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias -
+                (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias + timeBonus -
                 why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + random.nextDouble() * effectiveConfig.tieJitter
             return candidate.copy(explanation = why, moodSignal = signal) to score
         }

@@ -1147,6 +1147,7 @@ class PlaybackService:MediaSessionService() {
                 artistFrequencies = run.artistFrequencies,
                 settings = run.settings,
                 playlistNamesByTrack = run.playlistNamesByTrack,
+                timePreferences = run.engine.timePreferences,
             )
             val offline = offlineMode.value || !waveNetwork
             val minimumStartTracks = 2
@@ -1291,7 +1292,8 @@ class PlaybackService:MediaSessionService() {
             avoidedWaveGroups(run.feedback, System.currentTimeMillis(), waveConfig),
             artistFrequencies = run.artistFrequencies,
             settings = run.settings,
-            playlistNamesByTrack = run.playlistNamesByTrack)
+            playlistNamesByTrack = run.playlistNamesByTrack,
+            timePreferences = run.engine.timePreferences)
     }
 
     private fun observeWaveFeedback(run: WaveRun, restored: Boolean = false) {

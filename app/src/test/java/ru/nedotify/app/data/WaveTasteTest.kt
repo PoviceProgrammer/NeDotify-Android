@@ -218,6 +218,44 @@ class WaveTasteTest {
         assertEquals(config.anchorLimit, taste(library(*many)).anchors.size)
     }
 
+    @Test fun optionalLocalTimeContextUsesOnlyRealListensInTheMatchingPeriod() {
+        val enabled = config.copy(timeOfDayWeight = 0.04, timeOfDayZone = java.time.ZoneOffset.ofHours(3))
+        fun at(hour: Int) = now - day / 2 + (hour - 3) * 3_600_000L
+        val rows = listOf(row(1, "Morning"), row(2, "Day"), row(3, "Evening"), row(4, "Night"),
+            row(5, "Skipped"), row(6, "Blocked"), row(7, "Muted"))
+        val snapshot = library(*rows.toTypedArray(), blocked = setOf(6L), sessions = listOf(
+            session(1, 30_000, at(6) - day), session(2, 30_000, at(12) - day),
+            session(3, 30_000, at(18) - day), session(4, 30_000, at(23) - day),
+            session(5, 15_000, at(8) - day), session(6, 30_000, at(8) - day),
+            session(7, 30_000, at(8) - day), session(2, 30_000, at(8) + day),
+        ))
+        try {
+            WaveMetadataCache.putTrack("1", WaveTrackMetadata(tags = setOf("Minimal Techno")))
+            WaveMetadataCache.putTrack("new:tag", WaveTrackMetadata(tags = setOf("minimal techno")))
+            assertTrue(taste(snapshot).timePreferences.isEmpty())
+            val taste = waveTaste(snapshot, emptyList(), now, enabled, mapOf("muted" to ArtistTasteFrequency.NEVER))
+            val state = WaveSelection(timePreferences = taste.timePreferences)
+            fun pick(hour: Int, vararg artists: String, cfg: WaveRankingConfig = enabled): String {
+                val pool = (listOf("plain") + artists).mapIndexed { i, key ->
+                    WaveCandidate(100L + i, key, Track("new:$key", "Untitled", key, source = "local"),
+                        0.5, 0.5, WavePlaybackRoute("local", Long.MAX_VALUE, true))
+                }
+                return WaveRanking(cfg, Random(5)).next(pool, state, at(hour), 1).single().artistKey
+            }
+            assertEquals("plain", pick(8, "morning", "tag", cfg = enabled.copy(timeOfDayWeight = 0.0)))
+            assertEquals("morning", pick(8, "day", "morning"))
+            assertEquals("tag", pick(11, "tag"))
+            assertEquals("day", pick(12, "tag", "day"))
+            assertEquals("evening", pick(22, "evening"))
+            assertEquals("night", pick(2, "night"))
+            assertEquals("plain", pick(8, "skipped", "blocked", "muted", "unknown"))
+            assertThrows(IllegalArgumentException::class.java) { enabled.copy(timeOfDayWeight = -0.1) }
+            assertThrows(IllegalArgumentException::class.java) { enabled.copy(dayStartHour = 6) }
+        } finally {
+            WaveMetadataCache.clearForTests()
+        }
+    }
+
     @Test fun linksArtistsThroughActualNearbyHistoryAndPlaylistPositions() {
         val profile = taste(library(
             row(1, "A", favorite = true), row(2, "B"), row(3, "C"), row(4, "D"),

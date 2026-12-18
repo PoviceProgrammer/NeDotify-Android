@@ -40,6 +40,7 @@ internal class WaveRecommendations(
         val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
     )
     @Volatile private var profile: Profile? = null
+    val timePreferences get() = profile?.taste?.timePreferences.orEmpty()
     private val rotation = WaveAnchors(config)
     private val soundCloudTags = WaveTagRotation()
     private val request = Mutex()
@@ -168,6 +169,7 @@ internal class WaveRecommendations(
             memory = snapshot.memory,
             artistFrequencies = artistFrequencies,
             trackSignals = signalCache,
+            timePreferences = taste.timePreferences,
             playlistNamesByTrack = playlistNamesByTrack,
         )
         val moodTags = WaveTrackSignals.searchTagsFor(mode, selection.settings.mood)

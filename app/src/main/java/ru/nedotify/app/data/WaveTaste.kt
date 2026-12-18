@@ -10,7 +10,18 @@ internal data class WaveTaste(
     val favorites: Set<String> = emptySet(),
     val reasons: Map<Long, String> = emptyMap(),
     val mutedArtists: Set<String> = emptySet(),
+    val timePreferences: Map<WaveDayPart, WaveTimePreference> = emptyMap(),
 )
+
+internal enum class WaveDayPart { NIGHT, MORNING, DAY, EVENING }
+internal data class WaveTimePreference(val artists: Set<String>, val tags: Set<String>)
+
+/** Only provider metadata, without text cues inferred from titles or playlist names. */
+internal fun Track.waveCatalogTags(): Set<String> {
+    val meta = WaveMetadataCache.getTrack(id)
+    return (meta?.tags.orEmpty() + meta?.genre.orEmpty() + WaveMetadataCache.getArtistTags(artist))
+        .map(WaveTrackSignals::normalizeTerm).filterTo(mutableSetOf(), String::isNotBlank)
+}
 
 private const val DAY_MS = 86_400_000L
 private const val NEIGHBOR_DISTANCE = 5
@@ -20,7 +31,7 @@ private val embeddedArtist = Regex("""\s+[-–—|]\s+""")
 
 private data class TasteCredit(val key: String, val name: String)
 private data class TasteEvidence(val points: Double, val reason: String, val softSkip: Boolean = false)
-private data class TastePlay(val recording: Long, val at: Long, val evidence: TasteEvidence)
+private data class TastePlay(val recording: Long, val trackId: String, val at: Long, val evidence: TasteEvidence)
 
 private class DailyTaste {
     var positive: TasteEvidence? = null
@@ -110,6 +121,17 @@ internal fun waveTaste(
     val anchors = adjustedArtists.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }
         .thenBy { it.key }).take(config.anchorLimit).map { names.getValue(it.key) }
     fun normalized(points: Double) = points / (points + config.favoritePoints.coerceAtLeast(1.0))
+    val timePreferences = if (config.timeOfDayWeight == 0.0) emptyMap() else plays.asSequence()
+        .filter { it.evidence.points > 0 && credits[it.recording]?.key !in muted }
+        .groupBy { config.dayPart(it.at) }
+        .mapValues { (_, heard) ->
+            WaveTimePreference(
+                artists = heard.mapNotNullTo(mutableSetOf()) { credits[it.recording]?.key },
+                tags = heard.distinctBy { it.trackId }.flatMapTo(mutableSetOf()) {
+                    rowsByTrack[it.trackId]?.track?.waveCatalogTags().orEmpty()
+                },
+            )
+        }
     return WaveTaste(
         recordings = recordingPoints.mapValues { normalized(it.value) },
         artists = adjustedArtists.mapValues { normalized(it.value) },
@@ -118,6 +140,7 @@ internal fun waveTaste(
         favorites = adjustedArtists.keys,
         reasons = reasons,
         mutedArtists = muted,
+        timePreferences = timePreferences,
     )
 }
 
@@ -169,7 +192,7 @@ private fun tastePlays(
                 TasteEvidence(config.softSkipPoints, "", softSkip = true)
             else -> continue
         }
-        plays += TastePlay(recording, session.startedAt, evidence)
+        plays += TastePlay(recording, session.trackId, session.startedAt, evidence)
     }
     return plays
 }
