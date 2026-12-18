@@ -8,6 +8,8 @@ import kotlin.random.Random
 
 internal data class WaveRankingConfig(
     val tasteWeight: Double = 0.40,
+    val genreWeight: Double = 0.08,
+    val genreMinimumRecordings: Int = 2,
     val sessionWeight: Double = 0.30,
     val affinityWeight: Double = 0.30,
     val readinessWeight: Double = 0.20,
@@ -74,6 +76,7 @@ internal data class WaveRankingConfig(
 ) {
     init {
         require(sessionHalfLifeMs > 0 && skipCooldownMs >= 0)
+        require(genreWeight in 0.0..0.10 && genreMinimumRecordings > 0)
         require(minimumEarlySkipMs >= 0 && maximumEarlySkipMs > minimumEarlySkipMs)
         require(softSkipPoints.isFinite() && softSkipPoints > skipPoints && softSkipPoints <= 0.0)
         require(artistGap >= 0 && recordingWindow >= artistGap)
@@ -228,6 +231,7 @@ internal data class WaveExplanation(
     val fallback: WaveCategory? = null,
     val fallbackReason: String? = null,
     val transitionPenalty: Double = 0.0,
+    val genreBonus: Double = 0.0,
 )
 
 internal data class WaveExposure(val recordingId: Long, val artistKey: String, val relatedArtists: Set<String> = emptySet(),
@@ -276,7 +280,22 @@ internal data class WaveSelection(
     val trackSignals: Map<String, TrackMoodSignal> = emptyMap(),
     val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
     val timePreferences: Map<WaveDayPart, WaveTimePreference> = emptyMap(),
+    val genrePreferences: Map<String, Double> = emptyMap(),
 )
+
+/** Match only catalog terms. Mood signals also contain title and playlist cues. */
+internal fun WaveSelection.genreScorer(config: WaveRankingConfig): (WaveCandidate) -> Double {
+    if (settings.mode != WaveMode.FOR_YOU && settings.mode != WaveMode.NEW) return { 0.0 }
+    if (config.genreWeight == 0.0 || genrePreferences.isEmpty()) return { 0.0 }
+    val scores = mutableMapOf<String, Double>()
+    return { candidate ->
+        scores.getOrPut(candidate.track.id) {
+            // A long tag list must not stack bonuses.
+            val best = candidate.track.waveCatalogTags().maxOfOrNull { genrePreferences[it] ?: 0.0 } ?: 0.0
+            config.genreWeight * best.coerceIn(0.0, 1.0)
+        }
+    }
+}
 
 /** Commits an already ranked selection against the live timeline without drawing exploration again. */
 internal fun eligibleWaveChoice(rows: List<WaveCandidate>, selection: WaveSelection, now: Long, count: Int,
@@ -423,6 +442,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
             baseEligible(relaxFamiliarCooldown = true)
         } else strictEligible
         val session = waveSignals(pastFeedback, nowMs, effectiveConfig)
+        val genreScore = selection.genreScorer(effectiveConfig)
         val context = if (effectiveConfig.timeOfDayWeight > 0.0)
             selection.timePreferences[effectiveConfig.dayPart(nowMs)] else null
         val timeMatches = mutableMapOf<String, Boolean>()
@@ -456,6 +476,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 fallback = priorityFirst.takeIf { it != category },
                 fallbackReason = fallbackReason,
                 transitionPenalty = transitionPenalty(ordered.lastOrNull(), signal, effectiveConfig),
+                genreBonus = genreScore(candidate),
             )
             val preferenceBias = when (selection.artistFrequencies[candidate.artistKey]) {
                 ArtistTasteFrequency.MORE -> 0.22
@@ -468,7 +489,8 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 }) effectiveConfig.timeOfDayWeight else 0.0
             val score = effectiveConfig.mmrRelevance *
                 (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias + timeBonus -
-                why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + random.nextDouble() * effectiveConfig.tieJitter
+                why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + why.genreBonus +
+                random.nextDouble() * effectiveConfig.tieJitter
             return candidate.copy(explanation = why, moodSignal = signal) to score
         }
 
@@ -571,7 +593,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                         compareBy<WaveCandidate> { ordered.indexOfLast { past -> past.recordingId == it.recordingId } }
                             .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }
                             .thenByDescending {
-                                WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it), effectiveConfig) -
+                                WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it), effectiveConfig) + genreScore(it) -
                                     transitionPenalty(ordered.lastOrNull(), signalFor(it), effectiveConfig)
                             }
                             .thenBy { it.recordingId },

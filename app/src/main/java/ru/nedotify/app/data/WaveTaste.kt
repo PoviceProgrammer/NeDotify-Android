@@ -11,6 +11,7 @@ internal data class WaveTaste(
     val reasons: Map<Long, String> = emptyMap(),
     val mutedArtists: Set<String> = emptySet(),
     val timePreferences: Map<WaveDayPart, WaveTimePreference> = emptyMap(),
+    val genrePreferences: Map<String, Double> = emptyMap(),
 )
 
 internal enum class WaveDayPart { NIGHT, MORNING, DAY, EVENING }
@@ -19,7 +20,9 @@ internal data class WaveTimePreference(val artists: Set<String>, val tags: Set<S
 /** Only provider metadata, without text cues inferred from titles or playlist names. */
 internal fun Track.waveCatalogTags(): Set<String> {
     val meta = WaveMetadataCache.getTrack(id)
-    return (meta?.tags.orEmpty() + meta?.genre.orEmpty() + WaveMetadataCache.getArtistTags(artist))
+    val artistTags = WaveMetadataCache.getArtistTags(artist)
+    if (meta?.tags.isNullOrEmpty() && meta?.genre.isNullOrBlank() && artistTags.isEmpty()) return emptySet()
+    return (meta?.tags.orEmpty() + meta?.genre.orEmpty() + artistTags)
         .map(WaveTrackSignals::normalizeTerm).filterTo(mutableSetOf(), String::isNotBlank)
 }
 
@@ -80,6 +83,9 @@ internal fun waveTaste(
     }
     val dailyByRecording = daily.entries.groupBy({ it.key.first }, { it.value })
     val recordingPoints = mutableMapOf<Long, Double>()
+    val genrePoints = mutableMapOf<String, Double>()
+    val genreSupport = mutableMapOf<String, Int>()
+    val muted = artistFrequencies.filterValues { it == ArtistTasteFrequency.NEVER }.keys
     val artistPoints = mutableMapOf<String, Double>()
     val names = mutableMapOf<String, String>()
     val reasons = mutableMapOf<Long, String>()
@@ -95,6 +101,15 @@ internal fun waveTaste(
         }
         val credit = credits[id] ?: continue
         if (points == 0.0) continue
+        if (config.genreWeight > 0.0 && credit.key !in muted) {
+            // Count each recording once per tag, even for multiple releases or repeated plays.
+            val tags = rows.asSequence().map { it.track }.filterNot { DeletedTracks.isDeleted(it.id) }
+                .flatMap { it.waveCatalogTags() }.toSet()
+            for (tag in tags) {
+                genrePoints.merge(tag, points.coerceAtMost(config.favoritePoints), Double::plus)
+                if (points > 0) genreSupport.merge(tag, 1, Int::plus)
+            }
+        }
         artistPoints.merge(credit.key, points, Double::plus)
         names.putIfAbsent(credit.key, credit.name)
     }
@@ -104,7 +119,6 @@ internal fun waveTaste(
         artistPoints.merge(key, config.listenPoints, Double::plus)
         names.putIfAbsent(key, name)
     }
-    val muted = artistFrequencies.filterValues { it == ArtistTasteFrequency.NEVER }.keys
     val adjustedArtists = buildMap {
         for ((key, points) in artistPoints) {
             if (points <= 0.0 || key in muted) continue
@@ -141,6 +155,9 @@ internal fun waveTaste(
         reasons = reasons,
         mutedArtists = muted,
         timePreferences = timePreferences,
+        genrePreferences = genrePoints.filter { (tag, points) ->
+            points > 0 && (genreSupport[tag] ?: 0) >= config.genreMinimumRecordings
+        }.mapValues { normalized(it.value) },
     )
 }
 

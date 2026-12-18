@@ -236,6 +236,7 @@ internal class WaveBatch(
     ): Sequence<WaveCandidate> {
         val effectiveConfig = selection.adaptShares(config.adaptedFor(selection.settings.mode), selection.feedback, now())
         val priority = wavePriorities(ordered, effectiveConfig)
+        val genreScore = selection.genreScorer(effectiveConfig)
         val byArtist = pool.filter { allowAllSuitable || it.suitable(effectiveConfig) || (selection.settings.mode == WaveMode.FAMILIAR && it.familiar) }
             .sortedWith(compareBy<WaveCandidate> { priority.indexOf(it.category) }.thenByDescending {
                 val modeBias = if (selection.settings.mode == WaveMode.FOR_YOU) 0.0 else {
@@ -243,7 +244,7 @@ internal class WaveBatch(
                         ?: WaveTrackSignals.analyze(it.track, selection.playlistNamesByTrack[it.track.id].orEmpty())
                     WaveTrackSignals.scoreForSettings(it, selection.settings, signal, effectiveConfig)
                 }
-                effectiveConfig.tasteWeight * it.taste + effectiveConfig.affinityWeight * it.affinity + modeBias
+                effectiveConfig.tasteWeight * it.taste + effectiveConfig.affinityWeight * it.affinity + modeBias + genreScore(it)
         }.thenBy { it.recordingId }).distinctBy { it.track.id }.groupBy(WaveCandidate::artistKey).values.map { it.iterator() }
         // Interleave categories and artists so a large single catalog cannot spend every audio probe.
         return generateSequence<List<WaveCandidate>> {
