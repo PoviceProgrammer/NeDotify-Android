@@ -13,9 +13,25 @@ import ru.nedotify.app.downloads.retryAfterTime
 internal data class WaveCatalogTrack(val track: Track, val affinity: Double, val mbid: String? = null,
     val isrc: String? = null, val origin: String = track.source, val anchor: String? = null, val indirect: Boolean = false)
 
+/** Independent cursors for each mode's fixed tag list, scoped to a single Wave session. */
+internal class WaveTagRotation {
+    private val offsets = mutableMapOf<List<String>, Int>()
+
+    @Synchronized fun next(tags: List<String>, count: Int): List<String> {
+        val choices = tags.filter(String::isNotBlank).distinct()
+        if (choices.isEmpty()) return emptyList()
+        val offset = offsets[choices] ?: 0
+        val batch = List(minOf(count, choices.size)) { choices[(offset + it) % choices.size] }
+        offsets[choices] = (offset + batch.size) % choices.size
+        return batch
+    }
+}
+
 /** Anonymous lookups use only the seed's public metadata. */
 internal class WaveCatalog(private val network: MusicNetwork, private val config: WaveRankingConfig) {
     private val artistIds = HashMap<String, String?>()
+    private val moodTags = WaveTagRotation()
+    private val playlistOffsets = mutableMapOf<String, Int>()
     private val brainz = Mutex()
     private val brainzNext = mutableMapOf<String, Long>()
     private val numericId = Regex("[1-9][0-9]{0,19}")
@@ -103,28 +119,31 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
             }.awaitAll().flatten()
     }
 
-    suspend fun deezerMoodTracks(tags: List<String>): List<WaveCatalogTrack> = coroutineScope {
-        tags.take(2).map { tag ->
-            async {
-                homeSourceCall {
-                    sourceObject(network.get(url("https://api.deezer.com/search/track", mapOf("q" to tag, "limit" to "10")), maxBytes = 512 * 1024))
-                        .optJSONArray("data")?.objects().orEmpty().mapNotNull { row ->
-                            deezerTrack(row)?.let { track ->
-                                WaveMetadataCache.putTrack(
-                                    track.id,
-                                    WaveTrackMetadata(tags = setOf(WaveTrackSignals.normalizeTerm(tag))),
-                                )
-                                WaveCatalogTrack(
-                                    track,
-                                    config.deezerAffinity,
-                                    isrc = row.optText("isrc").takeIf(isrcPattern::matches),
-                                    origin = "Deezer · $tag",
-                                )
-                            }
-                        }
-                }
+    // Two requests per refill: one playlist search and one page of its tracks.
+    suspend fun deezerMoodTracks(tags: List<String>): List<WaveCatalogTrack> = homeSourceCall {
+        val tag = moodTags.next(tags, 1).firstOrNull() ?: return@homeSourceCall emptyList()
+        val limit = config.moodCatalogLimit
+        suspend fun page(path: String, params: Map<String, String> = emptyMap()): List<JSONObject> {
+            val endpoint = url("https://api.deezer.com/$path", params + ("limit" to limit.toString()))
+            return sourceObject(network.get(endpoint, maxBytes = 512 * 1024))
+                .optJSONArray("data")?.objects().orEmpty().take(limit)
+        }
+        val playlists = page("search/playlist", mapOf("q" to tag))
+            .filterNot { it.optInt("nb_tracks", -1) == 0 }
+            .mapNotNull(::parseDeezerPlaylistRow).distinctBy { it.id }
+        if (playlists.isEmpty()) return@homeSourceCall emptyList()
+        val playlist = synchronized(playlistOffsets) {
+            val index = (playlistOffsets[tag] ?: 0) % playlists.size
+            playlistOffsets[tag] = (index + 1) % playlists.size
+            playlists[index]
+        }
+        // A search term describes the request, never a provider-supplied track tag.
+        page("playlist/${playlist.id}/tracks").mapNotNull { row ->
+            deezerTrack(row)?.let { track ->
+                WaveCatalogTrack(track, config.deezerAffinity, isrc = row.optText("isrc").takeIf(isrcPattern::matches),
+                    origin = "Deezer · ${playlist.title}")
             }
-        }.awaitAll().flatten().distinctBy { it.track.id }
+        }.distinctBy { it.track.id }
     }
 
     suspend fun deezerChartTracks(limit: Int = 20): List<WaveCatalogTrack> = homeSourceCall {

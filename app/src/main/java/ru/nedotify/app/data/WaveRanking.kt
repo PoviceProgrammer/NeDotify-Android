@@ -13,6 +13,8 @@ internal data class WaveRankingConfig(
     val mmrRelevance: Double = 0.75,
     val transitionWeight: Double = 0.12,
     val transitionBpmRange: Double = 32.0,
+    val unknownModePenalty: Double = 0.04,
+    val moodCatalogLimit: Int = 10,
     val preferredArtistGap: Int = 6,
     val maximumDeficit: Double = 1.5,
     val experimentMinimum: Double = 0.40,
@@ -67,6 +69,8 @@ internal data class WaveRankingConfig(
         require(mmrRelevance in 0.0..1.0 && tieJitter >= 0)
         require(transitionWeight in 0.0..0.15)
         require(transitionBpmRange.isFinite() && transitionBpmRange > 0.0)
+        require(unknownModePenalty in 0.0..0.15)
+        require(moodCatalogLimit in 1..10)
         require(shares.keys.containsAll(WaveCategory.entries) && kotlin.math.abs(shares.values.sum() - 1) < 1e-6)
     }
 
@@ -389,7 +393,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 ArtistTasteFrequency.LESS -> -0.35
                 else -> 0.0
             }
-            val modeBias = WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal)
+            val modeBias = WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, effectiveConfig)
             val score = effectiveConfig.mmrRelevance *
                 (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias -
                 why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + random.nextDouble() * effectiveConfig.tieJitter
@@ -495,7 +499,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                         compareBy<WaveCandidate> { ordered.indexOfLast { past -> past.recordingId == it.recordingId } }
                             .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }
                             .thenByDescending {
-                                WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it)) -
+                                WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it), effectiveConfig) -
                                     transitionPenalty(ordered.lastOrNull(), signalFor(it), effectiveConfig)
                             }
                             .thenBy { it.recordingId },

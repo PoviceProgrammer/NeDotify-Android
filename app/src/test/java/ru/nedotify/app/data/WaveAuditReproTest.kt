@@ -180,6 +180,43 @@ class WaveAuditReproTest {
         }
     }
 
+    @Test fun moodCatalogRotatesPlaylistsWithinTwoRequestsAndDoesNotInventTags() = runBlocking {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<okhttp3.HttpUrl>())
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            requests += url
+            val body = when (url.encodedPath) {
+                "/search/playlist" -> """{"data":[{"id":"../bad","title":"Bad"},
+                    {"id":101,"title":"Mix A"},{"id":102,"title":"Mix B"}]}"""
+                "/playlist/101/tracks", "/playlist/102/tracks" -> {
+                    val tracks = (1..15).joinToString(",") { id ->
+                        """{"id":$id,"title":"Song $id","artist":{"name":"Artist"},"duration":180}"""
+                    }
+                    """{"data":[$tracks]}"""
+                }
+                else -> """{"data":[]}"""
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val catalog = WaveCatalog(MusicNetwork(http = client, mediaHttp = client), config)
+        val tags = WaveTrackSignals.searchTagsFor(WaveMode.ENERGY, WaveMood.BRIGHT)
+        assertTrue(catalog.deezerMoodTracks(emptyList()).isEmpty())
+        assertTrue(requests.isEmpty())
+        for ((index, tag) in (tags + tags.first()).withIndex()) {
+            requests.clear()
+            val rows = catalog.deezerMoodTracks(tags)
+            assertEquals(2, requests.size)
+            assertEquals("/search/playlist", requests.first().encodedPath)
+            assertEquals(tag, requests.first().queryParameter("q"))
+            assertEquals(if (index < tags.size) "/playlist/101/tracks" else "/playlist/102/tracks",
+                requests.last().encodedPath)
+            assertTrue(requests.all { it.queryParameter("limit") == "10" })
+            assertEquals(10, rows.size)
+            assertTrue(rows.all { WaveTrackSignals.analyze(it.track).tags.isEmpty() })
+        }
+    }
+
     @Test
     fun waveCatalogResolvesPopularArtistEvenWhenMultipleEntriesShareSameName() = runBlocking {
         val mbidPrimary = "11111111-1111-1111-1111-111111111111"

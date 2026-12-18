@@ -41,6 +41,7 @@ internal class WaveRecommendations(
     )
     @Volatile private var profile: Profile? = null
     private val rotation = WaveAnchors(config)
+    private val soundCloudTags = WaveTagRotation()
     private val request = Mutex()
     private val ranking = WaveRanking(config, random)
     private val batch = WaveBatch(ranking, config, clock, ::confirm)
@@ -107,7 +108,7 @@ internal class WaveRecommendations(
                     compareByDescending<DiscoveryCandidate> { row ->
                         val dummy = WaveCandidate(0L, HomeRecordingIdentity.artistKey(row.track), row.track, 0.0, 0.0,
                             familiar = snapshot.links[row.track.id] in knownRecordings)
-                        WaveTrackSignals.scoreForSettings(dummy, selection.settings, analyzeTrack(row.track))
+                        WaveTrackSignals.scoreForSettings(dummy, selection.settings, analyzeTrack(row.track), config)
                     }.thenByDescending { it.downloaded || it.track.localUri.isNotBlank() }
                         .thenByDescending { taste.artists[HomeRecordingIdentity.artistKey(it.track)] ?: 0.0 },
                 )
@@ -185,7 +186,7 @@ internal class WaveRecommendations(
                 } else null
                 val sc = if ("soundcloud" in access.audioSources) async {
                     withTimeoutOrNull(8_000L) {
-                        moodTags.take(2).flatMap { tag ->
+                        soundCloudTags.next(moodTags, 2).flatMap { tag ->
                             homeSourceCall { repository.soundCloud.search(tag) }.take(8).map {
                                 WaveCatalogTrack(it, config.historyAffinity, origin = "SoundCloud · $tag")
                             }
@@ -203,8 +204,8 @@ internal class WaveRecommendations(
                 } else null
                 val broadSc = if ("soundcloud" in access.audioSources) async {
                     withTimeoutOrNull(8_000L) {
-                        val fallbackTags = moodTags.ifEmpty { listOf("indie", "electronic") }
-                        fallbackTags.take(2).flatMap { tag ->
+                        val fallbackTags = soundCloudTags.next(moodTags, 2).ifEmpty { listOf("indie", "electronic") }
+                        fallbackTags.flatMap { tag ->
                             homeSourceCall { repository.soundCloud.search(tag) }.take(8).map {
                                 WaveCatalogTrack(it, config.secondHopAffinity, origin = "SoundCloud · обзор")
                             }

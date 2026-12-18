@@ -143,7 +143,7 @@ internal class WaveBatch(
             WaveMode.ENERGY, WaveMode.CALM, WaveMode.MOOD -> chosen.all { candidate ->
                 val signal = selection.trackSignals[candidate.track.id]
                     ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
-                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal) > 0.05
+                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, effectiveConfig) > 0.05
             }
         }
         val hasOnlineCatalogs = catalogs.isNotEmpty()
@@ -241,7 +241,7 @@ internal class WaveBatch(
                 val modeBias = if (selection.settings.mode == WaveMode.FOR_YOU) 0.0 else {
                     val signal = selection.trackSignals[it.track.id]
                         ?: WaveTrackSignals.analyze(it.track, selection.playlistNamesByTrack[it.track.id].orEmpty())
-                    WaveTrackSignals.scoreForSettings(it, selection.settings, signal)
+                    WaveTrackSignals.scoreForSettings(it, selection.settings, signal, effectiveConfig)
                 }
                 effectiveConfig.tasteWeight * it.taste + effectiveConfig.affinityWeight * it.affinity + modeBias
         }.thenBy { it.recordingId }).distinctBy { it.track.id }.groupBy(WaveCandidate::artistKey).values.map { it.iterator() }

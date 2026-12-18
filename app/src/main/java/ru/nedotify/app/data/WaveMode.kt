@@ -380,6 +380,7 @@ internal object WaveTrackSignals {
         candidate: WaveCandidate,
         settings: WaveSettings,
         signal: TrackMoodSignal?,
+        config: WaveRankingConfig = WaveRankingConfig(),
     ): Double = when (settings.mode) {
         WaveMode.FOR_YOU -> 0.0
         WaveMode.NEW -> {
@@ -400,7 +401,7 @@ internal object WaveTrackSignals {
             bonus
         }
         WaveMode.ENERGY -> {
-            var score = 0.0
+            var score = if (signal?.energy == null && signal?.bpm == null) -config.unknownModePenalty else 0.0
             if (signal != null) {
                 signal.energy?.let { e -> score += (e - 0.5) * 1.1 }
                 signal.bpm?.let { bpm ->
@@ -415,7 +416,7 @@ internal object WaveTrackSignals {
             score
         }
         WaveMode.CALM -> {
-            var score = 0.0
+            var score = if (signal?.calmness == null && signal?.bpm == null) -config.unknownModePenalty else 0.0
             if (signal != null) {
                 signal.calmness?.let { c -> score += (c - 0.5) * 1.1 }
                 signal.bpm?.let { bpm ->
@@ -430,7 +431,7 @@ internal object WaveTrackSignals {
             score
         }
         WaveMode.MOOD -> {
-            signal?.moodScores?.get(settings.mood)?.times(0.85) ?: 0.0
+            signal?.moodScores?.get(settings.mood)?.times(0.85) ?: -config.unknownModePenalty
         }
     }
 

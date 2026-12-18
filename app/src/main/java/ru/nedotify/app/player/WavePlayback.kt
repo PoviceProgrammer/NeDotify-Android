@@ -204,7 +204,7 @@ internal fun waveEmergency(
                 if (selection.settings.mode == WaveMode.FOR_YOU) 0.0 else {
                     val signal = selection.trackSignals[candidate.track.id]
                         ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
-                    WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal)
+                    WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, config)
                 }
             }
             .thenBy { it.route?.source != "cache" }

@@ -269,6 +269,30 @@ class WaveModesTest {
         assertThrows(IllegalArgumentException::class.java) { config.copy(transitionBpmRange = 0.0) }
     }
 
+    @Test fun unknownMoodEvidenceRanksBelowWeakMatchesWithoutBlockingSparseQueues() {
+        val unknown = candidate(1, "unknown", taste = 0.55)
+        val match = candidate(2, "match")
+        val signal = TrackMoodSignal(energy = 0.51, calmness = 0.51, moodScores = mapOf(WaveMood.BRIGHT to 0.01))
+        val signals = mapOf(match.track.id to signal, unknown.track.id to TrackMoodSignal(tags = setOf("unrelated")))
+        for (mode in listOf(WaveMode.ENERGY, WaveMode.CALM, WaveMode.MOOD, WaveMode.FOR_YOU)) {
+            val state = WaveSelection(settings = WaveSettings(mode), trackSignals = signals)
+            val ids = WaveRanking(config, Random(5)).next(listOf(unknown, match), state, now, 2).map { it.recordingId }
+            assertEquals(mode.name, if (mode == WaveMode.FOR_YOU) listOf(1L, 2L) else listOf(2L, 1L), ids)
+        }
+    }
+
+    @Test fun twoTagSearchesRotateIndependentlyBetweenModes() {
+        val rotation = WaveTagRotation()
+        val calm = WaveTrackSignals.searchTagsFor(WaveMode.CALM, WaveMood.BRIGHT)
+        val focus = WaveTrackSignals.searchTagsFor(WaveMode.MOOD, WaveMood.FOCUS)
+        assertEquals(calm.take(2), rotation.next(calm, 2))
+        assertEquals(focus.take(2), rotation.next(focus, 2))
+        assertEquals(calm.drop(2), rotation.next(calm, 2))
+        assertEquals(calm.take(2), rotation.next(calm, 2))
+        assertThrows(IllegalArgumentException::class.java) { config.copy(unknownModePenalty = -0.1) }
+        assertThrows(IllegalArgumentException::class.java) { config.copy(moodCatalogLimit = 11) }
+    }
+
     private fun candidate(
         id: Long,
         artist: String,

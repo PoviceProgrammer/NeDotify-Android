@@ -1462,7 +1462,7 @@ class PlaybackService:MediaSessionService() {
             requireModeMatch -> baseEligible.filter { candidate ->
                 val signal = selection.trackSignals[candidate.track.id]
                     ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
-                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal) > 0.05
+                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, waveConfig) > 0.05
             }
             else -> baseEligible
         }
