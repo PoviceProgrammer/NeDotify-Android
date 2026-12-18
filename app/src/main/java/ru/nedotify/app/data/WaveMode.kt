@@ -265,6 +265,8 @@ internal object WaveTrackSignals {
         ),
     )
 
+    private val textCues = energeticTerms + calmTerms + moodTerms.values.flatMap { it.first + it.second }
+
     fun parseSoundCloudTagList(raw: String): Set<String> {
         if (raw.isBlank()) return emptySet()
         val result = linkedSetOf<String>()
@@ -449,7 +451,7 @@ internal object WaveTrackSignals {
         if (text.isBlank()) return
         val norm = normalizeTerm(text)
         if (norm.isBlank()) return
-        for (term in energeticTerms + calmTerms + moodTerms.values.flatMap { it.first + it.second }) {
+        for (term in textCues) {
             if (term.length >= 3 && containsWholePhrase(norm, term)) {
                 out += term
             }

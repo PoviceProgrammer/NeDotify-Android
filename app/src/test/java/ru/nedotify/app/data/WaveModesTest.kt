@@ -224,6 +224,51 @@ class WaveModesTest {
         assertTrue(requireNotNull(analyze("", "Rocksteady / rock").energy) > 0.5)
     }
 
+    @Test fun forYouPrefersTheSmoothNextTempoWithinOneBatch() {
+        val pool = listOf(candidate(1, "start", taste = 1.0), candidate(2, "jump"), candidate(3, "smooth"))
+        val state = WaveSelection(trackSignals = pool.zip(listOf(100.0, 140.0, 102.0)).associate { (row, bpm) ->
+            row.track.id to TrackMoodSignal(bpm = bpm)
+        })
+        val chosen = WaveRanking(config, Random(42)).next(pool, state, now, 2)
+        assertEquals(listOf(1L, 3L), chosen.map { it.recordingId })
+    }
+
+    @Test fun transitionsUseQueueTailAcrossRefillsAndAllModes() {
+        val start = candidate(9, "start")
+        val tail = WaveRanking(config, Random(1)).next(listOf(start), WaveSelection(
+            trackSignals = mapOf(start.track.id to TrackMoodSignal(energy = 0.8))), now, 1).single().exposure()
+        val pool = listOf(candidate(1, "jump"), candidate(2, "smooth"))
+        for (mode in WaveMode.entries) {
+            val selection = WaveSelection(history = listOf(WaveExposure(8, "old", energy = 0.1)),
+                queued = listOf(tail), settings = WaveSettings(mode),
+                trackSignals = mapOf("test:1" to TrackMoodSignal(energy = 0.1), "test:2" to TrackMoodSignal(energy = 0.8)))
+            val picked = WaveRanking(config, Random(1)).next(pool, selection, now, 1).single()
+            assertEquals(mode.name, 2L, picked.recordingId)
+        }
+    }
+
+    @Test fun missingOrFoldedTemposAreNeutralAndTransitionCostIsBounded() {
+        val row = candidate(1, "next")
+        fun penalty(previous: Double?, next: Double?): Double {
+            WaveMetadataCache.clearForTests()
+            if (next != null) WaveMetadataCache.putTrack(row.track.id, WaveTrackMetadata(bpm = next))
+            val state = WaveSelection(history = listOf(WaveExposure(9, "prev", bpm = previous,
+                energy = previous?.let { if (it < 100.0) 0.1 else 0.9 })))
+            return WaveRanking(config, Random(0)).next(listOf(row), state, now, 1).single().explanation!!.transitionPenalty
+        }
+        assertEquals(0.0, penalty(null, 120.0), 0.0)
+        assertEquals(0.0, penalty(120.0, null), 0.0)
+        assertEquals(0.0, penalty(80.0, 160.0), 0.0)
+        assertEquals(0.0, penalty(160.0, 80.0), 0.0)
+        assertEquals(config.transitionWeight, penalty(160.0, 220.0), 0.0)
+        val plain = (1L..8L).map { candidate(it, "artist-$it") }
+        fun order(weight: Double) = WaveRanking(WaveRankingConfig(transitionWeight = weight), Random(7))
+            .next(plain, WaveSelection(), now, 6).map { it.recordingId }
+        assertEquals(order(0.0), order(config.transitionWeight))
+        assertThrows(IllegalArgumentException::class.java) { config.copy(transitionWeight = 0.16) }
+        assertThrows(IllegalArgumentException::class.java) { config.copy(transitionBpmRange = 0.0) }
+    }
+
     private fun candidate(
         id: Long,
         artist: String,

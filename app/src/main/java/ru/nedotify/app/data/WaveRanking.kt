@@ -1,5 +1,6 @@
 package ru.nedotify.app.data
 
+import kotlin.math.abs
 import kotlin.random.Random
 
 internal data class WaveRankingConfig(
@@ -10,6 +11,8 @@ internal data class WaveRankingConfig(
     val readyValue: Double = 1.0,
     val verifiedValue: Double = 0.45,
     val mmrRelevance: Double = 0.75,
+    val transitionWeight: Double = 0.12,
+    val transitionBpmRange: Double = 32.0,
     val preferredArtistGap: Int = 6,
     val maximumDeficit: Double = 1.5,
     val experimentMinimum: Double = 0.40,
@@ -60,6 +63,8 @@ internal data class WaveRankingConfig(
         require(artistGap >= 0 && recordingWindow >= artistGap)
         require(maximumRouteChecks >= 0)
         require(mmrRelevance in 0.0..1.0 && tieJitter >= 0)
+        require(transitionWeight in 0.0..0.15)
+        require(transitionBpmRange.isFinite() && transitionBpmRange > 0.0)
         require(shares.keys.containsAll(WaveCategory.entries) && kotlin.math.abs(shares.values.sum() - 1) < 1e-6)
     }
 
@@ -160,6 +165,7 @@ internal data class WaveCandidate(
     val returnReason: String? = null,
     val indirect: Boolean = false,
     val anchor: String? = null,
+    val moodSignal: TrackMoodSignal? = null,
 ) {
     val category: WaveCategory get() = when {
         familiar -> WaveCategory.FAMILIAR
@@ -176,7 +182,7 @@ internal data class WaveCandidate(
         else -> true
     }
 
-    fun exposure() = WaveExposure(recordingId, artistKey, relatedArtists, category)
+    fun exposure() = WaveExposure(recordingId, artistKey, relatedArtists, category, moodSignal?.bpm, moodSignal?.energy)
 }
 
 internal data class WaveExplanation(
@@ -190,10 +196,27 @@ internal data class WaveExplanation(
     val exposurePenalty: Double = 0.0,
     val fallback: WaveCategory? = null,
     val fallbackReason: String? = null,
+    val transitionPenalty: Double = 0.0,
 )
 
 internal data class WaveExposure(val recordingId: Long, val artistKey: String, val relatedArtists: Set<String> = emptySet(),
-    val category: WaveCategory? = null)
+    val category: WaveCategory? = null, val bpm: Double? = null, val energy: Double? = null)
+
+private fun transitionPenalty(previous: WaveExposure?, next: TrackMoodSignal, config: WaveRankingConfig): Double {
+    if (previous == null || config.transitionWeight == 0.0) return 0.0
+    val energyDelta = if (previous.energy != null && next.energy != null) abs(previous.energy - next.energy) else null
+    val from = previous.bpm
+    val to = next.bpm
+    val distance = if (from != null && to != null) {
+        val direct = abs(from - to)
+        val folded = minOf(abs(from - 2 * to), abs(from - to / 2))
+        val tempo = (minOf(direct, folded) / config.transitionBpmRange).coerceAtMost(1.0)
+        // Energy itself includes raw BPM. Don't penalize a half/double-time interpretation twice.
+        if (folded < direct || energyDelta == null) tempo else maxOf(tempo, energyDelta)
+    } else energyDelta ?: return 0.0
+    return config.transitionWeight * distance.coerceIn(0.0, 1.0)
+}
+
 internal data class WaveFeedback(
     val recordingId: Long,
     val artistKey: String,
@@ -329,6 +352,11 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
         } else strictEligible
         val session = waveSignals(pastFeedback, nowMs, effectiveConfig)
         val result = mutableListOf<WaveCandidate>()
+        val analyzed = mutableMapOf<String, TrackMoodSignal>()
+        fun signalFor(candidate: WaveCandidate) = selection.trackSignals[candidate.track.id] ?: candidate.moodSignal
+            ?: analyzed.getOrPut(candidate.track.id) {
+                WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
+            }
 
         fun scoreCandidate(
             candidate: WaveCandidate,
@@ -340,6 +368,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
         ): Pair<WaveCandidate, Double> {
             val readiness = if (requireNotNull(candidate.route).ready) effectiveConfig.readyValue else effectiveConfig.verifiedValue
             val similarity = recent.maxOfOrNull { exposure -> similarity(candidate, exposure) } ?: 0.0
+            val signal = signalFor(candidate)
             val why = WaveExplanation(
                 effectiveConfig.tasteWeight * candidate.taste,
                 effectiveConfig.sessionWeight * session.score(candidate),
@@ -351,21 +380,18 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 exposurePenalty = selection.memory.penalty(candidate.recordingId, nowMs, effectiveConfig),
                 fallback = priorityFirst.takeIf { it != category },
                 fallbackReason = fallbackReason,
+                transitionPenalty = transitionPenalty(ordered.lastOrNull(), signal, effectiveConfig),
             )
             val preferenceBias = when (selection.artistFrequencies[candidate.artistKey]) {
                 ArtistTasteFrequency.MORE -> 0.22
                 ArtistTasteFrequency.LESS -> -0.35
                 else -> 0.0
             }
-            val modeBias = if (mode == WaveMode.FOR_YOU) 0.0 else {
-                val signal = selection.trackSignals[candidate.track.id]
-                    ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
-                WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal)
-            }
+            val modeBias = WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal)
             val score = effectiveConfig.mmrRelevance *
                 (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias -
-                why.diversityPenalty - why.exposurePenalty + random.nextDouble() * effectiveConfig.tieJitter
-            return candidate.copy(explanation = why) to score
+                why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + random.nextDouble() * effectiveConfig.tieJitter
+            return candidate.copy(explanation = why, moodSignal = signal) to score
         }
 
         // Strict primary selection pass (preserves exact category quotas, recording window, and artist gap).
@@ -467,9 +493,8 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                         compareBy<WaveCandidate> { ordered.indexOfLast { past -> past.recordingId == it.recordingId } }
                             .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }
                             .thenByDescending {
-                                val signal = selection.trackSignals[it.track.id]
-                                    ?: WaveTrackSignals.analyze(it.track, selection.playlistNamesByTrack[it.track.id].orEmpty())
-                                WaveTrackSignals.scoreForSettings(it, selection.settings, signal)
+                                WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it)) -
+                                    transitionPenalty(ordered.lastOrNull(), signalFor(it), effectiveConfig)
                             }
                             .thenBy { it.recordingId },
                     )

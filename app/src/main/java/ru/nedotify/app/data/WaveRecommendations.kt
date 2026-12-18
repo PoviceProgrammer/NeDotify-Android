@@ -79,7 +79,7 @@ internal class WaveRecommendations(
         val blocked = dao.observeWaveBlocked().first().mapTo(mutableSetOf()) { it.id } + selection.blocked
         val mode = selection.settings.mode
         val playlistNamesByTrack = current.playlistNamesByTrack
-        val signalCache = HashMap<String, TrackMoodSignal>()
+        val signalCache = ConcurrentHashMap<String, TrackMoodSignal>()
         fun analyzeTrack(track: Track): TrackMoodSignal = signalCache.getOrPut(track.id) {
             WaveTrackSignals.analyze(track, playlistNamesByTrack[track.id].orEmpty())
         }
@@ -152,8 +152,8 @@ internal class WaveRecommendations(
                     !offline -> confirmed[track.id]?.takeIf { it.validUntilMs > now }
                     else -> null
                 }
-                analyzeTrack(track)
                 WaveCandidate(clusterId, key, track, 0.0, proposal.affinity, stored, origin = proposal.origin,
+                    moodSignal = analyzeTrack(track),
                     familiar = clusterId in knownRecordings, anchor = proposal.anchor, indirect = proposal.indirect)
                     .personalize(taste)
             }.filter {
@@ -380,7 +380,9 @@ internal class WaveRecommendations(
                 val id = ids.getValue(track.id)
                 WaveCandidate(id, HomeRecordingIdentity.artistKey(track), track, 0.0, 0.0, route,
                     origin = if (route.source == "cache") "Кеш аудио" else "Медиатека", lastPlayed = row.lastPlayed,
-                    familiar = id in knownRecordings).personalize(taste)
+                    familiar = id in knownRecordings,
+                    moodSignal = WaveTrackSignals.analyze(track, current.playlistNamesByTrack[track.id].orEmpty()))
+                    .personalize(taste)
             }.distinctBy { it.recordingId }
     }
 

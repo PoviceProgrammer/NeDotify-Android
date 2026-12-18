@@ -1162,9 +1162,7 @@ class PlaybackService:MediaSessionService() {
                         selectWavePool(run, initial, minimumStartTracks, recycle = false, useEmergency = false, requireModeMatch = true)
                 }
                 if (ready.size >= minimumStartTracks) ready else {
-                    val queued = ready.mapNotNull { item ->
-                        item.waveRecording()?.let { WaveExposure(it, item.waveArtist(), item.waveGroups(), item.waveCategory()) }
-                    }
+                    val queued = ready.mapNotNull { exposure(run, it) }
                     val seed = seedId?.let { repository.track(it) }
                     val remainingBudget = (onlineDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(1_500L)
                     val candidates = withTimeoutOrNull(remainingBudget) {
@@ -1173,9 +1171,7 @@ class PlaybackService:MediaSessionService() {
                     }.orEmpty()
                     val combined = (ready + prepareWaveItems(run, candidates)).distinctBy { it.waveRecording() ?: it.mediaId }
                     if (combined.size >= minimumStartTracks) combined else {
-                        val combinedQueued = combined.mapNotNull { item ->
-                            item.waveRecording()?.let { WaveExposure(it, item.waveArtist(), item.waveGroups(), item.waveCategory()) }
-                        }
+                        val combinedQueued = combined.mapNotNull { exposure(run, it) }
                         val fallback = selectWavePool(
                             run,
                             initial.copy(queued = combinedQueued),
@@ -1276,9 +1272,11 @@ class PlaybackService:MediaSessionService() {
 
     private fun exposure(run: WaveRun, item: MediaItem): WaveExposure? {
         val id = item.waveRecording() ?: run.links[item.mediaId] ?: return null
+        val signal = run.offers.get(item.mediaId)?.moodSignal
+            ?: run.pool.firstOrNull { it.track.id == item.mediaId }?.moodSignal
         return WaveExposure(id, item.waveArtist().ifBlank {
             HomeRecordingIdentity.artistKey(item.mediaMetadata.artist?.toString().orEmpty())
-        }, item.waveGroups(), item.waveCategory())
+        }, item.waveGroups(), item.waveCategory(), signal?.bpm ?: WaveMetadataCache.getTrack(item.mediaId)?.bpm, signal?.energy)
     }
 
     private fun waveSelection(run: WaveRun): WaveSelection {
@@ -1500,7 +1498,7 @@ class PlaybackService:MediaSessionService() {
         val occurrence = item.waveOccurrence() ?: return
         if (run.lastShown == occurrence) return
         run.lastShown = occurrence
-        run.played.addLast(WaveExposure(recording, item.waveArtist(), item.waveGroups(), item.waveCategory()))
+        exposure(run, item)?.let(run.played::addLast)
         if (run.played.size > waveConfig.recordingWindow) run.played.removeFirst()
         val time = System.currentTimeMillis()
         val event = WaveEvent("show:$occurrence", recording, item.mediaId, null, WaveEventKind.SHOW.name, time)
@@ -1937,7 +1935,7 @@ class PlaybackService:MediaSessionService() {
         waveSettingsLoaded = true
         val run = newWave(checkpoint.startedAt, saved.waveSettings)
         saved.items.take(saved.index + 1).takeLast(waveConfig.recordingWindow).forEach { item ->
-            item.waveRecording()?.let { run.played.addLast(WaveExposure(it, item.waveArtist(), item.waveGroups(), item.waveCategory())) }
+            if (item.waveRecording() != null) exposure(run, item)?.let(run.played::addLast)
         }
         run.lastShown = saved.items.getOrNull(saved.index)?.waveOccurrence()
         run.removed += checkpoint.removed
