@@ -3,7 +3,10 @@ package ru.nedotify.app.data
 import kotlin.math.pow
 
 /** Decay applies only to actual actions. Re-emitting a Room snapshot gives the same state. */
-internal data class WaveSignals(val weights: Map<String, Double>) {
+internal data class WaveSignals(
+    val weights: Map<String, Double>,
+    val genreWeights: Map<String, Double> = emptyMap(),
+) {
     fun score(candidate: WaveCandidate): Double {
         val direct = weights[candidate.artistKey] ?: 0.0
         val anchor = candidate.anchor?.let(HomeRecordingIdentity::artistKey)
@@ -21,6 +24,7 @@ internal fun waveSignals(input: List<WaveFeedback>, now: Long, config: WaveRanki
         .associateBy { it.recordingId }.values
     val listens = dominantListenSignals(past)
     val weights = mutableMapOf<String, Double>()
+    val genres = mutableMapOf<String, Double>()
     for (event in likes + listens) {
         val value = when (event.kind) {
             WaveEventKind.LIKE -> config.likeSignal
@@ -32,8 +36,10 @@ internal fun waveSignals(input: List<WaveFeedback>, now: Long, config: WaveRanki
         for (key in event.groups + event.artistKey) if (key.isNotBlank()) {
             weights[key] = (weights[key] ?: 0.0) + value
         }
+        if (value != 0.0) for (tag in event.catalogTags) genres.merge(tag, value, Double::plus)
     }
-    return WaveSignals(weights.mapValues { it.value.coerceIn(-1.0, 1.0) })
+    return WaveSignals(weights.mapValues { it.value.coerceIn(-1.0, 1.0) },
+        genres.mapValues { it.value.coerceIn(-1.0, 1.0) })
 }
 
 internal fun WaveFeedback.isListeningFeedback() = when (kind) {

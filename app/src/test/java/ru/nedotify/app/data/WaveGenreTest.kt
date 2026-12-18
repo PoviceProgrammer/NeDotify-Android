@@ -71,6 +71,42 @@ class WaveGenreTest {
         assertEquals(2L, chosen.single().recordingId)
     }
 
+    @Test fun sessionLikePromotesAnotherArtistThenDecaysAndCancelsOnUnlike() {
+        catalog()
+        val inbox = WaveInbox(false)
+        val like = WaveFeedbackRow(10L, "artist a", "LIKE", now, null, "like", null, "a")
+        inbox.update(listOf(like), emptyMap())
+        fun rank(at: Long) = WaveRanking(config, Random(42)).next(pool, WaveSelection(feedback = inbox.events), at, 2)
+        val first = rank(now).first()
+        assertEquals(2L, first.recordingId)
+        val bonus = first.explanation!!.genreBonus
+        assertTrue(bonus > 0.0)
+        WaveMetadataCache.putTrack("a", WaveTrackMetadata(genre = "rock"))
+        inbox.update(listOf(like), emptyMap())
+        assertEquals(bonus / 2, rank(now + config.sessionHalfLifeMs).first().explanation!!.genreBonus, 1e-9)
+        inbox.update(listOf(like.copy(kind = "UNLIKE", id = "unlike"), like), emptyMap())
+        assertEquals(1L, rank(now).first().recordingId)
+        assertTrue(rank(now).all { it.explanation!!.genreBonus == 0.0 })
+    }
+
+    @Test fun oneListenContributesOnceAndOnlyAnEarlySkipPenalizesTheGenre() {
+        catalog()
+        val listen = WaveFeedbackRow(10L, "artist a", "LISTEN", now, 30_000L, "listen", "s", "a")
+        val finish = listen.copy(kind = "FINISH", id = "finish")
+        val skip = listen.copy(kind = "EARLY_SKIP", listenedMs = 5_000L, id = "skip")
+        fun score(vararg rows: WaveFeedbackRow, cfg: WaveRankingConfig = config): Double {
+            val events = WaveInbox(false).update(rows.toList(), emptyMap())
+            return WaveRanking(cfg, Random(42)).next(pool, WaveSelection(feedback = events), now, 2)
+                .single { it.recordingId == 2L }.explanation!!.genreBonus
+        }
+        assertEquals(config.finishSignal * config.sessionGenreWeight, score(finish, listen), 1e-9)
+        assertEquals(config.skipSignal * config.sessionGenreWeight, score(skip, listen), 1e-9)
+        assertEquals(0.0, score(skip.copy(listenedMs = 15_000L)), 0.0)
+        assertEquals(0.0, score(listen.copy(trackId = null)), 0.0)
+        assertEquals(0.0, score(finish, cfg = config.copy(sessionGenreWeight = 0.0)), 0.0)
+        assertThrows(IllegalArgumentException::class.java) { config.copy(sessionGenreWeight = -0.01) }
+    }
+
     @Test fun titlesAndPlaylistsNeverBecomeGenreMetadata() {
         val plain = pool.first().copy(track = track("other").copy(title = "Rock"))
         val state = WaveSelection(genrePreferences = mapOf("rock" to 1.0), playlistNamesByTrack = mapOf("other" to listOf("Rock")))

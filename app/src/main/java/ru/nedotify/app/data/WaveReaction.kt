@@ -31,7 +31,8 @@ internal class WaveInbox(private val restored: Boolean) {
         events = rows.asReversed().distinctBy { it.id }.mapNotNull { row ->
             val kind = WaveEventKind.entries.firstOrNull { it.name == row.kind } ?: return@mapNotNull null
             WaveFeedback(row.recordingId, row.artistKey, kind, row.atMs, row.listenedMs, row.id, row.sessionId,
-                old[row.id]?.groups ?: groups[row.recordingId].orEmpty())
+                old[row.id]?.groups ?: groups[row.recordingId].orEmpty(),
+                old[row.id]?.catalogTags ?: row.trackId?.let { waveCatalogTags(it, row.artistKey) }.orEmpty())
         }
         val replay = restored && !initialized
         initialized = true

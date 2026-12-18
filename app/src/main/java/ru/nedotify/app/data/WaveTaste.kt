@@ -18,7 +18,9 @@ internal enum class WaveDayPart { NIGHT, MORNING, DAY, EVENING }
 internal data class WaveTimePreference(val artists: Set<String>, val tags: Set<String>)
 
 /** Only provider metadata, without text cues inferred from titles or playlist names. */
-internal fun Track.waveCatalogTags(): Set<String> {
+internal fun Track.waveCatalogTags() = waveCatalogTags(id, artist)
+
+internal fun waveCatalogTags(id: String, artist: String): Set<String> {
     val meta = WaveMetadataCache.getTrack(id)
     val artistTags = WaveMetadataCache.getArtistTags(artist)
     if (meta?.tags.isNullOrEmpty() && meta?.genre.isNullOrBlank() && artistTags.isEmpty()) return emptySet()

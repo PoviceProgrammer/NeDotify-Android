@@ -9,6 +9,7 @@ import kotlin.random.Random
 internal data class WaveRankingConfig(
     val tasteWeight: Double = 0.40,
     val genreWeight: Double = 0.08,
+    val sessionGenreWeight: Double = 0.05,
     val genreMinimumRecordings: Int = 2,
     val sessionWeight: Double = 0.30,
     val affinityWeight: Double = 0.30,
@@ -77,6 +78,7 @@ internal data class WaveRankingConfig(
     init {
         require(sessionHalfLifeMs > 0 && skipCooldownMs >= 0)
         require(genreWeight in 0.0..0.10 && genreMinimumRecordings > 0)
+        require(sessionGenreWeight in 0.0..0.10)
         require(minimumEarlySkipMs >= 0 && maximumEarlySkipMs > minimumEarlySkipMs)
         require(softSkipPoints.isFinite() && softSkipPoints > skipPoints && softSkipPoints <= 0.0)
         require(artistGap >= 0 && recordingWindow >= artistGap)
@@ -261,6 +263,7 @@ internal data class WaveFeedback(
     val id: String = "",
     val sessionId: String? = null,
     val groups: Set<String> = emptySet(),
+    val catalogTags: Set<String> = emptySet(),
 )
 
 data class WaveFeedbackRow(val recordingId: Long, val artistKey: String, val kind: String, val atMs: Long,
@@ -284,15 +287,24 @@ internal data class WaveSelection(
 )
 
 /** Match only catalog terms. Mood signals also contain title and playlist cues. */
-internal fun WaveSelection.genreScorer(config: WaveRankingConfig): (WaveCandidate) -> Double {
+internal fun WaveSelection.genreScorer(config: WaveRankingConfig, session: WaveSignals): (WaveCandidate) -> Double {
     if (settings.mode != WaveMode.FOR_YOU && settings.mode != WaveMode.NEW) return { 0.0 }
-    if (config.genreWeight == 0.0 || genrePreferences.isEmpty()) return { 0.0 }
+    if ((config.genreWeight == 0.0 || genrePreferences.isEmpty()) &&
+        (config.sessionGenreWeight == 0.0 || session.genreWeights.isEmpty())) return { 0.0 }
     val scores = mutableMapOf<String, Double>()
     return { candidate ->
         scores.getOrPut(candidate.track.id) {
-            // A long tag list must not stack bonuses.
-            val best = candidate.track.waveCatalogTags().maxOfOrNull { genrePreferences[it] ?: 0.0 } ?: 0.0
-            config.genreWeight * best.coerceIn(0.0, 1.0)
+            // Use one match per direction so a long tag list cannot stack bonuses.
+            var stable = 0.0
+            var positive = 0.0
+            var negative = 0.0
+            for (tag in candidate.track.waveCatalogTags()) {
+                stable = maxOf(stable, genrePreferences[tag] ?: 0.0)
+                val recent = session.genreWeights[tag] ?: continue
+                positive = maxOf(positive, recent)
+                negative = minOf(negative, recent)
+            }
+            config.genreWeight * stable.coerceAtMost(1.0) + config.sessionGenreWeight * (positive + negative)
         }
     }
 }
@@ -442,7 +454,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
             baseEligible(relaxFamiliarCooldown = true)
         } else strictEligible
         val session = waveSignals(pastFeedback, nowMs, effectiveConfig)
-        val genreScore = selection.genreScorer(effectiveConfig)
+        val genreScore = selection.genreScorer(effectiveConfig, session)
         val context = if (effectiveConfig.timeOfDayWeight > 0.0)
             selection.timePreferences[effectiveConfig.dayPart(nowMs)] else null
         val timeMatches = mutableMapOf<String, Boolean>()
