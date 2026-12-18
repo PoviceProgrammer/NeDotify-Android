@@ -1249,7 +1249,8 @@ class PlaybackService:MediaSessionService() {
     }
 
     private suspend fun refreshWavePool(run: WaveRun) {
-        val snapshot = run.engine.refresh(pendingListens.values.toList(), pendingShows.values.toList())
+        val activeSessionId = player.currentMediaItem?.mediaId?.let(history::currentSessionId)
+        val snapshot = run.engine.refresh(pendingListens.values.toList(), pendingShows.values.toList(), activeSessionId)
         val pool = run.engine.emergencyPool()
         val items = mediaItems(pool.map(WaveCandidate::track)).associateBy(MediaItem::mediaId)
         run.pool = pool.filter { candidate ->

@@ -36,6 +36,7 @@ internal class WaveRecommendations(
         val library: WaveLibrary,
         val taste: WaveTaste,
         val artistFrequencies: Map<String, ArtistTasteFrequency>,
+        val activeSessionId: String?,
         val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
     )
     @Volatile private var profile: Profile? = null
@@ -313,6 +314,7 @@ internal class WaveRecommendations(
         pending: List<ListeningSession>,
         shows: List<WaveEvent>,
         artistFrequencies: Map<String, ArtistTasteFrequency>? = null,
+        activeSessionId: String? = profile?.activeSessionId,
     ): Profile {
         val library = dao.waveLibrary(now, config, pending, shows)
         val frequencies = artistFrequencies ?: repository.preferences.tasteArtistFrequencies.first()
@@ -322,8 +324,9 @@ internal class WaveRecommendations(
             .mapValues { (_, names) -> names.filterNotNull().distinct() }
         return Profile(
             library,
-            waveTaste(library, repository.preferences.favoriteArtists.first(), now, config, frequencies),
+            waveTaste(library, repository.preferences.favoriteArtists.first(), now, config, frequencies, activeSessionId),
             frequencies,
+            activeSessionId,
             playlistNamesByTrack,
         )
     }
@@ -346,10 +349,11 @@ internal class WaveRecommendations(
             affinity = maxOf(affinity, if (neighbors.isNotEmpty()) config.historyAffinity else 0.0))
     }
 
-    suspend fun refresh(pending: List<ListeningSession>, shows: List<WaveEvent>): WaveLibrary =
-        withContext(Dispatchers.IO) {
-            loadProfile(clock(), pending, shows).also { profile = it }.library
-        }
+    suspend fun refresh(
+        pending: List<ListeningSession>, shows: List<WaveEvent>, activeSessionId: String? = null,
+    ): WaveLibrary = withContext(Dispatchers.IO) {
+        loadProfile(clock(), pending, shows, activeSessionId = activeSessionId).also { profile = it }.library
+    }
 
     /** Independent of the network refill and its lock. Every route here can open without Internet. */
     suspend fun emergencyPool(): List<WaveCandidate> = withContext(Dispatchers.IO) {

@@ -44,6 +44,7 @@ internal data class WaveRankingConfig(
     val finishPoints: Double = 4.0,
     val listenPoints: Double = 2.0,
     val skipPoints: Double = -4.0,
+    val softSkipPoints: Double = -1.5,
     val tasteHalfLifeMs: Long = 30 * 86_400_000L,
     val anchorLimit: Int = 8,
     val finishRatio: Double = 0.9,
@@ -60,6 +61,7 @@ internal data class WaveRankingConfig(
     init {
         require(sessionHalfLifeMs > 0 && skipCooldownMs >= 0)
         require(minimumEarlySkipMs >= 0 && maximumEarlySkipMs > minimumEarlySkipMs)
+        require(softSkipPoints.isFinite() && softSkipPoints > skipPoints && softSkipPoints <= 0.0)
         require(artistGap >= 0 && recordingWindow >= artistGap)
         require(maximumRouteChecks >= 0)
         require(mmrRelevance in 0.0..1.0 && tieJitter >= 0)

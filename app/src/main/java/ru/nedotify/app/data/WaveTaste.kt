@@ -19,18 +19,26 @@ private val featuredArtist = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+""")
 private val embeddedArtist = Regex("""\s+[-–—|]\s+""")
 
 private data class TasteCredit(val key: String, val name: String)
-private data class TasteEvidence(val points: Double, val reason: String)
+private data class TasteEvidence(val points: Double, val reason: String, val softSkip: Boolean = false)
 private data class TastePlay(val recording: Long, val at: Long, val evidence: TasteEvidence)
 
 private class DailyTaste {
     var positive: TasteEvidence? = null
         private set
-    var penalty = 0.0
-        private set
+    private var confirmedPenalty = 0.0
+    private var inferredPenalty = 0.0
+    val penalty get() = minOf(confirmedPenalty, inferredPenalty)
 
     fun add(evidence: TasteEvidence) {
-        if (evidence.points < 0.0) penalty = minOf(penalty, evidence.points)
-        else if (evidence.points > (positive?.points ?: 0.0)) positive = evidence
+        when {
+            evidence.softSkip -> inferredPenalty = minOf(inferredPenalty, evidence.points)
+            evidence.points < 0.0 -> confirmedPenalty = minOf(confirmedPenalty, evidence.points)
+            evidence.points > 0.0 -> {
+                // A later real listen to the recording (even another copy) supersedes an incomplete play.
+                inferredPenalty = 0.0
+                if (evidence.points > (positive?.points ?: 0.0)) positive = evidence
+            }
+        }
     }
 }
 
@@ -40,6 +48,7 @@ internal fun waveTaste(
     now: Long,
     config: WaveRankingConfig,
     artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+    activeSessionId: String? = null,
 ): WaveTaste {
     val rowsByTrack = library.rows.associateBy { it.track.id }
     val rowsByRecording = library.rows.mapNotNull { row ->
@@ -51,7 +60,7 @@ internal fun waveTaste(
     val saved = library.playlistLinks.filter(PlaylistTrack::savedByUser)
         .mapNotNullTo(hashSetOf()) { library.links[it.trackId] }
 
-    val plays = tastePlays(library, rowsByTrack, now, config)
+    val plays = tastePlays(library, rowsByTrack, now, config, activeSessionId)
     val daily = mutableMapOf<Pair<Long, Long>, DailyTaste>()
     for (play in plays) {
         val decay = 0.5.pow((now - play.at).toDouble() / config.tasteHalfLifeMs)
@@ -126,6 +135,7 @@ private fun tastePlays(
     rows: Map<String, DiscoveryCandidate>,
     now: Long,
     config: WaveRankingConfig,
+    activeSessionId: String?,
 ): List<TastePlay> {
     val since = (now - config.memoryMs).coerceAtLeast(0)
     val sessionEvents = library.events.filter {
@@ -145,8 +155,9 @@ private fun tastePlays(
         val skip = config.earlySkip(session.listenedMs) &&
             (session.earlySkip || facts.any { it.kind == WaveEventKind.EARLY_SKIP.name })
         val meaningful = session.listenedMs >= meaningfulWaveMs(duration)
+        val completed = session.completed || facts.any { it.kind == WaveEventKind.FINISH.name }
         val finished = (duration > 0 && session.listenedMs >= duration * config.finishRatio) ||
-            (meaningful && (session.completed || facts.any { it.kind == WaveEventKind.FINISH.name }))
+            (meaningful && completed)
         val replay = !skip && meaningful && session.startedAt >
             firstListen.getOrPut(recording) { session.startedAt } && session.selectedByUser
         val evidence = when {
@@ -154,6 +165,8 @@ private fun tastePlays(
             replay -> TasteEvidence(config.replayPoints, "Вы выбирали запись повторно")
             finished -> TasteEvidence(config.finishPoints, "Вы дослушивали запись")
             meaningful -> TasteEvidence(config.listenPoints, "Вы слушали запись")
+            !completed && session.id != activeSessionId && session.listenedMs > config.maximumEarlySkipMs ->
+                TasteEvidence(config.softSkipPoints, "", softSkip = true)
             else -> continue
         }
         plays += TastePlay(recording, session.startedAt, evidence)

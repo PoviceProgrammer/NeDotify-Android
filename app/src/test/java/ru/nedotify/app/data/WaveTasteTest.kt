@@ -85,6 +85,37 @@ class WaveTasteTest {
         for (id in listOf(3L, 4L)) assertEquals(normalized(6.0), profile.recordings.getValue(id), 1e-12)
     }
 
+    @Test fun unfinishedPlayAfterTwelveSecondsOnlyWeakensTaste() {
+        val sessions = listOf(session(1, 15_000), session(2, 5_000, earlySkip = true),
+            session(3, 15_000, completed = true), session(4, 90_000, completed = true),
+            session(5, 30_000), session(6, 15_000))
+        val snapshot = library(*(1L..6L).map { row(it, favorite = true) }.toTypedArray(), sessions = sessions,
+            events = listOf(WaveEvent("finish", 6L, "6", sessions.last().id, "FINISH", now)))
+        val profile = taste(snapshot)
+        assertEquals(normalized(8.5), profile.recordings.getValue(1L), 1e-12)
+        assertEquals(normalized(6.0), profile.recordings.getValue(2L), 1e-12)
+        assertEquals(normalized(10.0), profile.recordings.getValue(3L), 1e-12)
+        assertEquals(normalized(14.0), profile.recordings.getValue(4L), 1e-12)
+        assertEquals(normalized(12.0), profile.recordings.getValue(5L), 1e-12)
+        assertEquals(normalized(10.0), profile.recordings.getValue(6L), 1e-12)
+        val memory = waveMemory(sessions, snapshot.events, snapshot.links, emptyMap(), now, config)
+        assertTrue(memory.allowed(1L, now))
+        assertFalse(memory.allowed(2L, now))
+    }
+
+    @Test fun anActiveCheckpointIsNotASoftSkipAndARealSkipStillCounts() {
+        val play = session(1, 15_000)
+        val snapshot = library(row(1, favorite = true), sessions = listOf(play))
+        val active = waveTaste(snapshot, emptyList(), now, config, activeSessionId = play.id)
+        assertEquals(normalized(10.0), active.recordings.getValue(1L), 1e-12)
+        val hard = session(1, 5_000, id = "hard", earlySkip = true)
+        val later = play.copy(listenedMs = 30_000)
+        val combined = taste(snapshot.copy(sessions = listOf(hard, later)))
+        assertEquals(normalized(8.0), combined.recordings.getValue(1L), 1e-12)
+        assertThrows(IllegalArgumentException::class.java) { config.copy(softSkipPoints = config.skipPoints) }
+        assertThrows(IllegalArgumentException::class.java) { config.copy(softSkipPoints = 0.5) }
+    }
+
     @Test fun usesMeasuredTimeForKnownAndUnknownDurations() {
         val profile = taste(library(
             row(1), row(2), row(3), row(4), row(5, duration = 0), row(6, duration = 0), row(7, duration = 0),
