@@ -456,26 +456,18 @@ internal object WaveTrackSignals {
         }
     }
 
-    private fun countTermHits(terms: Set<String>, dictionary: Set<String>): Int {
-        if (terms.isEmpty()) return 0
-        var count = 0
-        for (term in terms) {
-            if (term in dictionary || dictionary.any { dict ->
-                    dict.length >= 4 && (term.contains(dict) || dict.contains(term))
-                }) {
-                count++
-            }
-        }
-        return count
-    }
+    private fun countTermHits(terms: Set<String>, dictionary: Set<String>): Int =
+        terms.count { term -> term in dictionary || dictionary.any { containsWholePhrase(term, it) } }
 
     private fun containsWholePhrase(haystack: String, needle: String): Boolean {
-        val index = haystack.indexOf(needle)
-        if (index < 0) return false
-        val startOk = index == 0 || !haystack[index - 1].isLetterOrDigit()
-        val end = index + needle.length
-        val endOk = end == haystack.length || !haystack[end].isLetterOrDigit()
-        return startOk && endOk
+        var index = haystack.indexOf(needle)
+        while (index >= 0) {
+            val end = index + needle.length
+            if ((index == 0 || !haystack[index - 1].isLetterOrDigit()) &&
+                (end == haystack.length || !haystack[end].isLetterOrDigit())) return true
+            index = haystack.indexOf(needle, index + 1)
+        }
+        return false
     }
 
     internal fun normalizeTerm(raw: String): String =

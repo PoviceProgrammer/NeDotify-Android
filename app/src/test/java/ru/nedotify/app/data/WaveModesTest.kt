@@ -206,6 +206,24 @@ class WaveModesTest {
         assertNull(WaveMetadataCache.getTrack("album:${parsedUploadOnly.key}"))
     }
 
+    @Test fun dictionariesMatchWholeWordsAndPhrasesInTagsAndTitles() {
+        fun analyze(tag: String, title: String = "Track") = WaveTrackSignals.analyze(
+            candidate(1, "artist", title).track, metadata = WaveTrackMetadata(tags = setOf(tag)),
+            artistTags = emptySet(),
+        )
+        assertNull(analyze("rocksteady").energy)
+        assertNull(analyze("ener").energy)
+        assertNull(analyze("урок").energy)
+        for (tag in listOf("hard rock", "classic rock", "русский рок", "ТРЕНИРОВКА")) {
+            assertTrue(tag, requireNotNull(analyze(tag).energy) > 0.5)
+        }
+        for (tag in listOf("lo-fi", "lofi", "тихая музыка")) {
+            assertTrue(tag, requireNotNull(analyze(tag).calmness) > 0.5)
+        }
+        assertTrue(requireNotNull(analyze("музыка без слов").moodScores[WaveMood.FOCUS]) > 0.0)
+        assertTrue(requireNotNull(analyze("", "Rocksteady / rock").energy) > 0.5)
+    }
+
     private fun candidate(
         id: Long,
         artist: String,
