@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -181,6 +182,60 @@ class WaveBalanceTest {
         assertTrue(probes.containsAll(listOf(denied.track.id, playable.track.id)))
         assertEquals((cached + playable).map { it.recordingId }.toSet(), result.map { it.recordingId }.toSet())
         assertEquals(result, eligibleWaveChoice(result, selection, now + testScheduler.currentTime, 4, config))
+    }
+
+    @Test fun repeatedSkipsOfNewTracksChangeTheNextDeficitInForYou() {
+        val history = listOf(WaveCategory.DIRECT, WaveCategory.DIRECT, WaveCategory.FAMILIAR,
+            WaveCategory.FAVORITE, WaveCategory.FAVORITE, WaveCategory.DIRECT).mapIndexed { i, category ->
+            candidate(i + 1L, category).exposure()
+        }
+        val skips = history.filter { it.category == WaveCategory.DIRECT }.map {
+            WaveFeedback(it.recordingId, it.artistKey, WaveEventKind.EARLY_SKIP, now, 5_000)
+        }
+        val pool = WaveCategory.entries.mapIndexed { i, category -> candidate(i + 21L, category) }
+        fun next(events: List<WaveFeedback>) = WaveRanking(config, Random(42))
+            .next(pool, WaveSelection(history = history, feedback = events), now, 1).single().category
+        assertEquals(WaveCategory.INDIRECT, next(emptyList()))
+        assertEquals(WaveCategory.FAMILIAR, next(skips))
+    }
+
+    @Test fun adaptationIsBoundedDecaysAndUsesOneVotePerNewRecording() {
+        val history = (1L..12L).map { candidate(it, WaveCategory.DIRECT).exposure() }
+        val state = WaveSelection(history = history)
+        val skips = history.map { WaveFeedback(it.recordingId, it.artistKey, WaveEventKind.EARLY_SKIP, now, 5_000) }
+        val likes = skips.map { it.copy(kind = WaveEventKind.LIKE) }
+        val finishes = skips.map { it.copy(kind = WaveEventKind.FINISH) }
+        fun shares(events: List<WaveFeedback>, at: Long = now) = state.adaptShares(config, events, at).shares
+        assertSame(config, state.adaptShares(config, emptyList(), now))
+        assertEquals(config.shares, shares(List(10) { skips.first() }))
+        assertEquals(config.shares, shares(likes.take(2) + finishes.take(2)))
+        assertEquals(config.shares, shares(skips, now - 1))
+        assertEquals(config.shares, shares(skips.map { it.copy(listenedMs = 15_000) }))
+        assertEquals(config.shares, shares(likes + likes.map { it.copy(kind = WaveEventKind.UNLIKE) }))
+        val cautious = shares(skips)
+        val curious = shares(likes.take(2) + finishes.drop(2))
+        assertEquals(0.25, cautious.getValue(WaveCategory.FAMILIAR), 1e-12)
+        assertEquals(0.30, cautious.getValue(WaveCategory.FAVORITE), 1e-12)
+        assertEquals(0.45, curious.getValue(WaveCategory.DIRECT), 1e-12)
+        assertEquals(0.15, curious.getValue(WaveCategory.INDIRECT), 1e-12)
+        assertEquals(0.225, shares(skips, now + config.sessionHalfLifeMs).getValue(WaveCategory.FAMILIAR), 1e-12)
+        for (result in listOf(cautious, curious, shares(skips.take(5) + likes.drop(5)))) {
+            assertEquals(1.0, result.values.sum(), 1e-12)
+            assertTrue(result.values.all { it in 0.0..1.0 })
+            assertTrue(result.keys.sumOf { (result.getValue(it) - config.shares.getValue(it)).coerceAtLeast(0.0) } <= 0.1000001)
+        }
+        val narrow = config.copy(shareWindow = 3)
+        assertSame(narrow, state.adaptShares(narrow, skips.take(9), now))
+        for (category in listOf(null, WaveCategory.FAMILIAR)) {
+            val known = state.copy(history = history.map { it.copy(category = category) })
+            assertSame(config, known.adaptShares(config, skips, now))
+        }
+        for (mode in WaveMode.entries - WaveMode.FOR_YOU) {
+            val base = config.adaptedFor(mode)
+            assertSame(base, state.copy(settings = WaveSettings(mode)).adaptShares(base, skips, now))
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { config.copy(maximumShareShift = 0.11) }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { config.copy(shareWindow = 0) }
     }
 
     private fun candidate(id: Long, category: WaveCategory, artist: String = "artist-$id"): WaveCandidate {

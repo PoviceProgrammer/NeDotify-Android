@@ -234,7 +234,7 @@ internal class WaveBatch(
         selection: WaveSelection = WaveSelection(),
         allowAllSuitable: Boolean = false,
     ): Sequence<WaveCandidate> {
-        val effectiveConfig = config.adaptedFor(selection.settings.mode)
+        val effectiveConfig = selection.adaptShares(config.adaptedFor(selection.settings.mode), selection.feedback, now())
         val priority = wavePriorities(ordered, effectiveConfig)
         val byArtist = pool.filter { allowAllSuitable || it.suitable(effectiveConfig) || (selection.settings.mode == WaveMode.FAMILIAR && it.familiar) }
             .sortedWith(compareBy<WaveCandidate> { priority.indexOf(it.category) }.thenByDescending {

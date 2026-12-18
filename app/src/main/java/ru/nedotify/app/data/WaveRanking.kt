@@ -1,6 +1,7 @@
 package ru.nedotify.app.data
 
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.random.Random
 
 internal data class WaveRankingConfig(
@@ -17,6 +18,9 @@ internal data class WaveRankingConfig(
     val moodCatalogLimit: Int = 10,
     val preferredArtistGap: Int = 6,
     val maximumDeficit: Double = 1.5,
+    val shareWindow: Int = 12,
+    val minimumShareSignals: Int = 3,
+    val maximumShareShift: Double = 0.10,
     val experimentMinimum: Double = 0.40,
     val shares: Map<WaveCategory, Double> = mapOf(
         WaveCategory.DIRECT to .40, WaveCategory.FAVORITE to .25, WaveCategory.FAMILIAR to .20,
@@ -71,6 +75,9 @@ internal data class WaveRankingConfig(
         require(transitionBpmRange.isFinite() && transitionBpmRange > 0.0)
         require(unknownModePenalty in 0.0..0.15)
         require(moodCatalogLimit in 1..10)
+        require(minimumShareSignals in 1..shareWindow)
+        require(maximumShareShift in 0.0..0.10)
+        require(shares.values.all { it in 0.0..1.0 })
         require(shares.keys.containsAll(WaveCategory.entries) && kotlin.math.abs(shares.values.sum() - 1) < 1e-6)
     }
 
@@ -312,6 +319,46 @@ internal fun eligibleWaveChoice(rows: List<WaveCandidate>, selection: WaveSelect
     return result
 }
 
+/** Only played Wave occurrences tell us whether the recording was new when it was offered. */
+internal fun WaveSelection.adaptShares(
+    config: WaveRankingConfig, feedback: List<WaveFeedback>, now: Long,
+): WaveRankingConfig {
+    if (settings.mode != WaveMode.FOR_YOU || feedback.isEmpty() || config.maximumShareShift == 0.0) return config
+    val recent = history.takeLast(config.shareWindow).associateBy { it.recordingId }
+    val events = feedback.filter { event ->
+        val category = recent[event.recordingId]?.category
+        category != null && category != WaveCategory.FAMILIAR && event.atMs in 0..now
+    }.distinctBy { it.id.ifBlank { it.toString() } }.sortedBy { it.atMs }
+    // A finish and a like on the same discovery count once. An unlike only cancels the like.
+    val votes = events.groupBy { it.recordingId }.values.mapNotNull { group ->
+        val like = group.lastOrNull { it.kind == WaveEventKind.LIKE || it.kind == WaveEventKind.UNLIKE }
+            ?.takeIf { it.kind == WaveEventKind.LIKE }
+        val listen = dominantListenSignals(group).lastOrNull {
+            it.kind == WaveEventKind.FINISH ||
+                (it.kind == WaveEventKind.EARLY_SKIP && it.listenedMs?.let(config::earlySkip) == true)
+        }
+        val action = listOfNotNull(like, listen).maxByOrNull { it.atMs } ?: return@mapNotNull null
+        val decay = 0.5.pow((now - action.atMs).toDouble() / config.sessionHalfLifeMs)
+        if (action.kind == WaveEventKind.EARLY_SKIP) -decay else decay
+    }
+    if (votes.size < config.minimumShareSignals) return config
+    val balance = votes.average()
+    if (balance == 0.0) return config
+    val familiar = setOf(WaveCategory.FAMILIAR, WaveCategory.FAVORITE)
+    val donors = if (balance < 0) setOf(WaveCategory.EXPERIMENT, WaveCategory.INDIRECT) else familiar
+    val recipients = if (balance < 0) familiar else setOf(WaveCategory.DIRECT, WaveCategory.INDIRECT)
+    val available = donors.sumOf { config.shares.getValue(it) }
+    if (available == 0.0) return config
+    val shift = minOf(available, config.maximumShareShift * abs(balance))
+    return config.copy(shares = config.shares.mapValues { (category, share) ->
+        when (category) {
+            in donors -> share * (1.0 - shift / available)
+            in recipients -> share + shift / recipients.size
+            else -> share
+        }
+    })
+}
+
 /** Rebuild the deficit from committed occurrences, never from speculative batches. */
 internal fun wavePriorities(ordered: List<WaveExposure>, config: WaveRankingConfig): List<WaveCategory> {
     val positions = ordered.mapNotNull { it.category }
@@ -333,7 +380,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
     ): List<WaveCandidate> {
         if (limit <= 0) return emptyList()
         val mode = selection.settings.mode
-        val effectiveConfig = config.adaptedFor(mode)
+        val effectiveConfig = selection.adaptShares(config.adaptedFor(mode), selection.feedback, nowMs)
         val ordered = (selection.history.takeLast(effectiveConfig.recordingWindow) + selection.queued).toMutableList()
         val alreadyQueued = selection.queued.mapTo(mutableSetOf()) { it.recordingId }
         val pastFeedback = selection.feedback.filter { it.atMs in 0..nowMs }
