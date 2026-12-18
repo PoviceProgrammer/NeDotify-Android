@@ -45,6 +45,9 @@ internal data class WaveRankingConfig(
     val memoryMs: Long = 90 * 86_400_000L,
     val showCooldownMs: Long = 30 * 60_000L,
     val showPenalty: Double = 0.28,
+    val fatigueWeight: Double = 0.08,
+    val fatigueFreePlays: Int = 2,
+    val fatigueHalfLifeMs: Long = 7 * 86_400_000L,
     val listenCooldownMs: Long = 72 * 3_600_000L,
     val repeatSkipMs: Long = 30 * 86_400_000L,
     val repeatSkipCount: Int = 3,
@@ -79,6 +82,7 @@ internal data class WaveRankingConfig(
         require(sessionHalfLifeMs > 0 && skipCooldownMs >= 0)
         require(genreWeight in 0.0..0.10 && genreMinimumRecordings > 0)
         require(sessionGenreWeight in 0.0..0.10)
+        require(fatigueWeight in 0.0..0.15 && fatigueFreePlays >= 0 && fatigueHalfLifeMs > 0)
         require(minimumEarlySkipMs >= 0 && maximumEarlySkipMs > minimumEarlySkipMs)
         require(softSkipPoints.isFinite() && softSkipPoints > skipPoints && softSkipPoints <= 0.0)
         require(artistGap >= 0 && recordingWindow >= artistGap)
@@ -234,6 +238,7 @@ internal data class WaveExplanation(
     val fallbackReason: String? = null,
     val transitionPenalty: Double = 0.0,
     val genreBonus: Double = 0.0,
+    val fatiguePenalty: Double = 0.0,
 )
 
 internal data class WaveExposure(val recordingId: Long, val artistKey: String, val relatedArtists: Set<String> = emptySet(),
@@ -489,6 +494,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 fallbackReason = fallbackReason,
                 transitionPenalty = transitionPenalty(ordered.lastOrNull(), signal, effectiveConfig),
                 genreBonus = genreScore(candidate),
+                fatiguePenalty = selection.memory.fatiguePenalty(candidate.recordingId, nowMs, effectiveConfig),
             )
             val preferenceBias = when (selection.artistFrequencies[candidate.artistKey]) {
                 ArtistTasteFrequency.MORE -> 0.22
@@ -501,7 +507,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                 }) effectiveConfig.timeOfDayWeight else 0.0
             val score = effectiveConfig.mmrRelevance *
                 (why.taste + why.session + why.similarity + why.readiness) + preferenceBias + modeBias + timeBonus -
-                why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + why.genreBonus +
+                why.diversityPenalty - why.exposurePenalty - why.transitionPenalty + why.genreBonus - why.fatiguePenalty +
                 random.nextDouble() * effectiveConfig.tieJitter
             return candidate.copy(explanation = why, moodSignal = signal) to score
         }
@@ -606,6 +612,7 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                             .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }
                             .thenByDescending {
                                 WaveTrackSignals.scoreForSettings(it, selection.settings, signalFor(it), effectiveConfig) + genreScore(it) -
+                                    selection.memory.fatiguePenalty(it.recordingId, nowMs, effectiveConfig) -
                                     transitionPenalty(ordered.lastOrNull(), signalFor(it), effectiveConfig)
                             }
                             .thenBy { it.recordingId },

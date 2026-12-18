@@ -245,7 +245,8 @@ internal class WaveBatch(
                         ?: WaveTrackSignals.analyze(it.track, selection.playlistNamesByTrack[it.track.id].orEmpty())
                     WaveTrackSignals.scoreForSettings(it, selection.settings, signal, effectiveConfig)
                 }
-                effectiveConfig.tasteWeight * it.taste + effectiveConfig.affinityWeight * it.affinity + modeBias + genreScore(it)
+                effectiveConfig.tasteWeight * it.taste + effectiveConfig.affinityWeight * it.affinity + modeBias + genreScore(it) -
+                    selection.memory.fatiguePenalty(it.recordingId, at, effectiveConfig)
         }.thenBy { it.recordingId }).distinctBy { it.track.id }.groupBy(WaveCandidate::artistKey).values.map { it.iterator() }
         // Interleave categories and artists so a large single catalog cannot spend every audio probe.
         return generateSequence<List<WaveCandidate>> {

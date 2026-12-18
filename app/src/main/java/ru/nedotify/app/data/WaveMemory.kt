@@ -1,6 +1,7 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.flow.first
+import kotlin.math.pow
 
 /** Mirrors MEANINGFUL_LISTEN_DURATION_SQL. Only the monotonic listening clock supplies elapsed time. */
 internal fun meaningfulWaveMs(duration: Long) =
@@ -20,6 +21,8 @@ internal data class WaveRecall(
     val heard: Long? = null,
     val waveUntil: Long = 0,
     val skipUntil: Long = 0,
+    val repeatLoad: Double = 0.0,
+    val repeatLoadAt: Long = 0,
 )
 
 internal data class WaveMemory(val records: Map<Long, WaveRecall> = emptyMap()) {
@@ -31,6 +34,13 @@ internal data class WaveMemory(val records: Map<Long, WaveRecall> = emptyMap()) 
     fun penalty(id: Long, now: Long, config: WaveRankingConfig): Double {
         val at = records[id]?.shown ?: return 0.0
         return if (now - at in 0 until config.showCooldownMs) config.showPenalty else 0.0
+    }
+
+    fun fatiguePenalty(id: Long, now: Long, config: WaveRankingConfig): Double {
+        val row = records[id] ?: return 0.0
+        if (row.repeatLoad == 0.0 || now < row.repeatLoadAt) return 0.0
+        val load = row.repeatLoad * 0.5.pow((now - row.repeatLoadAt).toDouble() / config.fatigueHalfLifeMs)
+        return config.fatigueWeight * (load / (1.0 + load))
     }
 }
 
@@ -87,6 +97,7 @@ internal fun waveMemory(sessions: List<ListeningSession>, events: List<WaveEvent
     durations: Map<String, Long>, now: Long, config: WaveRankingConfig): WaveMemory {
     val records = mutableMapOf<Long, WaveRecall>()
     val skipped = mutableMapOf<Long, MutableList<Long>>()
+    val automaticPlays = mutableMapOf<Long, MutableList<Long>>()
     val bySession = events.filter { it.sessionId != null && it.kind != WAVE_MANUAL_NEXT }.groupBy { it.sessionId }
     for (event in events) {
         if (event.kind != WaveEventKind.SHOW.name || event.occurredAt !in 0..now) continue
@@ -102,6 +113,9 @@ internal fun waveMemory(sessions: List<ListeningSession>, events: List<WaveEvent
                 ?: (session.startedAt + session.listenedMs).coerceAtMost(now)
             skipped.getOrPut(id) { mutableListOf() } += at
         } else if (session.listenedMs >= meaningfulWaveMs(durations[session.trackId] ?: 0)) {
+            if (config.fatigueWeight > 0.0 && !session.selectedByUser && now - session.startedAt <= config.memoryMs) {
+                automaticPlays.getOrPut(id) { mutableListOf() } += session.startedAt
+            }
             val row = records[id] ?: WaveRecall()
             val at = facts.maxOfOrNull { it.occurredAt } ?: session.startedAt
             // Legacy sessions had no wave prefix. A preceding SHOW identifies their origin conservatively.
@@ -111,6 +125,15 @@ internal fun waveMemory(sessions: List<ListeningSession>, events: List<WaveEvent
             records[id] = row.copy(heard = maxOf(at, row.heard ?: 0),
                 waveUntil = if (inWave) maxOf(row.waveUntil, at + config.listenCooldownMs) else row.waveUntil)
         }
+    }
+    // The most recent plays are free. Older repeats fade independently between refills.
+    for ((id, times) in automaticPlays) {
+        if (times.size <= config.fatigueFreePlays) continue
+        times.sortDescending()
+        val load = times.asSequence().drop(config.fatigueFreePlays).sumOf {
+            0.5.pow((now - it).toDouble() / config.fatigueHalfLifeMs)
+        }
+        records[id] = records.getValue(id).copy(repeatLoad = load, repeatLoadAt = now)
     }
     for ((id, times) in skipped) {
         val last = times.max()

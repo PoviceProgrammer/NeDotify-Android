@@ -12,6 +12,47 @@ class WaveMemoryTest {
     private fun memory(vararg sessions: ListeningSession) = waveMemory(mergeWaveProgress(sessions.toList()),
         emptyList(), links, emptyMap(), now, config)
 
+    private fun play(n: Int) = ListeningSession("play$n", if (n % 2 == 0) "copy" else "a",
+        now - n * day, 45_000, false)
+
+    @Test fun frequentPlaysAcrossCopiesLowerRankWithoutBanningTheRecording() {
+        val pool = (1L..2L).map { id ->
+            WaveCandidate(id, "artist$id", Track("track$id", "Song$id", source = "local"), .5, .5,
+                WavePlaybackRoute("local", Long.MAX_VALUE, true), familiar = true, returnReason = "Saved")
+        }
+        fun rank(history: WaveMemory, cfg: WaveRankingConfig = config) =
+            WaveRanking(cfg.copy(tieJitter = 0.0), kotlin.random.Random(42))
+                .next(pool, WaveSelection(memory = history), now, 2).map { it.recordingId }
+        val normal = listOf(1L, 2L)
+        assertEquals(normal, rank(memory(play(1), play(2), play(2), play(3).copy(listenedMs = 15_000))))
+        val repeated = memory(play(1), play(2), play(3))
+        assertTrue(repeated.allowed(1L, now))
+        assertEquals(listOf(2L, 1L), rank(repeated))
+        assertEquals(normal, rank(repeated, config.copy(fatigueWeight = 0.0)))
+        assertEquals(normal, rank(memory(play(1), play(2), play(3).copy(selectedByUser = true))))
+    }
+
+    @Test fun fatigueLoadDecaysAcrossRefillsAndIsSeparateFromShowsAndSkips() {
+        val plays = listOf(play(1), play(2), play(3))
+        val snapshot = memory(*plays.toTypedArray())
+        val later = now + config.fatigueHalfLifeMs
+        val rebuilt = waveMemory(plays.reversed(), emptyList(), links, emptyMap(), later, config)
+        val score = snapshot.fatiguePenalty(1, now, config)
+        assertTrue(score > 0.0 && score < config.fatigueWeight)
+        assertEquals(0.0, snapshot.penalty(1, now, config), 0.0)
+        assertEquals(score / (2 - score / config.fatigueWeight), snapshot.fatiguePenalty(1, later, config), 1e-9)
+        assertEquals(rebuilt.fatiguePenalty(1, later, config), snapshot.fatiguePenalty(1, later, config), 1e-9)
+        val skip = play(1).copy(id = "skip", startedAt = now - 5_000, listenedMs = 5_000, earlySkip = true)
+        val skipped = memory(play(1), play(2), skip)
+        assertEquals(0.0, skipped.fatiguePenalty(1, now, config), 0.0)
+        assertFalse(skipped.allowed(1, now, recycle = true))
+        val frequent = memory(*(1..50).map(::play).toTypedArray())
+        assertTrue(frequent.fatiguePenalty(1, now, config) in score..config.fatigueWeight)
+        assertThrows(IllegalArgumentException::class.java) { config.copy(fatigueFreePlays = -1) }
+        assertThrows(IllegalArgumentException::class.java) { config.copy(fatigueHalfLifeMs = 0) }
+        assertThrows(IllegalArgumentException::class.java) { config.copy(fatigueWeight = 0.5) }
+    }
+
     @Test fun weakShowOnlyAffectsThirtyMinutesAndQueueHasNoImpact() {
         val show = WaveEvent("show:once", 1, "a", null, "SHOW", now)
         val memory = waveMemory(emptyList(), listOf(show, show), links, emptyMap(), now, config)
