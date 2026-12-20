@@ -1,9 +1,9 @@
-<p align="center"><img src="screenshots/project-banner.png" width="100%" alt="NeDotify — Your music space"></p>
+<p align="center"><img src="screenshots/soneth-banner.png" width="100%" alt="Soneth — музыкальный проигрыватель"></p>
 
 <p align="center"><img src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Android 12+"></p>
-<p align="center"><img src="screenshots/icon.png" width="48" height="48" alt="Логотип NeDotify"></p>
+<p align="center"><img src="screenshots/soneth-logo.png" width="48" height="48" alt="Логотип Soneth"></p>
 
-<h1 align="center">NeDotify Android</h1>
+<h1 align="center">Soneth Android</h1>
 <p align="center">
   <b>Музыкальный проигрыватель с открытым исходным кодом для Android.</b><br>
   YouTube Music, SoundCloud и локальная медиатека.<br>
