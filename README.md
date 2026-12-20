@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
+  <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Soneth_Beta5"><img src="https://img.shields.io/badge/СКАЧАТЬ_ДЛЯ_ANDROID-8b5cf6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Скачать APK"></a>
   <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases"><img src="https://img.shields.io/badge/ВСЕ_РЕЛИЗЫ-24292f?style=for-the-badge&amp;logo=github" alt="Все релизы"></a>
 </p>
 <p align="center"><a href="#особенности">Особенности</a> • <a href="#аудиосистема">Аудиосистема</a> • <a href="#интерфейс">Интерфейс</a> • <a href="https://github.com/PoviceProgrammer/NeDotify-Android/releases">Установка</a> • <a href="#сборка">Сборка</a></p>
@@ -23,13 +23,14 @@
 
 ---
 
-## Android Beta_Version_1
+## Soneth Beta 5
 
-- Мастер преднастройки с выбором любимых артистов. Первая подборка «Для тебя» появляется даже при пустой истории.
-- Импорт коротких ссылок YouTube. Отдельное видео добавляется в плейлист из одного трека.
-- Поиск треков, артистов и альбомов по каталогу.
+- Улучшен персональный подбор «Моя волна».
+- Улучшены поиск музыки и плавность интерфейса.
+- YouTube Music загружается одновременно с поиском подходящих записей на SoundCloud и LMusic.
+- Исправлены ошибки воспроизведения и скачивания.
 
-[Описание релиза](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1)
+[Описание релиза](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Soneth_Beta5)
 
 ## Особенности
 
@@ -58,15 +59,15 @@ Media3 воспроизводит аудио из онлайн-источник�
 
 <table>
   <tr>
-    <td width="33%" align="center"><img src="screenshots/home.png" alt="Главная"><br><sub>Главная</sub></td>
-    <td width="33%" align="center"><img src="screenshots/search.png" alt="Поиск"><br><sub>Поиск</sub></td>
-    <td width="33%" align="center"><img src="screenshots/player.png" alt="Плеер"><br><sub>Плеер</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-home.png" alt="Главная"><br><sub>Главная</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-search.png" alt="Поиск"><br><sub>Поиск</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-player.png" alt="Плеер"><br><sub>Плеер</sub></td>
   </tr>
 </table>
 
 ## Установка
 
-1. Откройте [Beta_Version_1](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Beta_Version_1) и скачайте `Beta_Version_1.apk` из раздела **Assets**.
+1. Откройте [Soneth Beta 5](https://github.com/PoviceProgrammer/NeDotify-Android/releases/tag/Soneth_Beta5) и скачайте `Soneth_Beta5.apk` из раздела **Assets**.
 2. Откройте APK на Android 12 или новее и подтвердите установку.
 3. Запустите приложение и выберите любимых артистов в мастере преднастройки.
 
