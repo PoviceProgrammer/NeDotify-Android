@@ -389,8 +389,8 @@ class SearchQueryCorpusTest {
     // top1=111/113, top3=118/118, top10=118/118, empty 3/3). Thresholds sit a
     // couple of cases below the observed counts so the corpus is a regression
     // gate, not an exact snapshot. Update after re-measuring.
-    private val minGateTop1 = 109
-    private val minGateTop3 = 114
+    private val minGateTop1 = 111
+    private val minGateTop3 = 116
     private val minGateTop10 = 114
 
     @Test fun corpusIsCompleteAndContainsRequiredQueriesVerbatim() {

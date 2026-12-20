@@ -158,14 +158,15 @@ private fun MiniPlayerLayout(
     val seek = remember(now.id) { PlaybackSeekState() }
     ObservePlaybackSeek(seek, position)
     val displayPosition = rememberPlaybackDisplayPosition(
-        now.id, position, now.playing && !now.buffering && !reduced, now.playbackSpeed, now.duration, seek,
+        now.id, position, now.playing && !now.buffering, now.playbackSpeed, now.duration, seek,
     )
     val openInteraction = remember { MutableInteractionSource() }
     var menuOpen by remember(now.id) { mutableStateOf(false) }
     val gestures = LocalGestureSettings.current
     val gestureActions = playerGestureActions(now, onSwipePrevious, onNext, onToggle, onLike)
     val seekStrip = if (now.duration > 0) 16 else 0
-    val swipe = rememberActionSwipe(now.id, gestures[GestureSlot.MINI_LEFT], gestures[GestureSlot.MINI_RIGHT], gestureActions, seekStrip)
+    val swipe = rememberActionSwipe(now.id, gestures[GestureSlot.MINI_LEFT], gestures[GestureSlot.MINI_RIGHT], gestureActions,
+        seekStrip, retainOffsetOnTargetChange = true)
     val coverTaps = rememberArtworkTaps(now.id, gestureActions, onSingle = onOpen, onLongPress = { menuOpen = true })
     val progressFraction: () -> Float = {
         if (now.duration > 0) {
@@ -356,7 +357,9 @@ private fun rememberMiniArtwork(artwork: String, coverSize: Dp): MiniArtwork? {
         value = result?.let {
             withContext(Dispatchers.Default) {
                 val bitmap = it.image.toBitmap()
-                val atmosphere = CoverAtmospheres.cached(it.request.data.toString()) ?: CoverAtmospheres.fromBitmap(bitmap)
+                val key = it.request.data.toString()
+                val atmosphere = CoverAtmospheres.cached(key)
+                    ?: CoverAtmospheres.putIfAbsent(key, CoverAtmospheres.fromBitmap(bitmap))
                 MiniArtwork(bitmap, atmosphere)
             }
         }
@@ -407,16 +410,16 @@ private fun MiniTrackMenu(
     val openYouTube = rememberYouTubeTrackOpener(now.id)
     LiquidMenu(expanded, dismiss) {
         LiquidMenuHeader(now.title, now.artist, artwork = now.artwork)
-        LiquidMenuAction("Открыть плеер", { dismiss(); onOpen() }, AppIcons.Music)
+        LiquidMenuAction("Открыть плеер", { dismiss(); onOpen() }, AppIcons.Music, closeOnClick = true)
         onQueue?.let { openQueue ->
-            LiquidMenuAction("Очередь", { dismiss(); openQueue() }, AppIcons.Queue)
+            LiquidMenuAction("Очередь", { dismiss(); openQueue() }, AppIcons.Queue, closeOnClick = true)
         }
         onLike?.let { toggle ->
             LiquidMenuAction(if (favorite) "Убрать из избранного" else "В избранное",
                 { dismiss(); toggle() }, if (favorite) AppIcons.FavoriteFilled else AppIcons.Favorite)
         }
         openYouTube?.let { open ->
-            LiquidMenuAction("Открыть в YouTube", { dismiss(); open() }, AppIcons.ExternalLink)
+            LiquidMenuAction("Открыть в YouTube", { dismiss(); open() }, AppIcons.ExternalLink, closeOnClick = true)
         }
     }
 }

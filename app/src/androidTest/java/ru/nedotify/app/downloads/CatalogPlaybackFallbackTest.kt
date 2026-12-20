@@ -78,7 +78,7 @@ class CatalogPlaybackFallbackTest {
             val batches = repository.searchEverywhere("Sky High", offline = false) { 0L }.toList()
             val hits = batches.filterIsInstance<SearchBatch.Results>().flatMap { it.hits }
                 .filterIsInstance<MusicSearchHit.Recording>()
-            val itunesHit = hits.firstOrNull { it.track.id == itunesSkyHigh.id }
+            val itunesHit = hits.lastOrNull { it.track.id == itunesSkyHigh.id }
             assertNotNull("Expected iTunes track hit in searchEverywhere", itunesHit)
             assertFalse("iTunes track should be verified via SoundCloud fallback", itunesHit!!.temporaryUnverified)
             assertTrue("Search probing must not persist tracks in Room", repository.dao.allTracks().isEmpty())
@@ -96,7 +96,7 @@ class CatalogPlaybackFallbackTest {
                 withRepository(network) { repository ->
                     val batches = repository.searchEverywhere("Sky High Elektronomia", offline = false) { 0L }.toList()
                     val hit = batches.filterIsInstance<SearchBatch.Results>().flatMap { it.hits }
-                        .filterIsInstance<MusicSearchHit.Recording>().single()
+                        .filterIsInstance<MusicSearchHit.Recording>().last()
                     assertEquals("youtube:TW9d8vYrVFQ", hit.track.id)
                     assertEquals(!soundCloudAvailable, hit.temporaryUnverified)
                     assertFalse(SearchBatch.Unavailable in batches)
@@ -193,10 +193,16 @@ class CatalogPlaybackFallbackTest {
     ): MusicNetwork = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val bodyText = request.body?.let { body -> Buffer().apply { body.writeTo(this) }.readUtf8() }.orEmpty()
+        if (request.url.host == "cf-media.sndcdn.com") {
+            return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("Fixture").body(byteArrayOf(73, 68, 51, 0, 0, 0, 0, 0, 0, 0)
+                    .toResponseBody("audio/mpeg".toMediaType())).build()
+        }
         val responseBody = when (request.url.host to request.url.encodedPath) {
             "itunes.apple.com" to "/search" -> if (includeSearchCatalogs) """
                 {"results":[{"trackId":52,"trackName":"Sky High","artistName":"Elektronomia","collectionName":"Single","trackTimeMillis":236000,"artworkUrl100":"https://is1-ssl.mzstatic.com/100x100bb.jpg"}]}
             """.trimIndent() else """{"results":[]}"""
+            "api.deezer.com" to "/search/playlist",
             "api.deezer.com" to "/search/track" -> """{"data":[]}"""
             "rus.hitmos.fm" to "/search", "lmusic.kz" to "/search" -> "<html></html>"
             "music.youtube.com" to "/youtubei/v1/search" -> {

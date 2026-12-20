@@ -1,7 +1,5 @@
 package ru.nedotify.app.downloads
 
-import androidx.media3.datasource.HttpDataSource
-import ru.nedotify.app.data.MediaAccessFailure
 import ru.nedotify.app.data.SourceConnectionFailure
 import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
@@ -190,9 +188,7 @@ fun downloadRetry(error: Throwable, attempt: Int, status: Int?): Boolean {
         return false
     val chain = generateSequence(error) { it.cause }.take(12).toList()
     if (chain.any { it is DeterministicAudioDefect }) return false
-    if (status == 401 || status == 403) return chain.any {
-        it is MediaAccessFailure || it is HttpDataSource.InvalidResponseCodeException
-    }
+    if (status == 401 || status == 403) return isMediaAccessFailure(error)
     if (error is InvalidDownloadedAudio) return true
     val source = chain.filterIsInstance<SourceFailure>().firstOrNull()
     return when {

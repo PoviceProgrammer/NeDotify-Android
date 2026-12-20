@@ -102,7 +102,7 @@ class SearchRankingInvariantsTest {
         assertEquals(hits, mutableInput)
     }
 
-    @Test fun exactScoreTiesMayFollowInputOrder_setLevelProperty() {
+    @Test fun exactScoreTiesAreIndependentOfInputOrder() {
         // Observed on the current ranker: two recordings with the same exact
         // title score, same source, same reliability and zero popularity keep
         // input order (the sort is stable and no comparator key separates
@@ -119,8 +119,39 @@ class SearchRankingInvariantsTest {
         println("INVARIANT tie order forward=$forward reversed=$reversed (both exact-score ties)")
         assertEquals(setOf("tie-a", "tie-b"), forward.toSet())
         assertEquals(setOf("tie-a", "tie-b"), reversed.toSet())
+        assertEquals(forward, reversed)
         // Re-ranking is still a fixed point for a fixed input order.
         assertEquals(forward, ids(ranker.rank(ranker.rank(listOf(a, b)))))
+    }
+
+    @Test fun verifiedAudioWinsOverTechnicalTitleCatalogueDuplicates() {
+        val metadata = recording(
+            "deezer:listing", "Blue Hour", "Aurora", source = "deezer", sourceId = "listing",
+        ).copy(temporaryUnverified = true)
+        val video = recording(
+            "youtube:video", "Blue Hour (Official Video) [4K]", "AuroraVEVO",
+            source = "youtube", sourceId = "video", cataloguePlayable = true,
+        )
+        val ranker = SmartSearchRanker("Blue Hour Aurora")
+        for (candidates in listOf(listOf(metadata, video), listOf(video, metadata))) {
+            assertEquals(video, ranker.rank(candidates).single())
+            val group = ranker.recordingGroups(candidates).single()
+            assertEquals(video, group.representative)
+            assertEquals(setOf(metadata, video), group.members.toSet())
+        }
+    }
+
+    @Test fun longerClipsAndAlternateEditionsRemainDistinctGroups() {
+        val studio = recording("studio", "Blue Hour", "Aurora", source = "soundcloud")
+        val video = recording("video", "Blue Hour (Official Video)", "Aurora - Topic",
+            durationMs = 230_000, source = "youtube")
+        val remix = recording("remix", "Blue Hour (Radio Edit)", "Aurora")
+        val extended = recording("extended", "Blue Hour (Extended Mix)", "Aurora")
+        val cover = recording("cover", "Blue Hour", "Other Artist")
+        val ranker = SmartSearchRanker("Blue Hour")
+        val candidates = listOf(studio, video, remix, extended, cover)
+        assertEquals(5, ranker.recordingGroups(candidates).size)
+        assertEquals(5, ranker.rank(candidates).size)
     }
 
     // ------------------------------------------------------------ dedup
@@ -410,5 +441,15 @@ class SearchRankingInvariantsTest {
         assertEquals(setOf("blinding-original"), topOnes["Blinding Lights"])
         assertEquals(setOf("gruppa"), topOnes["Кино Группа крови"])
         assertEquals(setOf("miyagi"), topOnes["miyagi"])
+    }
+
+    @Test fun conflictingRecordingIdentifiersDoNotCollapseEvenWithIdenticalMetadata() {
+        val first = recording("sc:one", "Blue Hour", "Aurora", source = "soundcloud")
+            .copy(recordingIds = SearchRecordingIds("USABC2600001"))
+        val second = recording("yt:two", "Blue Hour", "Aurora", source = "youtube")
+            .copy(recordingIds = SearchRecordingIds("USABC2600002"))
+        val ranker = SmartSearchRanker("Blue Hour Aurora")
+        assertEquals(2, ranker.recordingGroups(listOf(first, second)).size)
+        assertEquals(1, ranker.recordingGroups(listOf(first, second.copy(recordingIds = first.recordingIds))).size)
     }
 }

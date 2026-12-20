@@ -1,7 +1,7 @@
 ﻿{
     "scope":  "source-gate-only",
     "separate_apk_evidence":  "review/implementation/APK.json",
-    "generated_utc":  "2026-12-16T18:33:47.9857343Z",
+    "generated_utc":  "2026-12-17T10:54:49.0531024Z",
     "source":  [
                    "app/build/test-results/testDebugUnitTest/*.xml (JUnit XML of :app:testDebugUnitTest)",
                    "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt (:app:lintDebug)",
@@ -9,15 +9,15 @@
                ],
     "freshness":  {
                       "newest_source":  "PORTING_STATUS.md",
-                      "newest_source_utc":  "2026-12-16T18:18:33.6265084Z",
-                      "junit_xml_utc":  "2026-12-16T18:23:54.2842914Z",
-                      "lint_report_utc":  "2026-12-16T18:31:12.8686660Z",
+                      "newest_source_utc":  "2026-12-17T10:47:11.1128759Z",
+                      "junit_xml_utc":  "2026-12-17T10:51:18.4256369Z",
+                      "lint_report_utc":  "2026-12-17T10:53:20.6723373Z",
                       "newer_than_every_source":  true
                   },
     "build_evidence":  {
                            "schemaVersion":  1,
-                           "startedUtc":  "2026-12-16T18:18:38.6954215Z",
-                           "finishedUtc":  "2026-12-16T18:31:22.0650621Z",
+                           "startedUtc":  "2026-12-17T10:47:16.5215731Z",
+                           "finishedUtc":  "2026-12-17T10:53:23.3373617Z",
                            "tasks":  [
                                          ":app:compileDebugKotlin",
                                          ":app:compileReleaseKotlin",
@@ -26,7 +26,7 @@
                                          ":app:compileDebugAndroidTestKotlin"
                                      ],
                            "exitCode":  0,
-                           "sourceDigest":  "991960ac56c97d2a308d66d2b337b504ba9e9792b2677f080f101ecdbae390c3",
+                           "sourceDigest":  "e40a0b481dbd353f7faf509c5602581bd84b7c419d06984a2232ab842b1df19e",
                            "sourceUnchanged":  true,
                            "failure":  null,
                            "apkPackaging":  "NOT_RUN",
@@ -1109,7 +1109,7 @@
                                "UseOfNonLambdaOffsetOverload":  1
                            },
                  "report":  "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt",
-                 "generated_utc":  "2026-12-16T18:31:12.8686660Z",
+                 "generated_utc":  "2026-12-17T10:53:20.6723373Z",
                  "findings":  [
                                   {
                                       "file":  "app/src/main/AndroidManifest.xml",
@@ -1143,13 +1143,13 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/AppearanceScreen.kt",
-                                      "line":  439,
+                                      "line":  452,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/AppearanceScreen.kt",
-                                      "line":  528,
+                                      "line":  541,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
@@ -1167,13 +1167,13 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/FullPlayerControls.kt",
-                                      "line":  305,
+                                      "line":  306,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/FullPlayerControls.kt",
-                                      "line":  305,
+                                      "line":  306,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
@@ -1191,7 +1191,7 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/MusicApp.kt",
-                                      "line":  65,
+                                      "line":  66,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
@@ -1252,7 +1252,7 @@
                         },
     "snapshot":  {
                      "files":  709,
-                     "manifest_sha256":  "aa31b1ff5409c029b5a3174070631824a9c039067793f73357058b76d9b27358",
+                     "manifest_sha256":  "caab25cc0c8517dac106a176366acb7852ec5794c1ef311e890ecbd583f32ed9",
                      "new":  [
 
                              ],

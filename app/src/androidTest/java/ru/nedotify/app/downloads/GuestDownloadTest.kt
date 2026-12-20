@@ -205,7 +205,7 @@ class GuestDownloadTest {
                     else -> error("Unexpected recording")
                 }
             }
-            assertEquals(listOf("fixture.mp3", "fixture.m3u8", "second.mp3"),
+            assertEquals(listOf("fixture.m3u8", "fixture.mp3", "second.mp3"),
                 attempted.map { it.substringAfterLast('/') })
             assertEquals("https://cf-media.sndcdn.com/second.mp3", result.url)
             assertEquals("43", repository.dao.providerMappings(skyHigh.id).single().sourceId)
@@ -233,10 +233,15 @@ class GuestDownloadTest {
     @Test fun throttledSoundCloudTransferLeavesTheWarmYoutubeCandidateAvailable() = runBlocking {
         for (code in listOf(429, 503)) {
             val hlsRequests = AtomicInteger()
+            val progressiveRequests = AtomicInteger()
             val network = fakeNetwork("Sky High", AtomicInteger(), publicYouTubeAudio = true) { request ->
                 when (request.url.encodedPath) {
                     "/tracks/42" -> 200 to twoSoundCloudRenditions
                     "/hls" -> (200 to hlsUrlResponse).also { hlsRequests.incrementAndGet() }
+                    "/audio" -> {
+                        progressiveRequests.incrementAndGet()
+                        null
+                    }
                     else -> null
                 }
             }
@@ -253,7 +258,8 @@ class GuestDownloadTest {
                 }
                 assertEquals(youtube, result)
                 assertEquals(listOf("soundcloud", "youtube"), origins)
-                assertEquals(0, hlsRequests.get())
+                assertEquals(1, hlsRequests.get())
+                assertEquals(0, progressiveRequests.get())
             }
         }
     }

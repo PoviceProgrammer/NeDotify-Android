@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import ru.nedotify.app.data.PlaylistWithCount
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.downloads.canScheduleDownload
@@ -54,7 +56,11 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     val downloads=if(filter=="downloads")downloadsModel.downloads.collectAsStateWithLifecycle().value else emptyList()
     val downloadStates by downloadsModel.downloadStates.collectAsStateWithLifecycle()
     val sort by model.sort.collectAsStateWithLifecycle()
-    val now by playback.playback.collectAsStateWithLifecycle()
+    val now by remember(playback) {
+        playback.playback.map { current ->
+            NowPlaying(id = current.id, artwork = current.artwork, playing = current.playing, shuffle = current.shuffle)
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(NowPlaying())
     val playingTrackId: () -> String? = { playback.snapshotForScroll()?.id }
     val smartPlaylists by model.discovery.smartPlaylists.collectAsStateWithLifecycle()
     val modelSmartId by model.discovery.selectedSmartId.collectAsStateWithLifecycle()

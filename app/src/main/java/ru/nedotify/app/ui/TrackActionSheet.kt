@@ -43,10 +43,12 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +65,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import ru.nedotify.app.ui.style.BrandedMotion
 
 internal data class TrackActions(
@@ -95,7 +98,14 @@ internal fun TrackActionSheet(
     val hasTrack = now.id.isNotBlank()
     val context = LocalContext.current
     var timerOpen by remember { mutableStateOf(false) }
+    var pendingAction by remember(visibility) { mutableStateOf<(() -> Unit)?>(null) }
     val dismiss = { visibility.targetState = false }
+    LaunchedEffect(visibility, pendingAction, reduced) {
+        val action = pendingAction ?: return@LaunchedEffect
+        if (!reduced) snapshotFlow { visibility.isIdle && !visibility.currentState }.first { it }
+        pendingAction = null
+        action()
+    }
     AnimatedVisibility(visibility, Modifier.fillMaxSize(), enter = EnterTransition.None, exit = ExitTransition.None) {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Box(
@@ -136,10 +146,10 @@ internal fun TrackActionSheet(
                     }
                 }
                 val enabled = visibility.targetState
-                fun afterDismiss(action: () -> Unit): () -> Unit = {
+                fun afterDismiss(waitForExit: Boolean = true, action: () -> Unit): () -> Unit = {
                     if (visibility.targetState) {
                         dismiss()
-                        action()
+                        if (waitForExit && !reduced) pendingAction = action else action()
                     }
                 }
                 if (actions.onFavorite != null || actions.onAddToPlaylist != null || actions.onShare != null) {
@@ -149,7 +159,7 @@ internal fun TrackActionSheet(
                             TrackSheetAction(
                                 if (actions.favorite) "Убрать из избранного" else "В избранное",
                                 if (actions.favorite) AppIcons.FavoriteFilled else AppIcons.Favorite,
-                                afterDismiss { actions.onFavorite?.invoke() }, Modifier.weight(1f),
+                                afterDismiss(false) { actions.onFavorite?.invoke() }, Modifier.weight(1f),
                                 enabled && actions.onFavorite != null, iconOnly = true,
                             )
                             TrackSheetAction("Добавить в плейлист", AppIcons.Plus,
@@ -164,13 +174,13 @@ internal fun TrackActionSheet(
                 item("actions") {
                     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                         actions.onDislike?.let {
-                            TrackSheetAction("Не интересно", LiquidIcons.Dislike, afterDismiss(it), enabled = enabled)
+                            TrackSheetAction("Не интересно", LiquidIcons.Dislike, afterDismiss(false, it), enabled = enabled)
                         }
                         actions.onArtist?.let {
-                            TrackSheetAction("Перейти к артисту", AppIcons.Person, afterDismiss(it), enabled = enabled, detail = now.artist)
+                            TrackSheetAction("Перейти к артисту", AppIcons.Person, afterDismiss(action = it), enabled = enabled, detail = now.artist)
                         }
                         actions.onDownload?.let {
-                            TrackSheetAction("Скачать", AppIcons.Download, afterDismiss(it), enabled = enabled)
+                            TrackSheetAction("Скачать", AppIcons.Download, afterDismiss(false, it), enabled = enabled)
                         }
                         TrackSheetAction("Устройства", Icons.Outlined.Tv, afterDismiss {
                             val opened = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
@@ -186,25 +196,25 @@ internal fun TrackActionSheet(
                         TrackSheetAction("Таймер сна", Icons.Outlined.NightsStay, afterDismiss { timerOpen = true },
                             enabled = enabled, showChevron = true)
                         onOpenYouTube?.let {
-                            TrackSheetAction("Открыть в YouTube", AppIcons.ExternalLink, afterDismiss(it), enabled = enabled)
+                            TrackSheetAction("Открыть в YouTube", AppIcons.ExternalLink, afterDismiss(action = it), enabled = enabled)
                         }
                         onRetryLyrics?.let {
-                            TrackSheetAction("Повторить поиск текста", AppIcons.Refresh, afterDismiss(it),
+                            TrackSheetAction("Повторить поиск текста", AppIcons.Refresh, afterDismiss(false, it),
                                 enabled = enabled && hasTrack && !lyricsLoading)
                         }
-                        TrackSheetAction("Перемешивание", LiquidIcons.Shuffle, afterDismiss(onShuffle),
+                        TrackSheetAction("Перемешивание", LiquidIcons.Shuffle, afterDismiss(false, onShuffle),
                             enabled = enabled && hasTrack, selected = now.shuffle)
                         val repeatLabel = when (now.repeat) {
                             1 -> "Повтор одного трека"
                             2 -> "Повтор всей очереди"
                             else -> "Повтор выключен"
                         }
-                        TrackSheetAction(repeatLabel, LiquidIcons.Repeat, afterDismiss(onRepeat),
+                        TrackSheetAction(repeatLabel, LiquidIcons.Repeat, afterDismiss(false, onRepeat),
                             enabled = enabled && hasTrack, selected = now.repeat != 0)
                         onPlayerSettings?.let {
-                            TrackSheetAction("Настройки плеера", LiquidIcons.ProfileAppearance, afterDismiss(it), enabled = enabled, showChevron = true)
+                            TrackSheetAction("Настройки плеера", LiquidIcons.ProfileAppearance, afterDismiss(action = it), enabled = enabled, showChevron = true)
                         }
-                        TrackSheetAction("Свернуть плеер", LiquidIcons.Close, afterDismiss(onClosePlayer), enabled = enabled)
+                        TrackSheetAction("Свернуть плеер", LiquidIcons.Close, afterDismiss(action = onClosePlayer), enabled = enabled)
                     }
                 }
             }

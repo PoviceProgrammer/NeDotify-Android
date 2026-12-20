@@ -59,7 +59,8 @@ internal object CatalogVersionTags {
 /** A catalog entry is not audio. Only a separately identified, sufficiently close provider track is playable. */
 object CatalogMatcher {
     private val releaseCredit = Regex("(?i)\\s+\\[NCS Release]\\s*$")
-    private val bracketedDecoration=Regex("(?i)\\s*[\\[(](?:official(?:\\s+(?:audio|video|music video))?|lyrics?|visuali[sz]er|hd|hq|4k)[\\])]\\s*$")
+    private const val DECORATION = "(?:official(?:\\s+(?:audio|video|music video))?|lyrics?(?:\\s+video)?|visuali[sz]er|hd|hq|4k)"
+    private val bracketedDecoration=Regex("(?i)\\s*[\\[(]$DECORATION(?:[\\s,|/]+$DECORATION)*[\\])]\\s*$")
     private const val VIDEO_SUFFIX = "(?:official\\s+(?:audio|video|music video)|lyric\\s+video|visuali[sz]er)\\s*$"
     private val technicalSuffix=Regex("(?i)(?:\\s*[-|–—]\\s*|\\s+)$VIDEO_SUFFIX")
     private val explicitTechnicalSuffix=Regex("(?i)\\s*[-|–—]\\s*$VIDEO_SUFFIX")
@@ -84,6 +85,9 @@ object CatalogMatcher {
 
     internal fun cleanRecordingTitle(raw: String): String =
         withoutDecoration(releaseCredit.replace(raw, "")).trim()
+    private val artistChannelSuffix = Regex("(?i:\\s+-\\s+topic|\\s+vevo)$|VEVO$")
+    internal fun cleanArtistCredit(raw: String): String =
+        artistChannelSuffix.replace(raw.trim(), "").trim().ifBlank { raw.trim() }
     private fun normalize(raw:String):String=Normalizer.normalize(raw,Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё','е')
         .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
     private fun withoutDecoration(raw: String, suffix: Regex = technicalSuffix): String {
@@ -184,12 +188,15 @@ object CatalogMatcher {
         val fullTitle = normalize(releaseCredit.replace(metadata.title, ""))
         val undecoratedTitle = withoutDecoration(releaseCredit.replace(metadata.title, ""), explicitTechnicalSuffix)
         val normalizedUndecoratedTitle = normalize(undecoratedTitle)
-        val artist = artistNames(metadata.artists).sortedByDescending(String::length)
+        val artist = artistNames(if (metadata.provider == "youtube") metadata.artists.map(::cleanArtistCredit)
+            else metadata.artists).sortedByDescending(String::length)
         return candidates.asSequence().filter {it.source in setOf("soundcloud","youtube","lmusic") && it.id=="${it.source}:${it.sourceId}"}.mapNotNull {track->
             val rawCandidate = releaseCredit.replace(track.title, "")
             val undecoratedCandidate = withoutDecoration(rawCandidate)
             // YouTube commonly includes the artist in the title; never use the uploader alone as identity.
-            val candidateArtists = artistNames(listOf(track.artist))
+            val candidateArtists = artistNames(listOf(
+                if (track.source == "youtube") cleanArtistCredit(track.artist) else track.artist,
+            ))
             val baseAuthor = artist.maxOfOrNull { credit ->
                 candidateArtists.maxOfOrNull { similarity(credit, it) } ?: 0.0
             } ?: 0.0
@@ -217,6 +224,11 @@ object CatalogMatcher {
             }
             fun score(title: String, candidate: CandidateTitle, exactRaw: Boolean): CatalogMatch? {
                 if (exactRaw && candidate.normalized != fullTitle) return null
+                // A channel attributed to a different Topic/VEVO artist is
+                // conflicting credit evidence even if it embeds our artist's
+                // name in a title.
+                if (track.source == "youtube" && candidate.embeddedArtistMatched &&
+                    cleanArtistCredit(track.artist) != track.artist.trim() && baseAuthor < .70) return null
                 val author = if (candidate.embeddedArtistMatched) 1.0 else baseAuthor
                 val name = similarity(title, candidate.normalized)
                 val differentVersion = versions.any { tags -> hasVersion(title, tags) != hasVersion(candidate.normalized, tags) }

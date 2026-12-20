@@ -31,6 +31,7 @@ internal class ProgressiveDownloadHttp(
     private val saveValidator: (String?) -> Unit,
     private val requireRestart: () -> Unit,
     private val continuations: Call.Factory,
+    private val rangeChunkBytes: Long? = null,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -38,7 +39,8 @@ internal class ProgressiveDownloadHttp(
         val start = requested?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         val end = requested?.groupValues?.get(2)?.toLongOrNull()
         val saved = validator().takeIf { start > 0 }
-        val response = chain.proceed(request.withValidator(saved))
+        val requestEnd = chunkEnd(start, end)
+        val response = chain.proceed(rangeRequest(request, start, requestEnd).withValidator(saved))
         try {
             if (start > 0 && (response.code == HTTP_OK || response.code == 416)) changed()
             if (response.isSuccessful) checkContentTypeAudio(response)
@@ -47,7 +49,7 @@ internal class ProgressiveDownloadHttp(
                 return response
             }
 
-            val range = readRange(response, start, end)
+            val range = readRange(response, start, requestEnd)
             if (start > 0) checkValidator(response.headers, saved, requireSaved = true)
             val current = saved ?: responseValidator(response.headers)
             if (start == 0L) saveValidator(current)
@@ -63,6 +65,19 @@ internal class ProgressiveDownloadHttp(
             throw error
         }
     }
+
+    private fun chunkEnd(start: Long, end: Long?): Long? {
+        val chunk = rangeChunkBytes ?: return end
+        val limit = start + (chunk - 1).coerceAtMost(Long.MAX_VALUE - start)
+        return minOf(end ?: Long.MAX_VALUE, limit)
+    }
+
+    private fun rangeRequest(request: Request, start: Long, end: Long?): Request =
+        if (rangeChunkBytes == null) request
+        else request.newBuilder()
+            .header("Range", "bytes=$start-${end ?: ""}")
+            .header("Accept-Encoding", "identity")
+            .build()
 
     private fun joinRanges(
         parent: Call,
@@ -126,8 +141,10 @@ internal class ProgressiveDownloadHttp(
                     if (parent.isCanceled() || Thread.currentThread().isInterrupted) {
                         throw InterruptedIOException("Загрузка прервана")
                     }
-                    val next = request.newBuilder().header("Range", "bytes=$currentPosition-${end ?: ""}").build()
-                    nextRequest = next.withValidator(saved)
+                    val nextEnd = if (rangeChunkBytes == null) end
+                        else chunkEnd(currentPosition, listOfNotNull(end, currentTotal?.minus(1)).minOrNull())
+                    val next = request.newBuilder().header("Range", "bytes=$currentPosition-${nextEnd ?: ""}").build()
+                    nextRequest = rangeRequest(next, currentPosition, nextEnd).withValidator(saved)
                 }
                 oldResponse.close()
                 val call = continuations.newCall(nextRequest)
@@ -168,7 +185,9 @@ internal class ProgressiveDownloadHttp(
                     if (nextResponse.code != HTTP_PARTIAL) changed()
                     checkContentTypeAudio(nextResponse)
                     checkValidator(nextResponse.headers, saved, requireSaved = saved != null, sessionEtag = sessionEtag)
-                    val nextRange = readRange(nextResponse, currentPosition, end)
+                    val requestedEnd = nextRequest.header("Range")?.let(byteRange::matchEntire)
+                        ?.groupValues?.get(2)?.toLongOrNull()
+                    val nextRange = readRange(nextResponse, currentPosition, requestedEnd)
                     val nextTotal = nextRange.total
                     if (currentTotal != null && (nextRange.last >= currentTotal || nextTotal != null && currentTotal != nextTotal)) {
                         changed()

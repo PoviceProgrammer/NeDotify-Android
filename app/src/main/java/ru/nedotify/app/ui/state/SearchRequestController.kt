@@ -14,6 +14,10 @@ import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.SmartSearchRanker
 import ru.nedotify.app.data.mergeArtistVerdicts
 import ru.nedotify.app.data.searchSection
+import ru.nedotify.app.data.searchIdentity
+import ru.nedotify.app.data.mergeSearchHit
+import ru.nedotify.app.data.SearchAvailability
+import ru.nedotify.app.data.SearchSourcePolicy
 import ru.nedotify.app.ui.SearchState
 
 /** Keeps the query and completed results across navigation within the search stack. */
@@ -30,6 +34,7 @@ internal class SearchRequestController(
     private val fetchLocal: (suspend (String, Boolean, Boolean) -> List<MusicSearchHit>)? = null,
     private val fetchLyrics: ((String, Boolean) -> Flow<SearchBatch>)? = null,
     private val libraryDebounceMs: Long = 400,
+    private val providerChanges: Flow<Unit> = emptyFlow(),
 ) {
     val query = savedState.getStateFlow("query", "")
     val lyricsOnly = if (fetchLyrics == null) MutableStateFlow(false).asStateFlow()
@@ -49,8 +54,9 @@ internal class SearchRequestController(
         val consumed = mutableSetOf<SearchCursor>()
         var localVersion = 0L
         var remoteFailed = false
+        var ranked = emptyList<MusicSearchHit>()
     }
-    private val completed = LruCache<Request, Cached>(6)
+    private val completed = LruCache<Request, Cached>(12)
     private var active = false
     private var offlineNow = false
     private var generation = 0L
@@ -62,6 +68,12 @@ internal class SearchRequestController(
     private var localRefresh: Job? = null
 
     init {
+        scope.launch {
+            providerChanges.collect {
+                completed.evictAll()
+                if (active) request(immediate = true, retry = true)
+            }
+        }
         scope.launch {
             offline.distinctUntilChanged().collect { value ->
                 if (offlineNow != value) {
@@ -90,6 +102,10 @@ internal class SearchRequestController(
                         if (session !== current) return@launch
                         current.localVersion++
                         current.local = hits
+                        current.cursors.removeAll { it.provider == "local" }
+                        current.consumed.removeAll { it.provider == "local" }
+                        if (hits.filterIsInstance<MusicSearchHit.Recording>().size >= 24)
+                            current.cursors.add(SearchCursor("local", current.request.query, null, "24"))
                         publishRows(current)
                         if (!current.state.busy) cache(current)
                     } catch (cancelled: CancellationException) {
@@ -212,12 +228,20 @@ internal class SearchRequestController(
                         val hitsChanged = if (batch.local) {
                             if (localVersion == current.localVersion) {
                                 val hadLocal = current.local.isNotEmpty()
-                                current.local = batch.hits
+                                current.local = if (append || batch.localAppend || current.local.isNotEmpty())
+                                    (current.local + batch.hits).groupBy { it.searchIdentity() }.values.map { same ->
+                                        same.reduce { prior, fresh -> mergeSearchHit(prior, fresh) }
+                                    }
+                                else batch.hits
                                 batch.hits.isNotEmpty() || hadLocal
                             } else false
                         } else {
-                            current.remote.addAll(batch.hits)
-                            batch.hits.isNotEmpty()
+                            current.remote.removeAll { it.searchIdentity() in batch.removed }
+                            for (hit in batch.hits) {
+                                val index = current.remote.indexOfFirst { it.searchIdentity() == hit.searchIdentity() }
+                                if (index >= 0) current.remote[index] = mergeSearchHit(current.remote[index], hit) else current.remote.add(hit)
+                            }
+                            batch.hits.isNotEmpty() || batch.removed.isNotEmpty()
                         }
                         if (!current.request.originalOnly && batch.suggestedQuery != null) {
                             update(current, current.state.copy(suggestedQuery = batch.suggestedQuery))
@@ -235,7 +259,7 @@ internal class SearchRequestController(
             currentCoroutineContext().ensureActive()
             if (token == generation) {
                 val settled = current.state.copy(busy = false,
-                    hits = if (current.local.isEmpty() && current.remote.isEmpty()) emptyList() else current.state.hits)
+                    hits = if (current.local.isEmpty() && current.remote.isEmpty()) emptyList() else current.ranked)
                 val result = when {
                     unavailable && settled.hits.isEmpty() && !append -> settled.copy(error = "Некоторые источники не ответили. Повторите поиск.")
                     unavailable && append -> settled.copy(warning = "Не все источники загрузили следующую страницу.")
@@ -279,10 +303,15 @@ internal class SearchRequestController(
         }
         currentCoroutineContext().ensureActive()
         if (session === current && version == rankingVersion) {
+            val previous = current.ranked
+            current.ranked = rows
+            val stable = if (current.state.busy && !current.request.lyricsOnly && previous.isNotEmpty()) {
+                stabilizeSearchRows(current.ranker, current.state.hits, rows)
+            } else rows
             update(
                 current,
                 current.state.copy(
-                    hits = rows,
+                    hits = stable,
                     error = current.state.error.takeIf { rows.isEmpty() },
                     excludedBestArtistKeys = excludedArtists,
                 ),
@@ -297,8 +326,32 @@ internal class SearchRequestController(
 
     private fun cache(current: Session) {
         if (!current.remoteFailed && current.state.error == null && current.state.warning == null &&
-            current.state.hits.none { (it as? MusicSearchHit.Recording)?.temporaryUnverified == true }) {
+            current.state.hits.none { (it as? MusicSearchHit.Recording)?.let { row -> row.temporaryUnverified || row.availability in setOf(SearchAvailability.LOCAL_VERIFIED, SearchAvailability.STREAM_VERIFIED) || SearchSourcePolicy.localOnly(row.track.source) } == true }) {
             completed.put(current.request, Cached(current))
         } else completed.remove(current.request)
     }
+}
+
+private fun stabilizeSearchRows(
+    ranker: SmartSearchRanker, previous: List<MusicSearchHit>, ranked: List<MusicSearchHit>,
+): List<MusicSearchHit> {
+    val result = ranked.toMutableList()
+    for (index in 0 until minOf(3, previous.size, result.size)) {
+        val old = previous[index]
+        val position = result.indexOfFirst { it.searchIdentity() == old.searchIdentity() }
+        if (position <= index) continue
+        val candidate = result[position]
+        val leader = result[index]
+        val candidateTrack = candidate as? MusicSearchHit.Recording
+        val leaderTrack = leader as? MusicSearchHit.Recording
+        if (candidateTrack?.availability == SearchAvailability.UNAVAILABLE) continue
+        if (leaderTrack?.availability == SearchAvailability.STREAM_VERIFIED &&
+            candidateTrack?.availability != SearchAvailability.STREAM_VERIFIED) continue
+        val difference = ranker.score(leader) - ranker.score(candidate)
+        if (difference in 0..24 && (ranker.score(leader) < 1000 || difference == 0) && leader.section == candidate.section) {
+            result.removeAt(position)
+            result.add(index, candidate)
+        }
+    }
+    return result
 }

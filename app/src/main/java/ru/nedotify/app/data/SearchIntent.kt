@@ -105,6 +105,20 @@ internal data class SearchIntent(
 
         private val playlistCues = listOf("playlist", "плейлист")
         private val albumCues = listOf("album", "альбом")
+        private val lyricConnectors = setOf(
+            "i", "you", "we", "youre", "your", "me", "my", "our", "the", "a", "to", "of", "in", "on",
+            "when", "where", "but", "and", "under", "beneath", "above", "back", "with", "for", "from",
+            "я", "ты", "мы", "тебя", "меня", "твой", "моя", "тебе", "свой", "снова", "когда",
+            "где", "как", "не", "и", "но", "на", "в", "у", "под", "над", "из", "с",
+        )
+
+        /** Automatic text search needs sentence-like evidence and no strong
+         *  metadata match. The explicit lyrics category is independent. */
+        fun shouldSearchLyrics(query: String, strongMetadata: Boolean): Boolean {
+            if (strongMetadata || detect(query).kind != IntentKind.LYRIC_FRAGMENT) return false
+            val words = profileOf(query).words
+            return words.size >= 5 && words.count { it in lyricConnectors } >= 2
+        }
 
         private data class VersionRequest(val label: String, val tags: List<String>, val position: Int)
 
@@ -237,6 +251,22 @@ internal data class SearchIntent(
                     kind, confidence.coerceIn(0.0, 1.0), version?.label ?: base.requestedVersion,
                     (base.signals + extra.toList()).distinct(), evidenceHit,
                 )
+
+            // An album name can itself contain an album cue. A query covering
+            // all three distinct metadata fields still specifies a recording.
+            val completeRecording = groups.firstOrNull { group ->
+                val track = group.representative.track
+                val q = profileOf(query).words.toSet()
+                val title = profileOf(CatalogMatcher.cleanRecordingTitle(track.title)).words.toSet()
+                val artist = profileOf(track.artist).words.toSet()
+                val album = profileOf(track.album).words.toSet()
+                group.maxScore >= 900 && title.isNotEmpty() && artist.isNotEmpty() && album.isNotEmpty() &&
+                    (title - artist - album).isNotEmpty() && (album - title - artist).isNotEmpty() &&
+                    q == title + artist + album
+            }
+            if (completeRecording != null && version == null) {
+                return result(IntentKind.TRACK_BY_ARTIST, 0.96, completeRecording.representative, "complete-recording-metadata")
+            }
 
             // Explicit entity cues with an exact entity hit are the clearest
             // intent — unless the cue word is part of a track title that also
@@ -425,7 +455,9 @@ internal data class SearchIntent(
                     .thenByDescending { it.entry.key in availableArtistKeys }
                     .thenByDescending { it.verified }
                     .thenByDescending { it.recordingCorroborated }
-                    .thenByDescending { it.distinctRecordings },
+                    .thenByDescending { it.distinctRecordings }
+                    .thenBy { it.entry.key.source }
+                    .thenBy { it.entry.key.id },
             )
         }
 

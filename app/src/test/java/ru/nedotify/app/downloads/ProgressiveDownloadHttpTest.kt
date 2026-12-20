@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
 
 class ProgressiveDownloadHttpTest {
@@ -123,6 +124,42 @@ class ProgressiveDownloadHttpTest {
             assertThrows(DeterministicAudioDefect::class.java) { read(server) }
         }
     }
+
+    @Test fun `bounded transport exposes the entire logical file to the downloader`() = MockWebServer().use { server ->
+        val ranged = boundedClient()
+        server.enqueue(partial("bytes 0-2/8", "abc"))
+        server.enqueue(partial("bytes 3-5/8", "def"))
+        server.enqueue(partial("bytes 6-7/8", "gh"))
+        ranged.newCall(Request.Builder().url(server.url("/audio")).build()).execute().use {
+            assertEquals(8L, it.body!!.contentLength())
+            assertEquals("bytes 0-7/8", it.header("Content-Range"))
+            assertEquals("abcdefgh", it.body!!.string())
+        }
+        assertEquals(listOf("bytes=0-2", "bytes=3-5", "bytes=6-7"),
+            List(3) { server.takeRequest().getHeader("Range") })
+        assertFalse(restart)
+    }
+
+    @Test fun `bounded transport resumes a verified prefix and stops at access denial`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        val ranged = boundedClient()
+        server.enqueue(partial("bytes 2-4/7", "cde").setHeader("ETag", validator!!))
+        server.enqueue(MockResponse().setResponseCode(403))
+        val request = Request.Builder().url(server.url("/audio")).header("Range", "bytes=2-").build()
+        assertThrows(SourceFailure::class.java) {
+            ranged.newCall(request).execute().use { it.body!!.string() }
+        }
+        assertEquals("bytes=2-4", server.takeRequest().getHeader("Range"))
+        val next = server.takeRequest()
+        assertEquals("bytes=5-6", next.getHeader("Range"))
+        assertEquals(validator, next.getHeader("If-Range"))
+        assertEquals(2, server.requestCount)
+        assertFalse(restart)
+    }
+
+    private fun boundedClient() = OkHttpClient.Builder().addInterceptor(
+        ProgressiveDownloadHttp({ validator }, { validator = it }, { restart = true }, OkHttpClient(), 3L)
+    ).build()
 
     private fun partial(range: String, body: String) =
         MockResponse().setResponseCode(206).setHeader("Content-Range", range).setBody(body)

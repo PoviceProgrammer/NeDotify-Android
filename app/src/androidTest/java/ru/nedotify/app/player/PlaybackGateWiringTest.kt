@@ -77,6 +77,18 @@ class PlaybackGateWiringTest {
         } finally {deck.release();scope.cancel()}
     }
 
+    @Test fun searchLocalOnlySelectionSurvivesSerializationAndSourceRefresh() = onMain {
+        val selected = MediaItem.Builder().setMediaId("yandex:fixture")
+            .setUri("nedotify://yandex/fixture").build().withSearchLocalOnly().withSearchSelectedAt(42)
+        val restored = MediaItem.fromBundle(selected.toBundle())
+        assertTrue(restored.searchLocalOnly())
+        assertEquals(42L, restored.searchSelectedAt())
+        val refreshed = MediaItem.Builder().setMediaId(selected.mediaId)
+            .setUri("nedotify://missing").build().withSearchSelectionOf(restored)
+        assertTrue(refreshed.searchLocalOnly())
+        assertEquals(42L, refreshed.searchSelectedAt())
+    }
+
     @Test fun appendKeepsBothShuffleOrdersWithoutStoppingThePreparedStandby() = onMain {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
         val first=ExoPlayer.Builder(context).build()

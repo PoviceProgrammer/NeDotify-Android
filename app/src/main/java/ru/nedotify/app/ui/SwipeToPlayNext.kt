@@ -53,12 +53,14 @@ internal fun SwipeToPlayNext(
     val threshold = with(density) { 72.dp.toPx() }
     val limit = with(density) { 112.dp.toPx() }
     val iconHalfWidth = with(density) { 11.dp.toPx() }
-    val armed = offset >= threshold
+    var armed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val revealColor by animateColorAsState(if (armed) colors.primary else colors.primaryContainer,
         if (reduceMotion) snap() else tween(110, easing = LiquidEase), label = "play-next-swipe")
     val gesture = Modifier.pointerInput(threshold, limit, reduceMotion) {
+        var travelled = 0f
         fun finish(confirmed: Boolean) {
+            armed = false
             if (reduceMotion) offset = 0f
             else settle = scope.launch {
                 animate(offset, 0f, animationSpec = spring(dampingRatio = .82f, stiffness = 500f)) { value, _ -> offset = value }
@@ -68,13 +70,15 @@ internal fun SwipeToPlayNext(
         detectHorizontalDragGestures(
             onDragStart = {
                 settle?.cancel()
-                offset = 0f
+                travelled = 0f
             },
             onHorizontalDrag = { change, delta ->
                 change.consume()
+                travelled = (travelled + delta).coerceIn(0f, limit)
+                armed = travelled >= threshold
                 offset = (offset + delta).coerceIn(0f, minOf(limit, size.width.toFloat()))
             },
-            onDragEnd = { finish(offset >= threshold) },
+            onDragEnd = { finish(armed) },
             onDragCancel = { finish(false) },
         )
     }

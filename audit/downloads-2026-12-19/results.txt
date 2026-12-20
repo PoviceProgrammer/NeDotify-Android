@@ -1,0 +1,122 @@
+Android download audit | 2026-12-19 | NeDotify36 API 36 | isolated guest fixtures
+Application APK SHA-256 abc7841d22ebb55748610a27549f0b4dc140ab8f84b18c77ca2aaf8976a876fc
+Instrumentation is opt-in. Diagnostic assertions express desired recovery behavior.
+Live observations are logged separately and do not count as passing downloads.
+
+JVM | 31 suites | tests 185 | failures 0 | errors 0 | skipped 0
+.\gradlew.bat --offline :app:testDebugUnitTest --tests "*downloads.*" --tests "*ResolutionCascadeTest" --tests "*SoundCloud*" --tests "*YouTubeMediaResolverTest" --tests "*VkPlaylistClientTest" --tests "*ExtraTrackSourcesTest" --tests "*Yandex*" --tests "*StreamCacheTest" --tests "*MediaHttpTest" --tests "*SignedUrlExpiryTest"
+
+JVM live | public test probes
+$env:NEDOTIFY_LIVE_PROBES='1'
+.\gradlew.bat --offline -PliveProviderProbes=true :app:testDebugUnitTest --tests "*LiveProviderProbeTest.liveSourceReadiness" --tests "*LiveProviderProbeTest.liveWaveYouTubeAudioRequestShapes"
+NCS soundcloud: searchCount=25 http=200 hls=true firstChunkReadable=true
+NCS youtube: searchCount=11 http=206 audio/webm readable=true
+wave-youtube-host full=403 bounded=206 open=403
+
+Android live | project fixture
+adb -s emulator-5580 shell am instrument -w -e liveGuestDownload true -e class ru.nedotify.app.downloads.GuestDownloadTest#livePublicReleaseDownloadsAndValidatesWithoutAnAccount ru.nedotify.app.debug.test/ru.nedotify.app.testing.IsolatedAndroidTestRunner
+Time: 19.126
+OK (1 test)
+Guest download verified via SoundCloud, 4794284 bytes.
+
+Standard Android tests | independent runs
+YandexAudioDurationTest, DownloadStorageTest, DownloadRetryDeferralTest, GuestDownloadTest
+Tests run: 57, Failures: 2 (live tests disabled)
+GuestDownloadTest:208 expected [fixture.mp3, fixture.m3u8, second.mp3] actual [fixture.m3u8, fixture.mp3, second.mp3]
+GuestDownloadTest:256 expected hlsRequests=0 actual 1
+TrackDownloadWorkerIntegrationTest (excluding rateLimit429DeferralDoesNotExhaustSubsequent403AuthRetryBudget and deterministicDurationDefectFailsImmediatelyWithoutRetry): OK (5 tests)
+
+Android opt-in audit (on the isolated debug emulator with matching app already installed)
+.\gradlew.bat --offline -I audit/downloads-2026-12-19/probe.gradle :app:assembleDebugAndroidTest
+adb -s emulator-5580 install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s emulator-5580 shell am instrument -w -e liveDlAudit true -e class ru.nedotify.app.downloads.DownloadAudit ru.nedotify.app.debug.test/ru.nedotify.app.testing.IsolatedAndroidTestRunner
+adb -s emulator-5580 logcat -d -s DlAudit:I
+Omit -e liveDlAudit true to skip public network checks.
+
+First Android network run (six scenarios)
+YT TW9d8vYrVFQ phase=downloader bounded=206 shape=full status=403 bytes=0 chain=HttpDataSourceException>IOException>ExecutionException>MediaAccessFailure ms=2630
+YT jioq9wc57fE bounded=206 shape=full status=403
+YT FGBhQbmPwH8 bounded=206 shape=full status=403
+
+Second Android network run (nine scenarios)
+YT TW9d8vYrVFQ phase=resolve bounded=0 shape=none status=null bytes=0 chain=SourceConnectionFailure>TimeoutCancellationException ms=5007
+YT jioq9wc57fE bounded=206 shape=full status=403
+YT FGBhQbmPwH8 bounded=206 shape=full status=403
+
+Third Android run (nine scenarios)
+Time: 5.079
+1) multipleRetryAfter(ru.nedotify.app.downloads.DownloadAudit)
+2) vkShouldResolveAgainAfter403(ru.nedotify.app.downloads.DownloadAudit)
+3) laterTemporaryFailureShouldRemainRetryable(ru.nedotify.app.downloads.DownloadAudit)
+4) transientTransferBeforeFirstByte(ru.nedotify.app.downloads.DownloadAudit)
+5) warmYouTubeTransferReset(ru.nedotify.app.downloads.DownloadAudit)
+6) media3RefreshAfterProgress(ru.nedotify.app.downloads.DownloadAudit)
+7) yandexNextBitrateAfter502(ru.nedotify.app.downloads.DownloadAudit)
+Tests run: 9,  Failures: 7
+--------- beginning of main
+12-19 13:07:18.778  4909  4925 I DlAudit : SC 120 + YT 10: retryAfter=10
+12-19 13:07:19.097  4909  4925 I DlAudit : VK pages=1 files=[a1.mp3, a1.mp3] statuses=[403, 403]
+12-19 13:07:19.112  4909  4925 I DlAudit : SC 404 then YT timeout: status=404 retry=false chain=SourceFailure
+12-19 13:07:19.121  4909  4925 I DlAudit : youtube 502: recovered transfers=2
+12-19 13:07:19.122  4909  4925 I DlAudit : vk 502: transfers=1 status=502 retry=true
+12-19 13:07:19.123  4909  4925 I DlAudit : lmusic 502: transfers=1 status=502 retry=true
+12-19 13:07:19.124  4909  4925 I DlAudit : yandex 502: transfers=1 status=502 retry=true
+12-19 13:07:19.127  4909  4925 I DlAudit : soundcloud 502: recovered transfers=2
+12-19 13:07:19.133  4909  4925 I DlAudit : spotify 502: recovered transfers=2
+12-19 13:07:19.139  4909  4925 I DlAudit : deezer 502: recovered transfers=2
+12-19 13:07:19.144  4909  4925 I DlAudit : itunes 502: recovered transfers=2
+12-19 13:07:19.150  4909  4925 I DlAudit : direct SC 403 refreshes=1
+12-19 13:07:19.153  4909  4925 I DlAudit : warm YT reset: transfers=1 searches=0
+12-19 13:07:19.283  4909  4925 I DlAudit : HLS refreshes=0 progress=true bytes=17250 status=403 retry=true chain=HttpDataSourceException>IOException>ExecutionException>MediaAccessFailure
+12-19 13:07:19.293  4909  4925 I DlAudit : Yandex 502 attempted=[320]
+12-19 13:07:20.784  4909  4925 I DlAudit : YT TW9d8vYrVFQ phase=downloader bounded=206 shape=full status=403 bytes=0 chain=HttpDataSourceException>IOException>ExecutionException>MediaAccessFailure ms=1483
+12-19 13:07:22.606  4909  4925 I DlAudit : YT jioq9wc57fE bounded=206 shape=full status=403
+12-19 13:07:23.762  4909  4925 I DlAudit : YT FGBhQbmPwH8 bounded=206 shape=full status=403
+
+Fourth Android run (catalogues added)
+Performing Streamed Install
+Success
+
+Time: 86.171
+1) multipleRetryAfter(ru.nedotify.app.downloads.DownloadAudit)
+2) vkShouldResolveAgainAfter403(ru.nedotify.app.downloads.DownloadAudit)
+3) laterTemporaryFailureShouldRemainRetryable(ru.nedotify.app.downloads.DownloadAudit)
+4) transientTransferBeforeFirstByte(ru.nedotify.app.downloads.DownloadAudit)
+5) warmYouTubeTransferReset(ru.nedotify.app.downloads.DownloadAudit)
+6) media3RefreshAfterProgress(ru.nedotify.app.downloads.DownloadAudit)
+7) yandexNextBitrateAfter502(ru.nedotify.app.downloads.DownloadAudit)
+Tests run: 10,  Failures: 7
+--------- beginning of main
+12-19 13:09:31.658  5301  5317 I DlAudit : SC 120 + YT 10: retryAfter=10
+12-19 13:09:31.997  5301  5317 I DlAudit : VK pages=1 files=[a1.mp3, a1.mp3] statuses=[403, 403]
+12-19 13:09:32.012  5301  5317 I DlAudit : SC 404 then YT timeout: status=404 retry=false chain=SourceFailure
+12-19 13:09:32.021  5301  5317 I DlAudit : youtube 502: recovered transfers=2
+12-19 13:09:32.022  5301  5317 I DlAudit : vk 502: transfers=1 status=502 retry=true
+12-19 13:09:32.022  5301  5317 I DlAudit : lmusic 502: transfers=1 status=502 retry=true
+12-19 13:09:32.023  5301  5317 I DlAudit : yandex 502: transfers=1 status=502 retry=true
+12-19 13:09:32.026  5301  5317 I DlAudit : soundcloud 502: recovered transfers=2
+12-19 13:09:32.033  5301  5317 I DlAudit : spotify 502: recovered transfers=2
+12-19 13:09:32.038  5301  5317 I DlAudit : deezer 502: recovered transfers=2
+12-19 13:09:32.045  5301  5317 I DlAudit : itunes 502: recovered transfers=2
+12-19 13:09:32.050  5301  5317 I DlAudit : direct SC 403 refreshes=1
+12-19 13:09:32.054  5301  5317 I DlAudit : warm YT reset: transfers=1 searches=0
+12-19 13:09:32.201  5301  5317 I DlAudit : HLS refreshes=0 progress=true bytes=17250 status=403 retry=true chain=HttpDataSourceException>IOException>ExecutionException>MediaAccessFailure
+12-19 13:09:32.211  5301  5317 I DlAudit : Yandex 502 attempted=[320]
+12-19 13:09:53.336  5301  5317 I DlAudit : catalog deezer canonical=deezer via=[soundcloud] hls=true validated=4794284 ms=21112
+12-19 13:10:28.363  5301  5317 I DlAudit : catalog spotify canonical=itunes via=[soundcloud] hls=true validated=4794284 ms=35019
+12-19 13:10:53.685  5301  5317 I DlAudit : catalog lmusic hits=0 exact=false
+12-19 13:10:53.686  5301  5317 I DlAudit : catalog soundcloud hits=14 exact=false
+12-19 13:10:55.523  5301  5317 I DlAudit : YT TW9d8vYrVFQ phase=downloader bounded=206 shape=full status=403 bytes=0 chain=HttpDataSourceException>IOException>ExecutionException>MediaAccessFailure ms=1825
+12-19 13:10:56.657  5301  5317 I DlAudit : YT jioq9wc57fE bounded=206 shape=full status=403
+12-19 13:10:57.726  5301  5317 I DlAudit : YT FGBhQbmPwH8 bounded=206 shape=full status=403
+
+
+Worker fixtures run separately
+
+Process crashed while executing deterministicDurationDefectFailsImmediatelyWithoutRetry(ru.nedotify.app.downloads.TrackDownloadWorkerIntegrationTest):
+java.lang.IllegalStateException: Unexpected network request: https://music.youtube.com/youtubei/v1/search
+INSTRUMENTATION_RESULT: shortMsg=Process crashed.
+Process crashed while executing rateLimit429DeferralDoesNotExhaustSubsequent403AuthRetryBudget(ru.nedotify.app.downloads.TrackDownloadWorkerIntegrationTest):
+java.lang.IllegalStateException: Unexpected network request: https://music.youtube.com/youtubei/v1/search
+INSTRUMENTATION_RESULT: shortMsg=Process crashed.
+

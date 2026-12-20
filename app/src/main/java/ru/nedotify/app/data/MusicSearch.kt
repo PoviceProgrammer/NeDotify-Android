@@ -29,6 +29,10 @@ internal fun CatalogKind?.searchSection(): SearchSection = when (this) {
     CatalogKind.PLAYLIST -> SearchSection.PLAYLISTS
 }
 
+enum class SearchAvailability {
+    LOCAL_VERIFIED, STREAM_VERIFIED, CATALOG_PLAYABLE, UNVERIFIED, TEMPORARY_FAILURE, UNAVAILABLE, EXTERNAL_ONLY
+}
+
 sealed interface MusicSearchHit {
     val section: SearchSection
 
@@ -39,6 +43,8 @@ sealed interface MusicSearchHit {
         val lyricsConfidence: Int = 0,
         val popularity: Int = 0,
         val lyricEvidence: LyricSearchEvidence? = null,
+        val availability: SearchAvailability? = null,
+        val recordingIds: SearchRecordingIds = SearchRecordingIds(),
     ) : MusicSearchHit {
         override val section = SearchSection.TRACKS
     }
@@ -66,6 +72,8 @@ internal sealed interface SearchBatch {
         val suggestedQuery: String? = null,
         val local: Boolean = false,
         val artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
+        val removed: Set<String> = emptySet(),
+        val localAppend: Boolean = false,
     ) : SearchBatch
     data class Continuation(val previous: SearchCursor?, val next: SearchCursor?) : SearchBatch
     data object Unavailable : SearchBatch

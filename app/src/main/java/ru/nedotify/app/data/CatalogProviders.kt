@@ -8,7 +8,7 @@ import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
 data class CatalogTrack(val provider:String,val id:String,val title:String,val artists:List<String>,
-    val album:String="",val durationMs:Long=0,val coverUrl:String="",val pageUrl:String="") {
+    val album:String="",val durationMs:Long=0,val coverUrl:String="",val pageUrl:String="", val isrc:String?=null, val mbid:String?=null) {
     val key:String get()="$provider:$id"
     val artist:String get()=CatalogParsers.text(artists.joinToString(", "),2048)
 }
@@ -64,7 +64,8 @@ object CatalogParsers {
         if(artists.isEmpty())return null
         val album=item.optJSONObject("album")
         return CatalogTrack("spotify",id,title,artists,text(album?.optText("name").orEmpty(),500),item.optLong("duration_ms").coerceIn(0,86_400_000),
-            https(album?.optJSONArray("images")?.objects()?.firstOrNull()?.optText("url").orEmpty()),"https://open.spotify.com/track/$id")
+            https(album?.optJSONArray("images")?.objects()?.firstOrNull()?.optText("url").orEmpty()),"https://open.spotify.com/track/$id",
+            isrc = SearchRecordingIds.from(item.optJSONObject("external_ids")?.optText("isrc")).isrc)
     }
     fun spotifyPlaylist(item:JSONObject):CatalogPlaylist? {
         val id=item.optText("id").takeIf {it.matches(Regex("[A-Za-z0-9]{22}"))}?:return null

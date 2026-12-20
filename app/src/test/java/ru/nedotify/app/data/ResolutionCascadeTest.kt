@@ -5,6 +5,11 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 import ru.nedotify.app.downloads.InvalidDownloadedAudio
+import ru.nedotify.app.downloads.DownloadOriginCooldown
+import ru.nedotify.app.downloads.canTryAnotherDownloadCandidate
+import ru.nedotify.app.downloads.downloadRetry
+import ru.nedotify.app.downloads.mediaResponseStatus
+import ru.nedotify.app.downloads.mediaRetryAfter
 import java.io.IOException
 
 /**
@@ -330,6 +335,102 @@ class ResolutionCascadeTest {
         assertEquals(listOf("soundcloud"), fetched)
     }
 
+    @Test fun searchAlternativesAreResolvedWithoutAnotherCatalogueRequestAndOnlyAfterIdentityCheck() = runTest {
+        val catalogue = Track("deezer:1", "Blue Hour", "Aurora", durationMs = 180_000L, source = "deezer", sourceId = "1")
+        val original = Track("soundcloud:2", "Blue Hour", "Aurora", durationMs = 180_000L, source = "soundcloud", sourceId = "2")
+        val cover = Track("youtube:3", "Blue Hour (Cover)", "Another Artist", durationMs = 180_000L, source = "youtube", sourceId = "3")
+        val attempts = mutableListOf<String>()
+        val confirmed = mutableListOf<Track>()
+        var mappings = 0
+        val coordinator = testCoordinator(
+            searchTracks = { _, _ -> error("already supplied by search") },
+            resolveDirect = { track, _, _ ->
+                attempts += track.id
+                ResolvedStream("https://cf-media.sndcdn.com/fallback.mp3")
+            },
+            putProviderMapping = { mappings++ },
+        )
+        val stream = coordinator.resolveRemote(
+            catalogue,
+            rememberFallback = false,
+            preferredCandidates = listOf(cover, original),
+            allowedAudioSources = setOf("soundcloud"),
+            acceptStream = { true },
+            onVerifiedFallback = { confirmed += it },
+        )
+        assertEquals("https://cf-media.sndcdn.com/fallback.mp3", stream.url)
+        assertEquals(listOf(original.id), attempts)
+        assertEquals(listOf(original), confirmed)
+        assertEquals(0, mappings)
+    }
+
+    @Test fun `a missing fallback file does not hide a later temporary YouTube error`() = runTest {
+        val track = Track("youtube:abc", "Midnight", "Artist", durationMs = 180_000, source = "youtube", sourceId = "abc")
+        val soundCloud = track.copy(id = "soundcloud:42", source = "soundcloud", sourceId = "42")
+        val coordinator = testCoordinator(
+            searchTracks = { source, _ -> if (source == "soundcloud") listOf(soundCloud) else emptyList() },
+            resolveSoundCloudRenditions = { _, _ -> listOf(SoundCloudRendition("endpoint", "audio/mpeg")) },
+            resolveSoundCloudRendition = { ResolvedStream("https://cf-media.sndcdn.com/gone.mp3") },
+            resolveDirect = { _, _, _ -> throw SourceConnectionFailure("Timed out", IOException()) },
+        )
+        val failure = runCatching {
+            coordinator.resolveDownload(track, { canTryAnotherDownloadCandidate(it) }, false) {
+                throw SourceFailure("Gone", 404)
+            }
+        }.exceptionOrNull()!!
+        assertTrue(downloadRetry(failure, 0, mediaResponseStatus(failure)))
+    }
+
+    @Test fun `wrapped access failure refreshes the same rendition after progress`() = runTest {
+        val track = Track("soundcloud:42", "Midnight", "Artist", source = "soundcloud", sourceId = "42")
+        var refreshes = 0
+        val coordinator = testCoordinator(
+            resolveSoundCloudRenditions = { _, _ -> listOf(SoundCloudRendition("endpoint", "audio/mpeg")) },
+            resolveSoundCloudRendition = { ResolvedStream("https://cf-media.sndcdn.com/${++refreshes}.mp3") },
+        )
+        val stream = coordinator.resolveDownload(track, { canTryAnotherDownloadCandidate(it, true) },
+            false, hasTransferProgress = { true }) {
+            if (refreshes == 1) throw IOException("Media3", java.util.concurrent.ExecutionException(MediaAccessFailure(403)))
+        }
+        assertEquals(2, refreshes)
+        assertTrue(stream.url.endsWith("/2.mp3"))
+    }
+
+    @Test fun `cooldowns remain independent across download attempts`() = runTest {
+        val track = Track("youtube:abc", "Midnight", "Artist", source = "youtube", sourceId = "abc")
+        val cooldown = DownloadOriginCooldown()
+        var time = 10_000L
+        var soundCloudRequests = 0
+        var youtubeRequests = 0
+        var youtubeAvailable = false
+        fun coordinator() = testCoordinator(
+            searchTracks = { _, _ ->
+                soundCloudRequests++
+                throw SourceFailure("Limited", 429, "120")
+            },
+            resolveDirect = { _, _, _ ->
+                youtubeRequests++
+                if (!youtubeAvailable) throw SourceFailure("Limited", 429, "10")
+                ResolvedStream("https://rr1.googlevideo.com/videoplayback")
+            },
+            downloadCooldown = cooldown,
+            now = { time },
+        )
+        val first = runCatching { coordinator().resolveDownload(track, { false }, false) {} }.exceptionOrNull()!!
+        assertEquals("120", mediaRetryAfter(first, mediaResponseStatus(first)))
+        time += 5_000
+        val second = runCatching { coordinator().resolveDownload(track, { false }, false) {} }.exceptionOrNull()!!
+        assertEquals("115", mediaRetryAfter(second, mediaResponseStatus(second)))
+        assertEquals(1, soundCloudRequests)
+        assertEquals(1, youtubeRequests)
+        time += 6_000
+        youtubeAvailable = true
+        val result = coordinator().resolveDownload(track, { false }, false) {}
+        assertTrue(result.url.contains("googlevideo.com"))
+        assertEquals(1, soundCloudRequests)
+        assertEquals(2, youtubeRequests)
+    }
+
     private fun testCoordinator(
         isOffline: suspend () -> Boolean = { false },
         currentQuality: suspend () -> String = { "high" },
@@ -351,6 +452,8 @@ class ResolutionCascadeTest {
         resolveYandexPlan: (suspend (Track) -> YandexCatalog.ResolutionPlan)? = null,
         resolveYandexVariant: (suspend (YandexDownloadVariant, Long) -> ResolvedStream)? = null,
         cascadeFactory: (Long) -> ResolutionCascade = { ResolutionCascade(it) },
+        downloadCooldown: DownloadOriginCooldown = DownloadOriginCooldown(),
+        now: () -> Long = System::currentTimeMillis,
     ): StreamResolutionCoordinator = StreamResolutionCoordinator(
         isOffline = isOffline,
         currentQuality = currentQuality,
@@ -368,5 +471,7 @@ class ResolutionCascadeTest {
         resolveYandexPlan = resolveYandexPlan,
         resolveYandexVariant = resolveYandexVariant,
         cascadeFactory = cascadeFactory,
+        downloadCooldown = downloadCooldown,
+        now = now,
     )
 }

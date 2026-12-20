@@ -343,7 +343,9 @@ internal class DualDeckPlayer(
         standby.stop();standby.clearMediaItems()
         active.stop()
         if(replacement!=null) {
-            affected.forEach {active.replaceMediaItem(it,replacement)}
+            affected.forEach {
+                active.replaceMediaItem(it, replacement.withSearchSelectionOf(active.getMediaItemAt(it)))
+            }
             active.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,0L))
             if(index in 0 until active.mediaItemCount)active.seekTo(index,position)
             if(wasPrepared && !removingCurrent)active.prepare()

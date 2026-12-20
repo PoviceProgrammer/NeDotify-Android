@@ -11,6 +11,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -115,6 +117,7 @@ fun LiquidAppChrome(
     scrollCollapseKey: Any? = selectedTab,
     applyTopInset: Boolean = true,
     miniPlayerGap: Dp = 6.dp,
+    navigationMotion: Transition<AppNavigationState>? = null,
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
@@ -228,6 +231,7 @@ fun LiquidAppChrome(
                                         onSettings = onSettings,
                                         tabStyle = tabStyle,
                                         dockedBottomInset = if (docked) navBottomInset else 0.dp,
+                                        navigationMotion = navigationMotion,
                                     )
                                 }
                             }
@@ -442,6 +446,7 @@ private fun LiquidBottomNavigation(
     onSettings: () -> Unit,
     tabStyle: String = "floating",
     dockedBottomInset: Dp = 0.dp,
+    navigationMotion: Transition<AppNavigationState>? = null,
 ) {
     val branded = LocalUiStyle.current == UiStyle.Branded
     val tabs = if (branded) brandedTabs else liquidTabs
@@ -451,12 +456,18 @@ private fun LiquidBottomNavigation(
     val target = tabs.indexOfFirst { it.first == active }.toFloat()
     val reducedMotion = LocalReduceMotion.current
     val showLabels = LocalNavLabels.current
-    val front = animateFloatAsState(target,
-        if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f),
-        label = "chrome-selection-front")
-    val rear = animateFloatAsState(target,
-        if (reducedMotion) snap() else spring(dampingRatio = .95f, stiffness = 315f),
-        label = "chrome-selection-rear")
+    // The page and dock share a seekable transition, including cancellation.
+    // Keep the semantic selection tied to the committed route.
+    val front = if (navigationMotion != null) navigationMotion.animateFloat(
+        transitionSpec = { if (reducedMotion) snap() else tween(DesignTokens.MotionBranded.screen, easing = LiquidEase) },
+        label = "chrome-selection-front",
+    ) { it.chromeSectionIndex.toFloat() } else animateFloatAsState(target,
+        if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f), label = "chrome-selection-front")
+    val rear = if (navigationMotion != null) navigationMotion.animateFloat(
+        transitionSpec = { if (reducedMotion) snap() else tween(DesignTokens.MotionBranded.screen, easing = PlayerOpenEase) },
+        label = "chrome-selection-rear",
+    ) { it.chromeSectionIndex.toFloat() } else animateFloatAsState(target,
+        if (reducedMotion) snap() else spring(dampingRatio = .95f, stiffness = 315f), label = "chrome-selection-rear")
     if (branded) {
         val pillColor = palette.primary.copy(alpha = if (dark) .24f else .15f)
         val pillBorder = palette.primary.copy(alpha = if (dark) .28f else .22f)
@@ -511,7 +522,7 @@ private fun LiquidBottomNavigation(
                                 val first = front.value.coerceIn(0f, tabs.lastIndex.toFloat())
                                 val last = rear.value.coerceIn(0f, tabs.lastIndex.toFloat())
                                 translationX = slot.toPx() * ((first + last) / 2f) * direction
-                            },
+                            }.testTag("chrome-selection-indicator"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(Modifier.size(5.dp).clip(CircleShape).background(activeTint))
@@ -525,7 +536,7 @@ private fun LiquidBottomNavigation(
                             translationX = slot.toPx() * ((first + last) / 2f) * direction
                             scaleX = 1f + stretch
                             scaleY = 1f - stretch * .32f
-                        }
+                        }.testTag("chrome-selection-indicator")
                         .background(pillColor, pillShape)
                         .border(1.dp, pillBorder, pillShape))
                 }
@@ -587,7 +598,7 @@ private fun LiquidBottomNavigation(
                     translationX = slot.toPx() * ((first + last) / 2f) * direction
                     scaleX = 1f + stretch
                     scaleY = 1f - stretch * .32f
-                }
+                }.testTag("chrome-selection-indicator")
                 .background(palette.primary.copy(alpha = .17f), CircleShape)
                 .border(Dp.Hairline, rim, CircleShape))
             Row(Modifier.fillMaxSize().selectableGroup()) {

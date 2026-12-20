@@ -134,19 +134,36 @@ internal fun rememberActionSwipe(
     actions: Map<GestureAction, () -> Unit>,
     reservedBottomDp: Int = 0,
     preventUnderlyingSwipe: Boolean = false,
+    retainOffsetOnTargetChange: Boolean = false,
 ): ActiveGestureSwipe {
     val settingsActions by rememberUpdatedState(actions)
     val haptic = LocalHapticFeedback.current
     val reduced = LocalReduceMotion.current
-    val offset = remember(targetKey, left, right) { mutableFloatStateOf(0f) }
+    val visualKey = if (retainOffsetOnTargetChange) Unit else targetKey
+    val offset = remember(visualKey, left, right) { mutableFloatStateOf(0f) }
     val armed = remember(targetKey, left, right) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val settle = remember(offset) { mutableStateOf<Job?>(null) }
+    fun returnToCenter() {
+        settle.value?.cancel()
+        if (reduced) offset.floatValue = 0f
+        else settle.value = scope.launch {
+            animate(offset.floatValue, 0f, animationSpec = spring(dampingRatio = .84f, stiffness = 510f)) { value, _ ->
+                offset.floatValue = value
+            }
+        }
+    }
+    LaunchedEffect(reduced) {
+        if (reduced) {
+            settle.value?.cancel()
+            offset.floatValue = 0f
+        }
+    }
     val region = rememberGestureWindow()
     val canSwipe = left in actions || right in actions
     if (!canSwipe && !preventUnderlyingSwipe) return ActiveGestureSwipe(Modifier, offset, false, armed)
 
     val modifier = region.placement.pointerInput(targetKey, left, right, reduced, reservedBottomDp, preventUnderlyingSwipe, region) {
-        var settle: Job? = null
         try {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -160,7 +177,8 @@ internal fun rememberActionSwipe(
                 val action = settingsActions[assigned]
                 val distance = minOf(68.dp.toPx(), size.width * .26f)
                 val limit = minOf(108.dp.toPx(), size.width * .55f)
-                settle?.cancel()
+                settle.value?.cancel()
+                val initialOffset = offset.floatValue
                 var ticked = false
                 fun travel(position: Offset) = ((position.x - down.position.x) * direction).coerceIn(0f, limit)
                 fun sample(position: Offset) {
@@ -171,7 +189,9 @@ internal fun rememberActionSwipe(
                         ticked = true
                     }
                     armed.value = reached
-                    if (!reduced && action != null) offset.floatValue = progress * direction
+                    if (!reduced && action != null) {
+                        offset.floatValue = (initialOffset + progress * direction).coerceIn(-limit, limit)
+                    }
                 }
                 sample(start.position)
                 var confirmed = false
@@ -187,20 +207,17 @@ internal fun rememberActionSwipe(
                     }
                 }
                 armed.value = false
-                if (!reduced) settle = scope.launch {
-                    animate(offset.floatValue, 0f, animationSpec = spring(dampingRatio = .84f, stiffness = 510f)) { value, _ ->
-                        offset.floatValue = value
-                    }
-                }
+                returnToCenter()
                 if (confirmed && action != null) {
                     if (!ticked) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     action()
                 }
             }
         } finally {
-            settle?.cancel()
-            offset.floatValue = 0f
             armed.value = false
+            // The player can change tracks before the spring has completed. Only
+            // the pointer coroutine is replaced; its visible offset keeps settling.
+            if (offset.floatValue != 0f && settle.value?.isActive != true) returnToCenter()
         }
     }.semantics {
         customActions = listOf(left, right).distinct().mapNotNull { assigned ->

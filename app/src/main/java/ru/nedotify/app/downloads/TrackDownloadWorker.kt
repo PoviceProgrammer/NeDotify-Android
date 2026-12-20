@@ -22,7 +22,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import ru.nedotify.app.MainActivity
 import ru.nedotify.app.NeDotifyApp
 import ru.nedotify.app.R
-import ru.nedotify.app.data.MediaAccessFailure
 import ru.nedotify.app.data.MediaUrlPolicy
 import ru.nedotify.app.data.DOWNLOAD_AUDIO_UNAVAILABLE
 import ru.nedotify.app.data.OfflineDownload
@@ -216,8 +215,8 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                                 if(stopped.compareAndSet(null,failure))downloader.cancel()
                             } else if(now-lastUpdate>=750) {
                                 lastUpdate=now
-                                val reported=if(declared>0)(bytes.toDouble()/declared*100).coerceIn(0.0,99.0).toFloat()
-                                    else percent.coerceAtMost(99f)
+                                val reported=if(declared>0)(bytes.toDouble()/declared*100).coerceIn(0.0,98.0).toFloat()
+                                    else percent.coerceAtMost(98f)
                                 updates.trySend(Triple(bytes,declared,reported))
                             }
                         })
@@ -266,21 +265,19 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 if(dao.completeDownload(trackId,generation,size,maxOf(size,declared))==0)
                     throw CancellationException("Replaced")
             }
-            var soundCloudTransfer = false
             var transferMadeProgress = false
             suspend fun transfer(stream: ResolvedStream) {
                 transferMadeProgress = false
                 val originSource = stream.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
                     ?: throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
-                soundCloudTransfer = originSource == "soundcloud"
                 val mime = stream.mimeType.orEmpty()
                 if (!mime.equals("application/x-mpegURL", true)) {
-                    val before = withContext(Dispatchers.IO) { downloads.storage.bytes(trackId) }
                     try {
                         transferAsset(stream.url, mime, null)
                     } catch (error: Exception) {
-                        val after = withContext(Dispatchers.IO) { downloads.storage.bytes(trackId) }
-                        transferMadeProgress = after > before
+                        transferMadeProgress = withContext(Dispatchers.IO) {
+                            downloads.storage.cachedBytes(downloadCacheKey(trackId, stream.url)) > 0
+                        }
                         throw error
                     }
                     return
@@ -292,20 +289,18 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     val pack = try {
                         storage.verifyVod(stream.url, quality, rejected, originSource)
                     } catch (error: SourceFailure) {
-                        if (error.httpCode == 429 || error.httpCode == 503 &&
-                            (!soundCloudTransfer || error.retryAfter != null)) throw error
+                        if (mediaOriginRequestsDelay(error) || downloadRetry(error, 0, mediaResponseStatus(error))) throw error
                         rejectedTransfer?.let { throw it }
                         if (error.httpCode != null || error is SourceConnectionFailure) throw error
                         throw InvalidDownloadedAudio(error.message.orEmpty()).also { it.initCause(error) }
                     }
-                    val before = withContext(Dispatchers.IO) { storage.bytes(trackId) }
                     try {
                         transferAsset(pack.url, mime, pack)
                         return
                     } catch (error: Exception) {
-                        val after = withContext(Dispatchers.IO) { storage.bytes(trackId) }
-                        transferMadeProgress = after > before
-                        if (pack.variant == null || !canTryAnotherDownloadCandidate(error, soundCloudTransfer, transferMadeProgress)) throw error
+                        // The manifest alone is not progress. Only cached media resources can be resumed.
+                        transferMadeProgress = withContext(Dispatchers.IO) { storage.mediaBytes(trackId, pack) > 0 }
+                        if (pack.variant == null || !canTryAnotherDownloadCandidate(error, transferMadeProgress)) throw error
                         rejected += pack.variant
                         rejectedTransfer = error
                         if (dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
@@ -319,7 +314,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
                 app.repository.downloadWithCandidates(
                     track = track,
-                    canTryNext = { canTryAnotherDownloadCandidate(it, soundCloudTransfer, transferMadeProgress) },
+                    canTryNext = { canTryAnotherDownloadCandidate(it, transferMadeProgress) },
                     quality = quality,
                     hasTransferProgress = { transferMadeProgress },
                 ) { stream ->
@@ -337,7 +332,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         } catch(error:Exception) {
             val status=mediaResponseStatus(error)
             val currentBytes = withContext(Dispatchers.IO) { runCatching { downloads.storage.bytes(trackId) }.getOrDefault(startBytes) }
-            val isMediaAccess = generateSequence<Throwable>(error) { it.cause }.take(12).any { it is MediaAccessFailure }
+            val isMediaAccess = isMediaAccessFailure(error)
             val authProgressed = (status == 401 || status == 403) &&
                 isMediaAccess &&
                 currentBytes > maxOf(startBytes, downloads.retryLedger.lastProgressedBytes(trackId)) &&
@@ -367,8 +362,9 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 if (slotMode) {
                     val delayMs = if (status == 401 || status == 403) 2_000L
                     else minOf(30_000L shl attempts.coerceAtMost(3), 5 * 60_000L)
-                    downloads.deferTransientRetry(record.copy(generation = generation), System.currentTimeMillis() + delayMs, message)
-                    return Result.success()
+                    return if (downloads.deferTransientRetry(record.copy(generation = generation),
+                            System.currentTimeMillis() + delayMs, message)) Result.success()
+                    else Result.failure()
                 }
                 dao.downloadState(trackId,generation,"queued",message)
                 return Result.retry()
@@ -481,7 +477,6 @@ internal suspend fun warmTrackArtworkCache(
 
 internal fun canTryAnotherDownloadCandidate(
     error: Exception,
-    soundCloudTransfer: Boolean,
     madeProgress: Boolean = false,
 ): Boolean {
     if (error is CancellationException || error is FreeSpaceUnknownException || isDiskFull(error)) return false
@@ -490,11 +485,11 @@ internal fun canTryAnotherDownloadCandidate(
     if (error is InvalidDownloadedAudio) return true
     val status = mediaResponseStatus(error)
     if (status in setOf(401, 403)) {
-        val isMediaAccess = chain.any { it is MediaAccessFailure }
+        val isMediaAccess = isMediaAccessFailure(error)
         return !madeProgress || !isMediaAccess
     }
     if (status in setOf(404, 410)) return true
-    if (!soundCloudTransfer || mediaOriginRequestsDelay(error, status)) return false
+    if (madeProgress || mediaOriginRequestsDelay(error, status)) return false
     return status != null && status in 500..599
 }
 

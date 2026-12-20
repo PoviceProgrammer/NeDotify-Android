@@ -68,16 +68,17 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                     LiquidSwap(item.state, label = "download-state", motion = { _, _ -> LiquidTransition.Fade }, resize = true) { phase ->
                     Text(when(phase) {
                         "complete"->"Скачано · ${downloadSize(item.bytes)}"
-                        "downloading"->"${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
+                        "downloading"->if (item.percent >= 99f) "Проверка аудио… · ${downloadSize(item.bytes)}"
+                            else "${if(item.percent>=0)"${item.percent.toInt()}% · " else ""}${downloadSize(item.bytes)}"
                         "preparing"->"Подготовка загрузки…"
                         "queued" -> {
                             val remainingMs = (item.retryNotBefore - now).coerceAtLeast(0L)
                             if (remainingMs > 0L) {
                                 val sec = (remainingMs + 999L) / 1000L
                                 val wait = if (sec >= 60) "${sec / 60} мин ${sec % 60} с" else "$sec с"
-                                "В очереди · повтор через $wait"
+                                "Повтор через $wait" + item.error.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
                             } else {
-                                "В очереди · ожидание сети или свободного места"
+                                item.error.takeIf { it.isNotBlank() } ?: "В очереди · ожидание сети или свободного места"
                             }
                         }
                         "paused"->"На паузе · ${downloadSize(item.bytes)}"

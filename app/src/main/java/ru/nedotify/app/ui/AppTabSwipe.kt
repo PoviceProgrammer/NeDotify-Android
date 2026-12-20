@@ -1,7 +1,6 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -91,7 +90,7 @@ internal fun Modifier.swipeAppTabs(
                     preview?.join()
                     if (latest == origin) {
                         if (committed) navigate(destination)
-                        else if (preview != null) motion.animateTo(origin, tween(160, easing = LiquidEase))
+                        else if (preview != null) motion.cancelPreview(origin, destination, 160) { latest == origin }
                     }
                 }
             }

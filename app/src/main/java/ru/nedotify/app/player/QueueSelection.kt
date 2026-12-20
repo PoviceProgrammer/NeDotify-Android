@@ -24,9 +24,13 @@ internal fun appendedShuffleTraversal(previous:IntArray,existingCount:Int,addedC
 internal data class QueueSourceReplacement<T>(val index:Int,val item:T)
 
 /** Preserve positions, duplicates and unknown rows; refresh the audible item last. */
-internal fun <T:Any> planQueueSourceRefresh(items:List<T>,refreshed:Map<String,T>,currentIndex:Int,includeCurrent:Boolean=true,id:(T)->String):List<QueueSourceReplacement<T>> =
+internal fun <T:Any> planQueueSourceRefresh(
+    items:List<T>,refreshed:Map<String,T>,currentIndex:Int,includeCurrent:Boolean=true,
+    merge:(old:T,new:T)->T={_,new->new},id:(T)->String,
+):List<QueueSourceReplacement<T>> =
     items.mapIndexedNotNull {index,old->
-        if(index==currentIndex && !includeCurrent)null else refreshed[id(old)]?.takeIf {it!=old}?.let {QueueSourceReplacement(index,it)}
+        if(index==currentIndex && !includeCurrent)null
+        else refreshed[id(old)]?.let {merge(old,it)}?.takeIf {it!=old}?.let {QueueSourceReplacement(index,it)}
     }
         .sortedWith(compareBy<QueueSourceReplacement<T>> {it.index==currentIndex}.thenBy {it.index})
 

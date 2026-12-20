@@ -193,6 +193,29 @@ internal fun <T> Transition<T>.LiquidSwap(
 }
 
 /** Seek the same transition that will finish once navigation is committed. */
+internal suspend fun <T> SeekableTransitionState<T>.cancelPreview(
+    origin: T,
+    destination: T,
+    durationMillis: Int,
+    stillActive: () -> Boolean,
+) {
+    val startFraction = fraction
+    // Seek back along the original segment. Retargeting to currentState can
+    // settle AnimatedContent while leaving independently animated children
+    // (such as the dock indicator) at the preview destination.
+    if (startFraction > 0f && targetState == destination) {
+        val startFrame = withFrameNanos { it }
+        do {
+            if (!stillActive() || targetState != destination) return
+            val now = withFrameNanos { it }
+            val time = ((now - startFrame) / (durationMillis * 1_000_000f)).coerceIn(0f, 1f)
+            if (!stillActive() || targetState != destination) return
+            seekTo(startFraction * (1f - LiquidEase.transform(time)), destination)
+        } while (time < 1f)
+    }
+    if (stillActive()) snapTo(origin)
+}
+
 @Composable
 internal fun <T> rememberLiquidBackTransition(
     committed: T,
@@ -226,7 +249,9 @@ internal fun <T> rememberLiquidBackTransition(
             if (latestCommitted == committed) onBack()
         } catch (cancelled: CancellationException) {
             if (preview) settle = scope.launch {
-                if (latestCommitted == committed) state.animateTo(committed, tween(DesignTokens.MotionBranded.switch, easing = LiquidEase))
+                if (latestCommitted == committed) state.cancelPreview(committed, previous, DesignTokens.MotionBranded.switch) {
+                    latestCommitted == committed
+                }
             }
             throw cancelled
         }

@@ -41,7 +41,15 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
     private val noRedirects by lazy {http.newBuilder().followRedirects(false).followSslRedirects(false).build()}
     private suspend fun <T> readResponse(request: Request, client: OkHttpClient, read: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
-        val call=client.newCall(request)
+        val searching = continuation.context[SearchTransport.Key] != null
+        if (searching && SearchSourcePolicy.forbiddenHost(request.url.host)) {
+            continuation.resumeWithException(SourceFailure("Источник исключён из глобального поиска"))
+            return@suspendCancellableCoroutine
+        }
+        // Search metadata clients use fixed endpoints. A redirect must never
+        // escape the permitted origin into an excluded provider.
+        val selected = if (searching && client === http) noRedirects else client
+        val call=selected.newCall(request)
         continuation.invokeOnCancellation {call.cancel()}
         call.enqueue(object:Callback {
             override fun onFailure(call:Call,e:IOException) {if(continuation.isActive)continuation.resumeWithException(e)}
@@ -117,7 +125,29 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
         }
     }
 
+    private val musicBrainzLock = kotlinx.coroutines.sync.Mutex()
+    private var musicBrainzNext = 0L
+
     internal suspend fun waveCatalogResponse(url: String): WaveCatalogResponse {
+        if (url.toHttpUrlOrNull()?.host == "musicbrainz.org")
+            return musicBrainzLock.withLock {
+                delay((musicBrainzNext - System.nanoTime() / 1_000_000L).coerceAtLeast(0))
+                musicBrainzNext = System.nanoTime() / 1_000_000L + 1_100
+                try {
+                    readWaveCatalogResponse(url)
+                } catch (failure: SourceFailure) {
+                    if (failure.requestsDelay()) {
+                        val now = System.currentTimeMillis()
+                        val until = failure.retryAfter?.let { ru.nedotify.app.downloads.retryAfterTime(it, now) } ?: now + 5_000
+                        musicBrainzNext = maxOf(musicBrainzNext, System.nanoTime() / 1_000_000L + (until - now).coerceAtLeast(0))
+                    }
+                    throw failure
+                }
+            }
+        return readWaveCatalogResponse(url)
+    }
+
+    private suspend fun readWaveCatalogResponse(url: String): WaveCatalogResponse {
         val request = Request.Builder().url(url)
             .header("User-Agent", "Soneth/3.2.1 (https://github.com/PoviceProgrammer/NeDotify-Android)")
             .header("Accept", "application/json").build()
@@ -442,25 +472,32 @@ class SoundCloudClient(
             sourceJson(network.get(url.build().toString()))
         }
 
-    private fun parseTrack(item: JSONObject): Track? {
+    private fun parseTrack(item: JSONObject): Track? = parseTrack(item, retainUnavailable = false)
+
+    private fun parseTrack(item: JSONObject, retainUnavailable: Boolean): Track? {
         val id = item.optText("id")
-        if (id.isBlank() || !item.optBoolean("streamable", false) || soundCloudPolicyFailure(item) != null) return null
+        if (id.isBlank()) return null
         val formats = item.optJSONObject("media")?.optJSONArray("transcodings")?.objects()
         val fullAudio = formats?.filter { soundCloudFullAudio(it) && it.optText("url").isNotBlank() }
-        if (fullAudio?.isEmpty() == true) return null
+        val playable = item.optBoolean("streamable", false) && soundCloudPolicyFailure(item) == null &&
+            fullAudio?.isEmpty() != true
+        if (!playable && !retainUnavailable) return null
         val artist = item.optJSONObject("publisher_metadata")?.optText("artist").orEmpty().ifBlank {
-            item.optJSONObject("user")?.optText("username").orEmpty().ifBlank { "SoundCloud" }
+            item.optJSONObject("user")?.optText("username").orEmpty()
         }
+        val title = item.optText("title")
+        if (retainUnavailable && (title.isBlank() || artist.isBlank())) return null
         val track = Track(
             id = "soundcloud:$id",
-            title = item.optText("title"),
-            artist = artist,
-            durationMs = item.optLong("duration"),
+            title = title,
+            artist = artist.ifBlank { "SoundCloud" },
+            durationMs = if (retainUnavailable) maxOf(item.optLong("duration"), item.optLong("full_duration"))
+                else item.optLong("duration"),
             source = "soundcloud",
             sourceId = id,
             sourceUrl = item.optText("permalink_url"),
             coverUrl = SoundCloudCatalog.artwork(item.optText("artwork_url")),
-            mimeType = if (fullAudio.orEmpty().any {
+            mimeType = if (!playable || fullAudio.orEmpty().any {
                     it.optJSONObject("format")?.optText("protocol")?.lowercase(Locale.ROOT) == "progressive"
                 }) "" else SOUND_CLOUD_HLS,
         )
@@ -667,24 +704,40 @@ class SoundCloudClient(
         val release = api("playlists/${key.id}", mapOf("show_tracks" to "true"))
         val album = SoundCloudCatalog.album(release)?.takeIf { it.key == key }
             ?: throw SourceFailure("SoundCloud не подтвердил выбранный релиз")
-        return AlbumPage(album, playlistTracks(release, key.id, album.trackCount, album.title, album.artwork))
+        return AlbumPage(album, playlistTracks(release, key.id, album.trackCount, album.title, album.artwork).tracks)
     }
 
     internal suspend fun playlist(url: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
-        val release = api("resolve", mapOf("url" to url, "show_tracks" to "true"))
+        val release = try {
+            api("resolve", mapOf("url" to url, "show_tracks" to "true"))
+        } catch (error: SourceFailure) {
+            if (error.httpCode != 404) throw error
+            // SoundCloud also returns 404 for playlists unavailable to a guest.
+            throw SourceFailure(
+                "Плейлист SoundCloud не найден или закрыт. Проверьте, что он общедоступен, и скопируйте новую ссылку.",
+                error.httpCode,
+            ).also { it.initCause(error) }
+        }
         val id = release.optText("id")
         if (release.optText("kind") != "playlist" || !id.matches(Regex("[0-9]{1,24}")))
             throw SourceFailure("Ссылка SoundCloud не ведёт на плейлист")
         val title = release.optText("title").ifBlank { "Плейлист SoundCloud" }
         val count = release.optInt("track_count").takeIf { it > 0 }
         val artwork = SoundCloudCatalog.artwork(release.optText("artwork_url"))
-        val tracks = playlistTracks(release, id, count, "", artwork, CatalogImportController.MAX_ITEMS, onExtracted)
-        return playlistPreview("soundcloud", title, tracks.map(Track::asCatalogTrack), count,
+        val tracks = playlistTracks(release, id, count, "", artwork, CatalogImportController.MAX_ITEMS,
+            onExtracted, retainUnavailable = true)
+        val preview = playlistPreview("soundcloud", title, tracks.tracks.map(Track::asCatalogTrack), count,
             coverUrl = artwork, author = release.optJSONObject("user")?.optText("username").orEmpty())
+        val unavailable = tracks.unavailable
+        if (unavailable == 0) return preview
+        val availability = "Для части плейлиста ($unavailable из ${preview.tracks.size}) нет полной записи SoundCloud. При воспроизведении Soneth попробует подобрать доступную версию."
+        return preview.copy(warning = listOfNotNull(preview.warning, availability).joinToString("\n"))
     }
 
+    private data class PlaylistTracks(val tracks: List<Track>, val unavailable: Int)
+
     private suspend fun playlistTracks(release: JSONObject, id: String, count: Int?, title: String, artwork: String,
-        limit: Int = Int.MAX_VALUE, onExtracted: (Int) -> Unit = {}): List<Track> {
+        limit: Int = Int.MAX_VALUE, onExtracted: (Int) -> Unit = {}, retainUnavailable: Boolean = false): PlaylistTracks {
         val embedded = release.optJSONArray("tracks")?.objects()
         val rows = (if (embedded == null || minOf(count ?: 0, limit) > embedded.size)
             collectionAt("playlists/$id/tracks", limit) else embedded).take(limit)
@@ -694,12 +747,36 @@ class SoundCloudClient(
             collection(apiJson("tracks", mapOf("ids" to ids.joinToString(","))))
         }.associateBy { it.optText("id") }
         val seen = hashSetOf<String>()
-        val tracks = rows.mapNotNull { row ->
-            parseTrack(resolved[row.optText("id")] ?: row)?.let {
-                it.copy(album = title, coverUrl = it.coverUrl.ifBlank { artwork })
+        var unavailable = 0
+        val tracks = buildList {
+            for (row in rows) {
+                val metadata = resolved[row.optText("id")] ?: row
+                val direct = parseTrack(metadata)
+                val candidate = direct ?: if (retainUnavailable) parseTrack(metadata, retainUnavailable = true) else null
+                val track = candidate ?: continue
+                val imported = if (retainUnavailable) {
+                    publicPlaylistTrack(track, metadata) ?: continue
+                } else track
+                if (!seen.add(imported.id)) continue
+                if (direct == null) unavailable++
+                add(imported.copy(album = title, coverUrl = imported.coverUrl.ifBlank { artwork }))
+                onExtracted(seen.size)
             }
-        }.filter { if (seen.add(it.id)) { onExtracted(seen.size); true } else false }
-        return tracks
+        }
+        return PlaylistTracks(tracks, unavailable)
+    }
+
+    // Playlist import preserves public metadata even if this provider has no full playable recording.
+    // Only canonical public track pages are stored; sharing credentials never enter the library.
+    private fun publicPlaylistTrack(track: Track, metadata: JSONObject): Track? {
+        val link = track.sourceUrl.toHttpUrlOrNull() ?: return null
+        if (metadata.optText("sharing").equals("private", ignoreCase = true) ||
+            !track.sourceId.matches(Regex("[0-9]{1,24}")) || track.title.isBlank() ||
+            !link.isHttps || link.port != 443 || link.username.isNotEmpty() || link.password.isNotEmpty() ||
+            link.host !in setOf("soundcloud.com", "www.soundcloud.com") ||
+            link.pathSegments.count { it.isNotBlank() } != 2 || link.queryParameter("secret_token") != null
+        ) return null
+        return track.copy(sourceUrl = link.newBuilder().query(null).fragment(null).build().toString())
     }
 
     private fun collection(value: Any?): List<JSONObject> = when (value) {

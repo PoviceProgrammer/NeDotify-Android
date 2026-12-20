@@ -134,8 +134,8 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                 name = it.getString("name").orEmpty(),
                 artists = it.getStringArrayList("artists").orEmpty(),
                 scan = it.getBoolean("scan"),
-                platform = restoredPlatform,
-                link = it.getString("link").orEmpty(),
+                platform = restoredPlatform?.takeIf { entry -> entry.importEnabled },
+                link = it.getString("link")?.takeUnless { restoredPlatform?.importEnabled == false }.orEmpty(),
                 vkTitle = it.getString("vk_title").orEmpty(),
                 appearance = initial.appearance.copy(
                     mode = it.getString("mode")?.takeIf { m -> m in PreferenceValues.modes } ?: initial.appearance.mode,
@@ -200,6 +200,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
     fun scan(value: Boolean) = edit { it.copy(scan = value) }
 
     fun selectPlatform(platform: PlaylistPlatform?) {
+        if (platform?.importEnabled == false) return
         val current = _draft.value?.takeUnless { it.submitting } ?: return
         if (current.platform == platform) return
         linkCheck?.cancel()
@@ -359,6 +360,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
 
     fun checkLink() {
         val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink && it.link.isNotBlank() } ?: return
+        if (current.platform?.importEnabled == false) return
         store(current.copy(checkingLink = true, preview = null, linkError = null, extracted = 0, fileName = null))
         linkCheck = viewModelScope.launch {
             try {

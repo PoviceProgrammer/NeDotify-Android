@@ -14,16 +14,17 @@ import ru.nedotify.app.data.Track
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class SearchViewModel(application: Application, savedState: SavedStateHandle) : FeatureViewModel(application, savedState) {
     private val requests = SearchRequestController(viewModelScope, savedState,
-        { query, offline, originalOnly -> repository.searchEverywhere(query, offline, originalOnly) { app.downloads.storage.bytes(it) } },
+        { query, offline, originalOnly -> repository.searchEverywhere(query, offline, originalOnly) { app.downloads.storage.verifiedSearchBytes(it) } },
         repository.preferences.appearance.map { it.offline }, libraryChanges = repository.observeSearchLibrary(),
+        providerChanges = repository.providers.status.map { it.spotifyRevision }.distinctUntilChanged().drop(1).map { Unit },
         fetchMore = { query, offline, originalOnly, cursors ->
-            repository.searchEverywhere(query, offline, originalOnly, cursors) { app.downloads.storage.bytes(it) }
+            repository.searchEverywhere(query, offline, originalOnly, cursors) { app.downloads.storage.verifiedSearchBytes(it) }
         },
         fetchLocal = { query, originalOnly, offline ->
-            repository.searchLocalResults(query, originalOnly, offline) { app.downloads.storage.bytes(it) }
+            repository.searchLocalResults(query, originalOnly, offline) { app.downloads.storage.verifiedSearchBytes(it) }
         },
         fetchLyrics = { query, offline ->
-            repository.searchEverywhere(query, offline, originalOnly = false, lyricsOnly = true) { app.downloads.storage.bytes(it) }
+            repository.searchEverywhere(query, offline, originalOnly = false, lyricsOnly = true) { app.downloads.storage.verifiedSearchBytes(it) }
         })
     val query = requests.query
     val lyricsOnly = requests.lyricsOnly

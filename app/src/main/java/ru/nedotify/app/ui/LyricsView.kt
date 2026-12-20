@@ -171,7 +171,7 @@ internal fun LyricsContent(
     }
     val reducedMotion = LocalReduceMotion.current
     val powerSave = LocalPowerSave.current
-    val scrollDuration = if (powerSave) 300 else 840
+    val maxScrollDuration = if (powerSave) 300 else 840
 
     LaunchedEffect(dragging) { if (dragging) browsing = true }
     LaunchedEffect(list, browsing, dragging) {
@@ -197,7 +197,8 @@ internal fun LyricsContent(
     val defaultLinePx = remember(density) { with(density) { 68.dp.toPx() } }
     val viewportHeight by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height } }
 
-    LaunchedEffect(targetItemIndex, focalRatio, list, browsing, dragging, scrubbing, autoScroll, page, reducedMotion, scrollDuration, viewportHeight) {
+    LaunchedEffect(targetItemIndex, focalRatio, list, browsing, dragging, scrubbing, autoScroll, page, reducedMotion,
+        maxScrollDuration, playbackSpeed, lines, viewportHeight) {
         fun settleLineLead() {
             if (reducedMotion || powerSave) lineLead.floatValue = 0f
             else if (lineLead.floatValue != 0f) launch {
@@ -219,6 +220,15 @@ internal fun LyricsContent(
         val visible = layout.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
         val snap = reducedMotion || !hasFocused
         val consecutive = followedItem >= 0 && abs(targetItemIndex - followedItem) == 1
+        val nextTime = lines.getOrNull(active + 1)?.timeMs
+        val speed = playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
+        // A new line should reach its focal point before the next timestamp.
+        // The small reserve also absorbs frame quantisation and sample delivery.
+        val remainingMs = nextTime?.let { ((it - displayPosState.value).coerceAtLeast(0L) / speed).toInt() }
+        val scrollDuration = if (consecutive && remainingMs != null) {
+            (remainingMs * .8f).toInt().coerceIn(80, maxScrollDuration)
+        } else maxScrollDuration
+        val followEase = if (scrollDuration < maxScrollDuration) LyricsEase else LyricsFollowEase
         followedItem = targetItemIndex
         fun restoreOpacity() {
             if (jumpOpacity.value < 1f) launch {
@@ -236,7 +246,7 @@ internal fun LyricsContent(
                 list.scroll {
                     var consumed = 0f
                     animate(0f, 1f, animationSpec = tween(scrollDuration, easing = LinearEasing)) { time, _ ->
-                        val progress = LyricsFollowEase.transform(time)
+                        val progress = followEase.transform(time)
                         consumed += scrollBy(delta * progress - consumed)
                         val remaining = 1f - progress
                         // The focused row leads early, then returns to its normal layout position.
@@ -248,7 +258,7 @@ internal fun LyricsContent(
                 settleLineLead()
                 if (abs(delta) > 1f) {
                     if (snap) list.scrollBy(delta)
-                    else list.animateScrollBy(delta, tween(durationMillis = scrollDuration, easing = LyricsFollowEase))
+                    else list.animateScrollBy(delta, tween(durationMillis = scrollDuration, easing = followEase))
                 }
             }
         } else {
@@ -267,7 +277,7 @@ internal fun LyricsContent(
                 val anchor = if (targetItemIndex < firstVisible) layout.visibleItemsInfo.first()
                 else layout.visibleItemsInfo.last()
                 val estimatedCenter = anchor.offset + anchor.size / 2f + (targetItemIndex - anchor.index) * avgSize
-                list.animateScrollBy(estimatedCenter - focalY, tween(durationMillis = scrollDuration, easing = LyricsFollowEase))
+                list.animateScrollBy(estimatedCenter - focalY, tween(durationMillis = scrollDuration, easing = followEase))
                 val settledLayout = list.layoutInfo
                 val settled = settledLayout.visibleItemsInfo.firstOrNull { it.index == targetItemIndex }
                 if (settled != null) {

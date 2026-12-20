@@ -106,7 +106,8 @@ class LyricsViewModel(application: Application, savedState: SavedStateHandle) : 
     ) {
         val id = expectedTrackId ?: playback.value.id
         val current = _lyricsState.value
-        if (!forceRefresh && current.trackId == id && (current.loading || current.hasContent)) return
+        // A debounced prefetch for this track is already the load; don't cancel and restart it.
+        if (!forceRefresh && current.trackId == id && (current.loading || current.hasContent || lyricsJob?.isActive == true)) return
         lyricsJob?.cancel()
         if (id.isBlank()) {
             _lyricsState.value = LyricsState()

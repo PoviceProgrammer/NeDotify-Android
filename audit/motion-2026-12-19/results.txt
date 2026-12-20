@@ -1,0 +1,32 @@
+MOTION mini home=266.0 drag=203.6 after=[203.6, 206.92566, 214.45729, 223.55183, 232.61763, 240.79005] id=A
+MOTION tab beforeRelease fraction=0.8068182 incomingX=0.0.dp active=HOME
+MOTION position normal=[[10208, 10256, 10272, 10288], [10496, 10512, 10528, 10544], [10752, 10768, 10784, 10800]] lateTail=[11360, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368] resume=[11600, 11616, 11632]
+Error in playbackClock(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: Clock stalls and jumps after delayed sample
+MOTION row returning=84.0 regrab=false next=70.0
+MOTION lyrics initial=218.0 interval=192 values=[259.0, 288.0, 309.0, 323.0, 333.0, 340.0, 345.0] final=217.0
+Error in fastLines(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: Active line drifts by at least 48 px
+MOTION glass=true samples=[10048, 10064, 10080, 10096, 10112, 10128, 10144, 10160, 10176, 10192, 10208, 10224, 10240, 10256, 10272, 10288] after=[10288, 10288, 10288]
+MOTION row returning=84.0 regrab=true next=8.0
+Error in grabReturningRow(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: Row jumps on re-grab
+MOTION lyrics initial=218.0 interval=960 values=[217.0, 218.0, 217.0, 218.0, 218.0, 217.0, 218.0] final=218.0
+MOTION mini home=266.0 drag=203.6 after=[266.0, 266.0, 266.0, 266.0, 266.0, 266.0] id=B
+Error in miniSwipe(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: Swipe jumps on changing id
+MOTION lyrics initial=218.0 interval=400 values=[232.0, 237.0, 237.0, 237.0, 237.0, 238.0, 238.0] final=217.0
+MOTION sheet Y=320.0 after1=320.0 during=549.0 calls1=1 final=1
+Error in sheetExit(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: Navigation before sheet exited expected:<0> but was:<1>
+MOTION glass=false samples=[10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000] after=[10256, 10256, 10256]
+Error in noGlass(ru.nedotify.app.ui.MotionAudit):
+java.lang.AssertionError: No intermediate progress
+Time: 20.005
+java.lang.AssertionError: Clock stalls and jumps after delayed sample
+java.lang.AssertionError: Active line drifts by at least 48 px
+java.lang.AssertionError: Row jumps on re-grab
+java.lang.AssertionError: Swipe jumps on changing id
+java.lang.AssertionError: Navigation before sheet exited expected:<0> but was:<1>
+java.lang.AssertionError: No intermediate progress
+Tests run: 12,  Failures: 6

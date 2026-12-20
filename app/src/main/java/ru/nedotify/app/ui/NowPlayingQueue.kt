@@ -39,11 +39,30 @@ internal fun canSkipToPrevious(player:Player):Boolean =
  */
 internal fun queueRow(media:MediaItem,old:QueueRow?):QueueRow {
     val metadata=media.mediaMetadata
-    val title=metadata.title?.toString().orEmpty()
-    val artist=metadata.artist?.toString().orEmpty()
-    val artwork=metadata.artworkUri?.toString().orEmpty()
     val duration=metadata.durationMs?.coerceAtLeast(0)?:0
     val waveTrace = metadata.extras?.getString(WAVE_TRACE)?.takeIf(String::isNotBlank)
-    return if(old!=null&&old.id==media.mediaId&&old.title==title&&old.artist==artist&&old.artwork==artwork&&old.durationMs==duration&&old.waveTrace==waveTrace)old
-        else QueueRow(media.mediaId,title,artist,artwork,duration,waveTrace)
+    val artworkUri=metadata.artworkUri
+    if(old!=null&&old.id==media.mediaId&&old.durationMs==duration&&old.waveTrace==waveTrace&&
+        old.title.contentMatches(metadata.title)&&old.artist.contentMatches(metadata.artist)) {
+        val artworkMatches = when {
+            artworkUri!=null && old.artworkUri!=null -> artworkUri===old.artworkUri || artworkUri==old.artworkUri
+            artworkUri==null -> old.artworkUri==null && old.artwork.isEmpty()
+            old.artworkUri==null -> old.artwork==artworkUri.toString()
+            else -> false
+        }
+        if(artworkMatches) {
+            if(artworkUri!=null && old.artworkUri==null)old.artworkUri=artworkUri
+            return old
+        }
+    }
+    return QueueRow(media.mediaId,metadata.title?.toString().orEmpty(),metadata.artist?.toString().orEmpty(),
+        artworkUri?.toString().orEmpty(),duration,waveTrace).also {it.artworkUri=artworkUri}
+}
+
+/** Compares a mirrored row string with Media3 metadata without allocating a copy first. */
+private fun String.contentMatches(other:CharSequence?):Boolean {
+    if(other==null)return isEmpty()
+    if(length!=other.length)return false
+    for(index in indices)if(this[index]!=other[index])return false
+    return true
 }

@@ -1,0 +1,7 @@
+gradle.beforeProject { p ->
+    p.pluginManager.withPlugin('com.android.application') {
+        p.androidComponents.finalizeDsl { dsl ->
+            dsl.sourceSets.androidTest.kotlin.srcDir(p.rootProject.file('audit/downloads-2026-12-19/src'))
+        }
+    }
+}

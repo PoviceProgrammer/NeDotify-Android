@@ -44,47 +44,65 @@ internal object CoverAtmospheres {
     private const val SampleSize=112
     private const val BlurRadius=4
     private val cache=object:LruCache<String,CoverAtmosphere>(24){}
+    private val loaderScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val inFlight = ConcurrentHashMap<String, Deferred<CoverAtmosphere?>>()
     fun cached(uri: String, radius: Int = BlurRadius): CoverAtmosphere? = cache.get("$radius:$uri")
+    fun putIfAbsent(uri: String, atmosphere: CoverAtmosphere, radius: Int = BlurRadius): CoverAtmosphere {
+        val key = "$radius:$uri"
+        cache.get(key)?.let { return it }
+        cache.put(key, atmosphere)
+        return atmosphere
+    }
     suspend fun load(context:Context,uri:String, radius: Int = BlurRadius):CoverAtmosphere? {
         val key = "$radius:$uri"
         cache.get(key)?.let {return it}
         val existing = inFlight[key]
-        if (existing != null) {
-            return try {
-                existing.await()
-            } catch (_: CancellationException) {
-                if (currentCoroutineContext().isActive) null else throw CancellationException()
+        if (existing != null) return awaitLoad(existing)
+        val created = loaderScope.async(start = CoroutineStart.LAZY) {
+            try {
+                val result = context.imageLoader.execute(
+                    ImageRequest.Builder(context).data(uri)
+                        .size(SampleSize, SampleSize).scale(Scale.FIT).allowHardware(false).build(),
+                )
+                if (result !is SuccessResult) return@async null
+                withContext(Dispatchers.Default) {
+                    val (width, height) = sampleDimensions(result.image.width, result.image.height)
+                    fromBitmap(result.image.toBitmap(width, height), radius)
+                }.also { cache.put(key, it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
         }
-        return coroutineScope {
-            val created = async(Dispatchers.IO) {
-                try {
-                    val result = context.imageLoader.execute(
-                        ImageRequest.Builder(context).data(uri)
-                            .size(SampleSize, SampleSize).scale(Scale.FIT).allowHardware(false).build(),
-                    )
-                    if (result !is SuccessResult) return@async null
-                    val atmosphere = withContext(Dispatchers.Default) {
-                        val (width, height) = sampleDimensions(result.image.width, result.image.height)
-                        fromBitmap(result.image.toBitmap(width, height), radius)
-                    }
-                    cache.put(key, atmosphere)
-                    atmosphere
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    inFlight.remove(key)
-                }
-            }
-            val prev = inFlight.putIfAbsent(key, created)
-            if (prev != null) {
-                created.cancel()
-                prev.await()
-            } else {
-                created.await()
+        created.invokeOnCompletion { inFlight.remove(key, created) }
+        val previous = inFlight.putIfAbsent(key, created)
+        if (previous != null) {
+            created.cancel()
+            return awaitLoad(previous)
+        }
+        created.start()
+        return awaitLoad(created)
+    }
+    private suspend fun awaitLoad(deferred: Deferred<CoverAtmosphere?>): CoverAtmosphere? = try {
+        deferred.await()
+    } catch (cancelled: CancellationException) {
+        // A cancelled caller must not cancel the shared decode owned by loaderScope.
+        currentCoroutineContext().ensureActive()
+        null
+    } catch (_: Exception) {
+        null
+    }
+    fun prefetch(context: Context, artwork: String, offline: Boolean = false) {
+        if (artwork.isBlank()) return
+        val appContext = context.applicationContext
+        loaderScope.launch {
+            try {
+                val model = artworkModel(artwork, offline, appContext.filesDir) ?: return@launch
+                load(appContext, model)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
             }
         }
     }
@@ -156,20 +174,53 @@ internal object CoverAtmospheres {
     }
 
     private fun blur(source:IntArray,destination:IntArray,width:Int,height:Int,horizontal:Boolean,radius: Int) {
-        val count=radius*2+1
-        for(y in 0 until height)for(x in 0 until width){
-            var red=0
-            var green=0
-            var blue=0
-            for(offset in -radius..radius){
-                val index=if(horizontal)y*width+(x+offset).coerceIn(0,width-1)
-                    else (y+offset).coerceIn(0,height-1)*width+x
-                val pixel=source[index]
-                red+=AndroidColor.red(pixel)
-                green+=AndroidColor.green(pixel)
-                blue+=AndroidColor.blue(pixel)
+        val r = radius.coerceAtLeast(0)
+        val count=r*2+1
+        if (horizontal) {
+            for(y in 0 until height) {
+                val row=y*width
+                var red=0
+                var green=0
+                var blue=0
+                for(offset in -r..r) {
+                    val pixel=source[row]
+                    red+=AndroidColor.red(pixel)
+                    green+=AndroidColor.green(pixel)
+                    blue+=AndroidColor.blue(pixel)
+                }
+                for(x in 0 until width) {
+                    destination[row+x]=AndroidColor.rgb(red/count,green/count,blue/count)
+                    if(x+1<width) {
+                        val out=source[row+(x-r).coerceIn(0,width-1)]
+                        val into=source[row+(x+r+1).coerceIn(0,width-1)]
+                        red+=AndroidColor.red(into)-AndroidColor.red(out)
+                        green+=AndroidColor.green(into)-AndroidColor.green(out)
+                        blue+=AndroidColor.blue(into)-AndroidColor.blue(out)
+                    }
+                }
             }
-            destination[y*width+x]=AndroidColor.rgb(red/count,green/count,blue/count)
+        } else {
+            for(x in 0 until width) {
+                var red=0
+                var green=0
+                var blue=0
+                for(offset in -r..r) {
+                    val pixel=source[offset.coerceIn(0,height-1)*width+x]
+                    red+=AndroidColor.red(pixel)
+                    green+=AndroidColor.green(pixel)
+                    blue+=AndroidColor.blue(pixel)
+                }
+                for(y in 0 until height) {
+                    destination[y*width+x]=AndroidColor.rgb(red/count,green/count,blue/count)
+                    if(y+1<height) {
+                        val out=source[(y-r).coerceIn(0,height-1)*width+x]
+                        val into=source[(y+r+1).coerceIn(0,height-1)*width+x]
+                        red+=AndroidColor.red(into)-AndroidColor.red(out)
+                        green+=AndroidColor.green(into)-AndroidColor.green(out)
+                        blue+=AndroidColor.blue(into)-AndroidColor.blue(out)
+                    }
+                }
+            }
         }
     }
 }
@@ -202,15 +253,25 @@ internal fun rememberCoverAtmosphere(
             else artworkModel(artwork, offline, context.filesDir)
         }
         val cached = remember(directModel) { directModel?.let { CoverAtmospheres.cached(it) } }
-        val atmosphere by produceState<CoverAtmosphere?>(cached, artwork, offline, context) {
+        val retained = remember { mutableStateOf<CoverAtmosphere?>(null) }
+        LaunchedEffect(artwork, offline, context, directModel) {
             if (artwork.isBlank()) {
-                value = null
-                return@produceState
+                retained.value = null
+                return@LaunchedEffect
             }
             val model = directModel ?: withContext(Dispatchers.IO) { artworkModel(artwork, offline, context.filesDir) }
-            value = model?.let { CoverAtmospheres.load(context, it) }
+            if (model == null) {
+                retained.value = null
+                return@LaunchedEffect
+            }
+            val hit = CoverAtmospheres.cached(model)
+            if (hit != null) {
+                retained.value = hit
+                return@LaunchedEffect
+            }
+            retained.value = CoverAtmospheres.load(context, model)
         }
-        return atmosphere
+        return if (artwork.isBlank()) null else cached ?: retained.value
     }
     val model=rememberArtworkModel(artwork,offline)
     val initialCached = remember(model) { model?.let { CoverAtmospheres.cached(it) } }

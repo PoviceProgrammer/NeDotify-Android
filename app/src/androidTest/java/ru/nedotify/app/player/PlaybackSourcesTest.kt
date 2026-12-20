@@ -62,6 +62,37 @@ class PlaybackSourcesTest {
         assertEquals(2,manifestReads)
     }
 
+    @Test fun selectedSyntheticAudioMeasuresTimeToFirstAudioPosition() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val started = java.util.concurrent.atomic.AtomicLong()
+        val elapsed = java.util.concurrent.atomic.AtomicLong(-1)
+        val played = CountDownLatch(1)
+        lateinit var player: ExoPlayer
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val factory = DefaultMediaSourceFactory(DataSource.Factory { ByteArrayDataSource(wav()) })
+            player = ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+            player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onAudioPositionAdvancing(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                                                      playoutStartSystemTimeMs: Long) {
+                    if (elapsed.compareAndSet(-1, android.os.SystemClock.elapsedRealtime() - started.get())) played.countDown()
+                }
+            })
+            started.set(android.os.SystemClock.elapsedRealtime())
+            player.setMediaItem(MediaItem.Builder().setUri("memory://fixture.wav").setMediaId("search:fixture")
+                .build().withSearchSelectedAt(started.get()))
+            player.prepare()
+            player.play()
+        }
+        try {
+            assertTrue("Media3 did not advance audio position", played.await(10, TimeUnit.SECONDS))
+            android.util.Log.i("SmartSearchFixture", "SYNTHETIC_TIME_TO_PLAY ms=${elapsed.get()}")
+            assertTrue(elapsed.get() >= 0)
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+        }
+    }
+
     @Test fun offlineDetachAcknowledgmentWaitsForTheRealLoaderToClose() {
         val instrumentation=InstrumentationRegistry.getInstrumentation()
         val leases=OfflineReadLeases()

@@ -279,7 +279,7 @@ private fun WelcomePermissionCard(
     }
 }
 
-private data class WelcomeArtistOption(val name: String, val image: String = "")
+private data class WelcomeArtistOption(val name: String, val image: String = "", val aliases: List<String> = emptyList())
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -295,9 +295,12 @@ internal fun WelcomeArtistsStep(
         runCatching {
             val rows = context.assets.open("onboarding-artists/sources.json").bufferedReader().use { JSONArray(it.readText()) }
             List(rows.length()) { index ->
+                val row = rows.getJSONObject(index)
+                val aliases = row.optJSONArray("aliases")
                 WelcomeArtistOption(
-                    name = rows.getJSONObject(index).getString("name"),
+                    name = row.getString("name"),
                     image = "file:///android_asset/onboarding-artists/$index.jpg",
+                    aliases = if (aliases == null) emptyList() else List(aliases.length()) { aliases.getString(it) },
                 )
             }
         }.getOrDefault(emptyList())
@@ -396,7 +399,7 @@ internal fun WelcomeArtistsStep(
             if (term.isBlank()) {
                 quick
             } else {
-                (quick.filter { it.name.contains(term, ignoreCase = true) } +
+                (quick.filter { it.name.contains(term, ignoreCase = true) || it.aliases.any { alias -> alias.contains(term, ignoreCase = true) } } +
                     search.artists.map { WelcomeArtistOption(it.title, it.artwork) })
                     .distinctBy { artistKey(it.name) }
             }
@@ -587,16 +590,8 @@ internal fun WelcomePlaylistImportStep(
     var manualExpanded by rememberSaveable { mutableStateOf(false) }
     var vkText by rememberSaveable { mutableStateOf("") }
 
-    val platforms = remember {
-        listOf(
-            PlaylistPlatform.SPOTIFY,
-            PlaylistPlatform.YANDEX,
-            PlaylistPlatform.YOUTUBE,
-            PlaylistPlatform.SOUNDCLOUD,
-            PlaylistPlatform.VK,
-            PlaylistPlatform.DEEZER,
-        )
-    }
+    val platforms = PlaylistPlatform.importOptions
+    val activePlatform = draft.platform?.takeIf { it.importEnabled }
 
     val isVkFailure = draft.linkError != null && (
         draft.platform == PlaylistPlatform.VK ||
@@ -695,8 +690,8 @@ internal fun WelcomePlaylistImportStep(
             }
         }
 
-        LiquidReveal(draft.platform != null) {
-            draft.platform?.let { platform ->
+        LiquidReveal(activePlatform != null) {
+            activePlatform?.let { platform ->
                 AppearanceSectionCard(modifier = Modifier.testTag("welcome-platform-fields")) {
                     Column(
                         modifier = Modifier

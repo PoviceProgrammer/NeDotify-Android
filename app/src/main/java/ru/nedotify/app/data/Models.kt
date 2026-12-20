@@ -92,7 +92,10 @@ data class SearchLibraryEntry(
     val mimeType: String,
     val durationMs: Long,
     val downloadedBytes: Long,
-)
+    val downloadGeneration: String = "",
+) {
+    val localCandidate: Boolean get() = localUri.isNotBlank() || downloadedBytes > 0
+}
 
 @Entity(tableName="offline_downloads",foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)])
 data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,val state:String="queued",
@@ -453,10 +456,10 @@ interface LibraryDao {
     suspend fun playableSearchTracks(): List<SearchTrack>
     @Query("""
         SELECT t.id,t.title,t.artist,t.album,t.source,t.coverUrl,t.localUri,t.mimeType,t.durationMs,
-               COALESCE(d.bytes,0) AS downloadedBytes
+               COALESCE(d.bytes,0) AS downloadedBytes, COALESCE(d.generation,'') AS downloadGeneration
         FROM tracks AS t
         LEFT JOIN offline_downloads AS d ON t.id=d.trackId AND d.state='complete'
-        WHERE t.localUri!='' OR d.trackId IS NOT NULL
+        WHERE t.localUri!='' OR d.trackId IS NOT NULL OR t.source='vk'
         ORDER BY t.addedAt DESC,t.id
     """)
     fun observeSearchLibrary(): kotlinx.coroutines.flow.Flow<List<SearchLibraryEntry>>

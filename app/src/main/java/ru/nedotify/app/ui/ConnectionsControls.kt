@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.AuthPkce
 import ru.nedotify.app.data.ProviderConnectionStatus
+import ru.nedotify.app.data.PlaylistPlatform
 import ru.nedotify.app.ui.style.controls.*
 
 /**
@@ -88,7 +89,9 @@ fun ConnectionsControls(status:ProviderConnectionStatus,onConfigureSpotify:(Stri
         }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             if(status.yandexConnected) {
-                BrandedButton({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
+                if (PlaylistPlatform.collectionImportEnabled("yandex")) {
+                    BrandedButton({onOpenCatalog("yandex")},enabled=!status.busy){Text("Коллекция")}
+                }
                 BrandedTextButton({onLogout("yandex")},enabled=!status.busy){Text("Выйти")}
             } else BrandedOutlinedButton({value="";editor="yandex";saving=false;revealed=false},enabled=!status.busy){Text("Подключить")}
         }

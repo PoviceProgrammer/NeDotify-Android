@@ -56,6 +56,7 @@ import ru.nedotify.app.data.PlayerSeekBarStyle
 private class PositionAnchor(
     var posMs: Long,
     var frameNanos: Long = 0L,
+    var sampleFrameNanos: Long = 0L,
     var lastAuthMs: Long = posMs,
     var lastPendingMs: Long? = null,
     var wasPaused: Boolean = true,
@@ -76,46 +77,55 @@ internal fun rememberPlaybackDisplayPosition(
     seek: PlaybackSeekState,
 ): State<Long> {
     val speed = playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val interpolate = playing && !LocalReduceMotion.current && !LocalPowerSave.current
     val source by rememberUpdatedState(authoritativePosition)
     val displayPos = remember(trackId) {
         mutableLongStateOf(Snapshot.withoutReadObservation { (seek.overridePosition ?: source()).coerceAtLeast(0) })
     }
     val anchor = remember(trackId) { PositionAnchor(Snapshot.withoutReadObservation { displayPos.longValue }) }
 
-    LaunchedEffect(trackId, playing, speed, durationMs, seek) {
+    LaunchedEffect(trackId, interpolate, speed, durationMs, seek) {
         anchor.frameNanos = 0L
-        anchor.posMs = maxOf(anchor.posMs, displayPos.longValue)
+        anchor.sampleFrameNanos = 0L
         val durationLimit = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
         val maxAhead = maxOf(600L, (450f * speed).toLong())
         snapshotFlow { source() to seek.overridePosition }.collectLatest { (actual, override) ->
             val clamped = actual.coerceIn(0L, durationLimit)
             val wasSeeking = anchor.lastPendingMs != null
             val moved = clamped != anchor.lastAuthMs
-            if (override != null || wasSeeking || !playing || anchor.wasPaused || moved) {
+            if (override != null || wasSeeking || !interpolate || anchor.wasPaused || moved) {
                 val next = override ?: clamped
                 val drift = next - displayPos.longValue
                 anchor.posMs = next
-                anchor.frameNanos = 0L
-                if (override != null || !playing || anchor.wasPaused || drift >= 0 || abs(drift) > 350L) {
+                anchor.sampleFrameNanos = 0L
+                // Explicit seeks and large discontinuities still land immediately.
+                // Modest positive drift is recovered by the visual clock below.
+                if (override != null || wasSeeking || !interpolate || anchor.wasPaused ||
+                    drift < -350L || drift > maxOf(1_500L, (1_500f * speed).toLong())) {
                     displayPos.longValue = next
                 }
             }
             anchor.lastAuthMs = clamped
             anchor.lastPendingMs = override
-            anchor.wasPaused = !playing
-            if (!playing || override != null) return@collectLatest
+            anchor.wasPaused = !interpolate
+            if (!interpolate || override != null) return@collectLatest
 
             // Stop asking for frames once the last playback sample can no longer be extrapolated.
             val cap = clamped + minOf(durationLimit - clamped, maxAhead)
             while (displayPos.longValue < cap) {
                 withFrameNanos { frameNanos ->
-                    if (anchor.frameNanos == 0L) {
-                        anchor.frameNanos = frameNanos
-                    } else {
-                        val elapsedMs = (frameNanos - anchor.frameNanos).coerceAtLeast(0L) / 1_000_000.0
-                        val advance = (elapsedMs * speed).toLong().coerceAtMost((cap - anchor.posMs).coerceAtLeast(0L))
-                        displayPos.longValue = maxOf(displayPos.longValue, anchor.posMs + advance)
-                    }
+                    val frameMs = if (anchor.frameNanos == 0L) 16.0 else
+                        ((frameNanos - anchor.frameNanos).coerceAtLeast(0L) / 1_000_000.0).coerceAtMost(32.0)
+                    if (anchor.sampleFrameNanos == 0L) anchor.sampleFrameNanos = frameNanos
+                    anchor.frameNanos = frameNanos
+                    val elapsedMs = (frameNanos - anchor.sampleFrameNanos).coerceAtLeast(0L) / 1_000_000.0
+                    val projected = anchor.posMs + (elapsedMs * speed).toLong()
+                        .coerceAtMost((cap - anchor.posMs).coerceAtLeast(0L))
+                    val current = displayPos.longValue
+                    val error = projected - current
+                    val step = (frameMs * speed + error * .12).coerceIn(0.0, frameMs * speed * 2.5)
+                    val roundedStep = step.roundToLong().coerceAtLeast(if (error > 0) 1L else 0L)
+                    displayPos.longValue = minOf(cap, current + roundedStep)
                 }
             }
         }

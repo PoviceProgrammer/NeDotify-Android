@@ -42,6 +42,10 @@ class ProviderHttp(http:OkHttpClient) {
     suspend fun text(request:Request,maxBytes:Int=2*1024*1024):String=textResponse(request,maxBytes).second
 
     internal suspend fun textResponse(request:Request,maxBytes:Int):Pair<HttpUrl,String> = suspendCancellableCoroutine {continuation->
+        if (continuation.context[SearchTransport.Key] != null && SearchSourcePolicy.forbiddenHost(request.url.host)) {
+            continuation.resumeWithException(SourceFailure("Источник исключён из глобального поиска"))
+            return@suspendCancellableCoroutine
+        }
         val call=client.newCall(request)
         continuation.invokeOnCancellation {call.cancel()}
         call.enqueue(object:Callback {

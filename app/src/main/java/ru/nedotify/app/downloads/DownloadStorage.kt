@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.inspector.MetadataRetriever
 import kotlinx.coroutines.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import ru.nedotify.app.data.*
 import java.io.DataInputStream
 import java.io.File
@@ -187,7 +188,8 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                     return@withinBudget hlsPackage(url, media, master.variableDefinitions, originSource).copy(variant = variant)
                 } catch (error: IOException) {
                     if (mediaOriginRequestsDelay(error)) throw error
-                    if (failure == null || mediaResponseStatus(error) in setOf(429, 503)) failure = error
+                    if (failure == null || downloadRetry(error, 0, mediaResponseStatus(error)) &&
+                        !downloadRetry(failure, 0, mediaResponseStatus(failure))) failure = error
                 }
             }
             throw (failure ?: SourceFailure("Все варианты HLS недоступны"))
@@ -314,6 +316,9 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
             }
     }
 
+    internal fun mediaBytes(id: String, pack: HlsPackage): Long =
+        pack.resources.map { downloadCacheKey(id, it.url) }.distinct().sumOf(::cachedBytes)
+
     fun downloader(id:String,url:String,mime:String,observed:ObservedKeys):Downloader {
         val item=MediaItem.Builder().setUri(url).setMimeType(mime.ifBlank {null}).build()
         if(mime.equals("application/x-mpegURL",true))return HlsDownloader.Factory(factory(id,true,observed)).create(item)
@@ -336,6 +341,9 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                 saveValidator={setMetadata(OFFLINE_VALIDATOR,it)},
                 requireRestart={setMetadata(OFFLINE_RESTART_REQUIRED,"1")},
                 continuations=network.mediaHttp,
+                // Keep the full logical length for Media3 while reading bounded YouTube ranges.
+                rangeChunkBytes=if (url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor) == "youtube")
+                    256L * 1024 else null,
             ))
         }.build()
         val upstream=OkHttpDataSource.Factory(http)
@@ -395,6 +403,23 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
     }
     fun keys(id:String):List<String> {val prefix=downloadPrefix(id);return cache.keys.filter {it.startsWith(prefix)}}
     fun bytes(id:String)=keys(id).sumOf {key->cache.getCachedSpans(key).sumOf {it.length}}
+
+    /** Search must not count missing backing files as an available offline package. */
+    internal fun verifiedSearchBytes(id: String): Long {
+        val resources = keys(id)
+        if (resources.isEmpty()) return 0
+        var total = 0L
+        for (resource in resources) {
+            val spans = cache.getCachedSpans(resource)
+            if (spans.isEmpty() || spans.any { span ->
+                    val file = span.file
+                    file == null || !file.isFile || file.length() < span.length
+                }) return 0
+            total += spans.sumOf { it.length }
+        }
+        return total
+    }
+
     fun remove(id:String) {keys(id).forEach(cache::removeResource)}
 
     /** Only resources in a recognizable download namespace can be reclaimed. */

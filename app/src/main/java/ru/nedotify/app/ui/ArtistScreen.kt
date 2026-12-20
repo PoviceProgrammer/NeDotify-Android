@@ -1,6 +1,5 @@
 package ru.nedotify.app.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -127,10 +126,9 @@ internal fun ArtistProfileContent(
     var sort by rememberSaveable { mutableStateOf(ArtistTrackSort.POPULAR) }
     val overview = rememberLazyListState()
     val loading = rememberLazyListState()
-    val list = key(section) { rememberLazyListState() }
     val photos = remember(page) { (page?.banners.orEmpty() + page?.artist?.artwork.orEmpty()).filter(String::isNotBlank).distinct() }
-    val pager = rememberPagerState { photos.size }
-    val scope = rememberCoroutineScope()
+    var selectedPhoto by rememberSaveable { mutableIntStateOf(0) }
+    val reduced = LocalReduceMotion.current
     val albums = remember(releases.data) { releases.data.orEmpty().filter {
         it.type != ReleaseType.SINGLE && (it.trackCount == null || it.trackCount > 1)
     } }
@@ -158,107 +156,121 @@ internal fun ArtistProfileContent(
         }
     }
     val closeSection = { section = null }
-    BackHandler(enabled = active && section != null, onBack = closeSection)
+    val sectionMotion = rememberLiquidBackTransition(section, null, active && section != null,
+        "artist-section", onBack = closeSection)
     MaterialTheme(colorScheme = artistColors) {
         CompositionLocalProvider(LocalContentColor provides artistColors.onSurface) {
             BoxWithConstraints(Modifier.fillMaxSize().background(artistColors.background).testTag("artist-page")) {
                 val heroHeight = (maxWidth * .76f).coerceIn(220.dp, 380.dp)
                 val albumWidth = (maxWidth * .54f).coerceIn(132.dp, 248.dp)
                 val columns = (maxWidth.value / (160 * LocalDensity.current.fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 4)
-                val selected = section
-                LazyColumn(
-                    modifier = Modifier.testTag("artist-scroll"),
-                    state = if (page == null) loading else if (selected == null) overview else list,
-                    contentPadding = PaddingValues(bottom = 24.dp + chromeBottomPadding()),
-                ) {
-                    if (page == null) {
-                        item("status") {
-                            Column(Modifier.padding(12.dp)) {
-                                BrandedIconButton(onBack, contentDescription = "Назад") { AnimatedIcon(AppIcons.Back, null) }
-                                CatalogStatus(profile, "Не удалось открыть исполнителя")
-                            }
-                        }
-                    } else {
-                        item("artist-hero") {
-                            ArtistProfileHero(page, photos, pager, heroHeight, onBack) { index ->
-                                scope.launch { pager.animateScrollToPage(index) }
-                            }
-                        }
-                        if (selected == null) {
-                            item("toolbar") {
-                                Box(liquidItemMotion()) {
-                                    ArtistTrackToolbar(searchOpen, query, sort,
-                                        onSearch = { searchOpen = !searchOpen; if (!searchOpen) query = "" },
-                                        onQuery = { query = it }, onSort = { sort = it })
+                sectionMotion.LiquidSwap(section, Modifier.fillMaxSize(),
+                    direction = { _, destination -> if (destination == null) -1 else 1 },
+                    motion = { _, _ -> LiquidTransition.Page }) { selected ->
+                    val detailList = rememberLazyListState()
+                    // Both pages can be drawn during the transition. Each needs its own
+                    // pager and scroll state; only the active scene remembers the photo.
+                    val pager = rememberPagerState(initialPage = selectedPhoto.coerceIn(0, (photos.size - 1).coerceAtLeast(0))) { photos.size }
+                    val scope = rememberCoroutineScope()
+                    LaunchedEffect(pager, section == selected) {
+                        if (section == selected) snapshotFlow { pager.settledPage }.collect { selectedPhoto = it }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().testTag("artist-scroll"),
+                        state = if (page == null) loading else if (selected == null) overview else detailList,
+                        contentPadding = PaddingValues(bottom = 24.dp + chromeBottomPadding()),
+                    ) {
+                        if (page == null) {
+                            item("status") {
+                                Column(Modifier.padding(12.dp)) {
+                                    BrandedIconButton(onBack, contentDescription = "Назад") { AnimatedIcon(AppIcons.Back, null) }
+                                    CatalogStatus(profile, "Не удалось открыть исполнителя")
                                 }
-                            }
-                            if (popular.isNotEmpty() && page.artist.key.source != "local") {
-                                item("popular-heading") {
-                                    Box(liquidItemMotion()) {
-                                        ArtistSectionHeading(ArtistSection.POPULAR.title) { section = ArtistSection.POPULAR }
-                                    }
-                                }
-                                artistTrackRows("popular", popular.take(5), popular, page.explicitTracks, trackRow = trackRow)
-                            }
-                            if (albums.isNotEmpty() || releases.data == null) {
-                                item("albums-heading") {
-                                    Box(liquidItemMotion()) {
-                                        ArtistSectionHeading(ArtistSection.ALBUMS.title,
-                                            if (albums.isEmpty()) null else ({ section = ArtistSection.ALBUMS }))
-                                    }
-                                }
-                                item("albums-shelf") {
-                                    Box(liquidItemMotion()) {
-                                        if (albums.isNotEmpty()) {
-                                            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                items(albums, key = { it.key.toString() }) { album ->
-                                                    ArtistAlbumCard(album, page.artist.title, Modifier.width(albumWidth).then(liquidItemMotion())) { onAlbum(album.key) }
-                                                }
-                                            }
-                                        } else Box(Modifier.padding(horizontal = 20.dp)) {
-                                            CatalogStatus(releases, "Не удалось загрузить альбомы")
-                                        }
-                                    }
-                                }
-                            }
-                            if (page.description.isNotBlank()) {
-                                item("about") { Box(liquidItemMotion()) { ArtistAboutCard(page.description) { bioOpen = true } } }
-                            }
-                            item("tracks-heading") {
-                                Box(liquidItemMotion()) {
-                                    ArtistSectionHeading(ArtistSection.TRACKS.title) { section = ArtistSection.TRACKS }
-                                }
-                            }
-                            artistTrackRows("all", all, all, page.explicitTracks, trackRow = trackRow)
-                            if (all.isEmpty()) item("tracks-empty") { Box(liquidItemMotion()) { ArtistEmptyTracks(query) } }
-                            if (recordings.error != null) item("tracks-error") {
-                                Box(liquidItemMotion().padding(horizontal = 20.dp)) { CatalogStatus(recordings, "Не удалось загрузить все треки") }
                             }
                         } else {
-                            val subtitle = when (selected) {
-                                ArtistSection.ALBUMS -> page.artist.title
-                                ArtistSection.POPULAR -> page.artist.title
-                                ArtistSection.TRACKS -> "${trackCountLabel(all.size)} · ${page.artist.title}"
-                            }
-                            item("detail-heading") { Box(liquidItemMotion()) { ArtistDetailHeading(selected.title, subtitle, closeSection) } }
-                            if (selected == ArtistSection.ALBUMS) {
-                                items(albums.chunked(columns), key = { "album-row:${it.first().key}" }) { row ->
-                                    Row(liquidItemMotion().fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        row.forEach { album ->
-                                            ArtistAlbumCard(album, page.artist.title, Modifier.weight(1f)) { onAlbum(album.key) }
-                                        }
-                                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            item("artist-hero") {
+                                ArtistProfileHero(page, photos, pager, heroHeight, onBack) { index ->
+                                    scope.launch {
+                                        if (reduced) pager.scrollToPage(index) else pager.animateScrollToPage(index)
                                     }
                                 }
+                            }
+                            if (selected == null) {
+                                item("toolbar") {
+                                    Box(liquidItemMotion()) {
+                                        ArtistTrackToolbar(searchOpen, query, sort,
+                                            onSearch = { searchOpen = !searchOpen; if (!searchOpen) query = "" },
+                                            onQuery = { query = it }, onSort = { sort = it })
+                                    }
+                                }
+                                if (popular.isNotEmpty() && page.artist.key.source != "local") {
+                                    item("popular-heading") {
+                                        Box(liquidItemMotion()) {
+                                            ArtistSectionHeading(ArtistSection.POPULAR.title) { section = ArtistSection.POPULAR }
+                                        }
+                                    }
+                                    artistTrackRows("popular", popular.take(5), popular, page.explicitTracks, trackRow = trackRow)
+                                }
+                                if (albums.isNotEmpty() || releases.data == null) {
+                                    item("albums-heading") {
+                                        Box(liquidItemMotion()) {
+                                            ArtistSectionHeading(ArtistSection.ALBUMS.title,
+                                                if (albums.isEmpty()) null else ({ section = ArtistSection.ALBUMS }))
+                                        }
+                                    }
+                                    item("albums-shelf") {
+                                        Box(liquidItemMotion()) {
+                                            if (albums.isNotEmpty()) {
+                                                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                    items(albums, key = { it.key.toString() }) { album ->
+                                                        ArtistAlbumCard(album, page.artist.title, Modifier.width(albumWidth).then(liquidItemMotion())) { onAlbum(album.key) }
+                                                    }
+                                                }
+                                            } else Box(Modifier.padding(horizontal = 20.dp)) {
+                                                CatalogStatus(releases, "Не удалось загрузить альбомы")
+                                            }
+                                        }
+                                    }
+                                }
+                                if (page.description.isNotBlank()) {
+                                    item("about") { Box(liquidItemMotion()) { ArtistAboutCard(page.description) { bioOpen = true } } }
+                                }
+                                item("tracks-heading") {
+                                    Box(liquidItemMotion()) {
+                                        ArtistSectionHeading(ArtistSection.TRACKS.title) { section = ArtistSection.TRACKS }
+                                    }
+                                }
+                                artistTrackRows("all", all, all, page.explicitTracks, trackRow = trackRow)
+                                if (all.isEmpty()) item("tracks-empty") { Box(liquidItemMotion()) { ArtistEmptyTracks(query) } }
+                                if (recordings.error != null) item("tracks-error") {
+                                    Box(liquidItemMotion().padding(horizontal = 20.dp)) { CatalogStatus(recordings, "Не удалось загрузить все треки") }
+                                }
                             } else {
-                                val rows = if (selected == ArtistSection.POPULAR) popular else all
-                                artistTrackRows("detail", rows, rows, page.explicitTracks, 24.dp, trackRow)
-                                if (rows.isEmpty()) item("detail-empty") { Box(liquidItemMotion()) { ArtistEmptyTracks(query) } }
-                                if (selected == ArtistSection.TRACKS && recordings.data == null && page.artist.key.source != "local") {
-                                    item("detail-status") {
-                                        Box(liquidItemMotion().padding(24.dp)) { CatalogStatus(recordings, "Не удалось загрузить все треки") }
+                                val subtitle = when (selected) {
+                                    ArtistSection.ALBUMS -> page.artist.title
+                                    ArtistSection.POPULAR -> page.artist.title
+                                    ArtistSection.TRACKS -> "${trackCountLabel(all.size)} · ${page.artist.title}"
+                                }
+                                item("detail-heading") { Box(liquidItemMotion()) { ArtistDetailHeading(selected.title, subtitle, closeSection) } }
+                                if (selected == ArtistSection.ALBUMS) {
+                                    items(albums.chunked(columns), key = { "album-row:${it.first().key}" }) { row ->
+                                        Row(liquidItemMotion().fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            row.forEach { album ->
+                                                ArtistAlbumCard(album, page.artist.title, Modifier.weight(1f)) { onAlbum(album.key) }
+                                            }
+                                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                        }
+                                    }
+                                } else {
+                                    val rows = if (selected == ArtistSection.POPULAR) popular else all
+                                    artistTrackRows("detail", rows, rows, page.explicitTracks, 24.dp, trackRow)
+                                    if (rows.isEmpty()) item("detail-empty") { Box(liquidItemMotion()) { ArtistEmptyTracks(query) } }
+                                    if (selected == ArtistSection.TRACKS && recordings.data == null && page.artist.key.source != "local") {
+                                        item("detail-status") {
+                                            Box(liquidItemMotion().padding(24.dp)) { CatalogStatus(recordings, "Не удалось загрузить все треки") }
+                                        }
                                     }
                                 }
                             }

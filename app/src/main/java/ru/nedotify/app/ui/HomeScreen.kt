@@ -11,6 +11,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
@@ -83,8 +85,14 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
                 LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count, covers[it.playlist.id].orEmpty())
             }
         }
-        val currentNow by playback.playback.collectAsStateWithLifecycle()
-        val current = currentNow.takeIf { it.id.isNotBlank() }
+        val current by remember(playback) {
+            playback.playback.map { now ->
+                if (now.id.isBlank()) null else NowPlaying(
+                    id = now.id, title = now.title, artist = now.artist, artwork = now.artwork,
+                    playing = now.playing, buffering = now.buffering, playWhenReady = now.playWhenReady,
+                )
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(null)
         val waveActive by playback.waveActive.collectAsStateWithLifecycle()
         val waveStarting by playback.waveStarting.collectAsStateWithLifecycle()
         val waveStatus by playback.waveStatus.collectAsStateWithLifecycle()

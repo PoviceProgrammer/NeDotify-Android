@@ -12,20 +12,55 @@ import java.net.URI
 
 /** Opt-in diagnostic, not part of the deterministic regression gate. */
 class LiveProviderProbeTest {
+    @Test fun liveSoundCloudPlaylistPreview() = runBlocking {
+        assumeTrue(System.getProperty("nedotify.live.probes") == "true" && System.getenv("NEDOTIFY_LIVE_PROBES") == "1")
+        val raw = System.getenv("NEDOTIFY_LIVE_SOUNDCLOUD_PLAYLIST")
+        assumeTrue(!raw.isNullOrBlank())
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            fun path(url: okhttp3.HttpUrl): String =
+                if (url.host == "on.soundcloud.com") "/<short-link>"
+                else url.encodedPath.replace(Regex("/s-[A-Za-z0-9_-]+"), "/<secret>")
+            println("SC playlist ${request.url.host}${path(request.url)} -> ${response.code} ${path(response.request.url)}")
+            if (request.url.encodedPath == "/resolve" && response.isSuccessful) {
+                runCatching { JSONObject(response.peekBody(2L * 1024 * 1024).string()) }.getOrNull()?.let { data ->
+                    println("SC playlist resolve kind=${data.optText("kind")} total=${data.optInt("track_count")} embedded=${data.optJSONArray("tracks")?.length()}")
+                }
+            }
+            response
+        }.build())
+        var link = PlaylistLink.parse(raw!!) as PlaylistLink.SoundCloud
+        repeat(4) {
+            if (link.url.host != "soundcloud.com") {
+                val location = checkNotNull(network.redirectLocation(link.url))
+                link = PlaylistLink.parse(checkNotNull(link.url.resolve(location)).toString()) as PlaylistLink.SoundCloud
+            }
+        }
+        val result = SoundCloudClient(network).playlist(link.url.toString())
+        println("SC playlist preview tracks=${result.tracks.size}")
+        check(result.tracks.isNotEmpty())
+    }
+
     @Test fun liveWaveYouTubeAudioRequestShapes(): Unit = runBlocking {
         assumeTrue(System.getProperty("nedotify.live.probes")=="true" && System.getenv("NEDOTIFY_LIVE_PROBES")=="1")
         val network = MusicNetwork()
-        val track = Track("control", "One More Time", "Daft Punk", source = "youtube", sourceId = "FGBhQbmPwH8")
+        val probeId = System.getenv("NEDOTIFY_LIVE_YOUTUBE_ID") ?: "FGBhQbmPwH8"
+        val track = Track("control", "Public audio probe", "", source = "youtube", sourceId = probeId)
         val stream = try { InnerTubeClient(network).resolve(track) } catch (failure: Exception) {
             println("wave-youtube-host resolver=${failure.javaClass.simpleName} status=${ru.nedotify.app.downloads.mediaResponseStatus(failure)}")
             return@runBlocking
         }
-        val statuses = listOf(null, "bytes=0-4095", "bytes=0-").map { range ->
+        val ranges = listOf(null, "bytes=0-4095", "bytes=0-", "bytes=0-16383", "bytes=0-65535",
+            "bytes=0-262143", "bytes=0-1048575", "bytes=65536-131071",
+            "bytes=786432-851967", "bytes=786432-1048575", "bytes=1048576-1114111")
+        val statuses = ranges.map { range ->
             val request = Request.Builder().url(stream.url).apply { range?.let { header("Range", it) } }.build()
             try { network.mediaHttp.newCall(request).execute().use { it.code } }
             catch (failure: Exception) { ru.nedotify.app.downloads.mediaResponseStatus(failure) }
         }
         println("wave-youtube-host full=${statuses[0]} bounded=${statuses[1]} open=${statuses[2]}")
+        println("youtube-range-sizes " + ranges.drop(3).zip(statuses.drop(3)))
     }
 
     @Test fun liveUniversalYouTubeSearch() = runBlocking {

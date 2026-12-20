@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.message
+import ru.nedotify.app.data.Appearance
 import ru.nedotify.app.data.CatalogAlbum
 import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.CatalogKind
@@ -172,14 +173,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
         library.discovery.openSmart(id)
         navigate(navigation.open(AppDestination(AppPage.LIBRARY_SECTION, id, "smart")))
     }
-    val currentArtwork by remember(playback) {
-        playback.playback.map { it.artwork }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle("")
     val hasCurrentTrack by remember(playback) {
         playback.playback.map { it.id.isNotBlank() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(false)
-    val isActivelyPlaying by remember(playback) {
-        playback.playback.map { it.playing && !it.buffering }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(false)
     var playerTab by rememberSaveable {mutableIntStateOf(0)}
     val artistRoute = !navigation.playerOpen && destination.page == AppPage.ARTIST
@@ -206,13 +201,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
             }
         }
     }
-    val trackThemeAtmosphere = rememberCoverAtmosphere(
-        artwork = if (appearance.accent == "track") currentArtwork else "",
-        offline = appearance.offline,
-        retainWhileLoading = true,
-    )
-    val trackThemeAccent = if (appearance.accent == "track") trackThemeAtmosphere?.accent else null
-    NeDotifyTheme(appearance, dark || darkImmersionRoute, artworkColor = trackThemeAccent, powerSave = powerSave) {
+    MusicAppTheme(playback, appearance, dark || darkImmersionRoute, powerSave) {
         TopNotificationTimeout(snack)
         val transferNotice = playlistTransferNotice(connections)
         CompositionLocalProvider(LocalBackdrop provides haze,LocalGlass provides appearance.glass,
@@ -233,9 +222,6 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         label = "app-page", state = routeTransition, onBack = ::goBack)
                     val playerVisibility = rememberLiquidBackTransition(playerOverlay, false,
                         enabled = playerTab == 0, label = "player-overlay", onBack = ::goBack)
-                    val playerArtwork = currentArtwork.takeIf {
-                        !powerSave && playerCustomization.backgroundStyle != PlayerBackgroundStyle.NONE
-                    }.orEmpty()
 
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).hazeSource(haze))
                     val onOpenPlayer:()->Unit={navigate(navigation.showPlayer())}
@@ -248,6 +234,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         scrollCollapseKey = destination to openedMixId.takeIf { mixOpen },
                         applyTopInset = false,
                         miniPlayerGap = 0.dp,
+                        navigationMotion = pageMotion,
                         onTab={navigate(navigation.selectChromeTab(it))},
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
                         miniPlayer={
@@ -436,8 +423,17 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                             fadeIn(tween(PLAYER_ENTER_FADE_MILLIS, easing = PlayerOpenEase)),
                         exit = if (reducedMotion) ExitTransition.None else slideOutVertically(tween(PLAYER_CLOSE_MILLIS, easing = LiquidEase)) { it / 8 } +
                             fadeOut(tween(PLAYER_EXIT_FADE_MILLIS, easing = LiquidEase))) {
+                        val playerArtwork by remember(playback) {
+                            playback.playback.map { it.artwork }.distinctUntilChanged()
+                        }.collectAsStateWithLifecycle("")
+                        val isActivelyPlaying by remember(playback) {
+                            playback.playback.map { it.playing && !it.buffering }.distinctUntilChanged()
+                        }.collectAsStateWithLifecycle(false)
                         val playerAtmosphere = rememberCoverAtmosphere(
-                            playerArtwork, appearance.offline, retainWhileLoading = frostedPlayer,
+                            playerArtwork.takeIf {
+                                !powerSave && playerCustomization.backgroundStyle != PlayerBackgroundStyle.NONE
+                            }.orEmpty(),
+                            appearance.offline, retainWhileLoading = frostedPlayer,
                         )
                         val expandedMotion=PlayerSharedMotion(playerMotion,this,playerVisibility.targetState)
                         NeDotifyTheme(appearance,dark,null) {
@@ -485,6 +481,26 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
             }
         }
     }
+}
+
+/** Collects playback artwork for the dynamic accent only when that accent is selected. */
+@Composable
+private fun MusicAppTheme(
+    playback: PlaybackConnection,
+    appearance: Appearance,
+    dark: Boolean,
+    powerSave: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val artworkColor = if (appearance.accent == "track") {
+        val artwork by remember(playback) {
+            playback.playback.map { it.artwork }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle("")
+        rememberCoverAtmosphere(artwork, appearance.offline, retainWhileLoading = true)?.accent
+    } else {
+        null
+    }
+    NeDotifyTheme(appearance, dark, artworkColor = artworkColor, powerSave = powerSave, content = content)
 }
 
 private fun musicAppBackTarget(navigation: AppNavigationState): AppNavigationState =

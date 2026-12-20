@@ -76,4 +76,31 @@ class SearchProviderBudgetTest {
         first.cancel()
         assertEquals("next", next.await())
     }
+
+    @Test fun circuitOpensAfterTransientFailuresAndAllowsOneRecovery() = runTest {
+        var time = 0L
+        val budget = SearchProviderBudget { time }
+        repeat(3) { runCatching { budget.request("itunes") { throw SourceFailure("temporary", 503) } } }
+        var attempts = 0
+        runCatching { budget.request("itunes") { attempts++ } }
+        assertEquals(0, attempts)
+        time += 30_001
+        assertEquals("ok", budget.request("itunes") { "ok" })
+        assertEquals("ok", budget.request("itunes") { "ok" })
+    }
+
+    @Test fun secondaryProvidersCannotOccupyAllMetadataSlots() = runTest {
+        val budget = SearchProviderBudget()
+        val stop = CompletableDeferred<Unit>()
+        val auxiliary = listOf("itunes", "hitmos", "lmusic", "lrc.red").map { provider ->
+            async { budget.request(provider) { stop.await() } }
+        }
+        runCurrent()
+        val primary = async { budget.request("youtube") { "recording" } }
+        runCurrent()
+        assertTrue(primary.isCompleted)
+        assertEquals("recording", primary.await())
+        stop.complete(Unit)
+        auxiliary.forEach { it.await() }
+    }
 }

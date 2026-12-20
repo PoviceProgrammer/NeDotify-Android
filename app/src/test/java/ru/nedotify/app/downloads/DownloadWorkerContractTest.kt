@@ -59,22 +59,21 @@ class DownloadWorkerContractTest {
         assertTrue(source.contains("downloadRetry(error,attempts,status)"))
     }
 
-    @Test fun `SoundCloud transfer failures advance candidates except transport drops and deferred retries`() {
+    @Test fun `upstream failures advance candidates before progress but preserve partial transfers`() {
         val upstream = SourceFailure("Bad gateway", 502)
         val disconnected = IOException("Connection lost")
         val timedOut = SourceConnectionFailure("Timed out", IOException())
-        assertTrue(canTryAnotherDownloadCandidate(upstream, soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(disconnected, soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(timedOut, soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(upstream, soundCloudTransfer = false))
-        assertFalse(canTryAnotherDownloadCandidate(disconnected, soundCloudTransfer = false))
-        assertTrue(canTryAnotherDownloadCandidate(DeterministicAudioDefect("Too short"), soundCloudTransfer = false))
-        assertTrue(canTryAnotherDownloadCandidate(MediaAccessFailure(403), soundCloudTransfer = true, madeProgress = false))
-        assertFalse(canTryAnotherDownloadCandidate(MediaAccessFailure(403), soundCloudTransfer = true, madeProgress = true))
-        assertFalse(canTryAnotherDownloadCandidate(SourceFailure("Unavailable", 503, "60"), soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(SourceFailure("Limited", 429), soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(diskFullFailure(), soundCloudTransfer = true))
-        assertFalse(canTryAnotherDownloadCandidate(FreeSpaceUnknownException(), soundCloudTransfer = true))
+        assertTrue(canTryAnotherDownloadCandidate(upstream))
+        assertFalse(canTryAnotherDownloadCandidate(upstream, madeProgress = true))
+        assertFalse(canTryAnotherDownloadCandidate(disconnected))
+        assertFalse(canTryAnotherDownloadCandidate(timedOut))
+        assertTrue(canTryAnotherDownloadCandidate(DeterministicAudioDefect("Too short")))
+        assertTrue(canTryAnotherDownloadCandidate(MediaAccessFailure(403), madeProgress = false))
+        assertFalse(canTryAnotherDownloadCandidate(MediaAccessFailure(403), madeProgress = true))
+        assertFalse(canTryAnotherDownloadCandidate(SourceFailure("Unavailable", 503, "60")))
+        assertFalse(canTryAnotherDownloadCandidate(SourceFailure("Limited", 429)))
+        assertFalse(canTryAnotherDownloadCandidate(diskFullFailure()))
+        assertFalse(canTryAnotherDownloadCandidate(FreeSpaceUnknownException()))
     }
 
     @Test fun `UTF-16 truncation never leaves an unpaired high surrogate in export tags or filenames`() {

@@ -8,6 +8,8 @@ data class QueueRow(val id:String,val title:String,val artist:String="",val artw
     /** The rows used to be pairs; the player screen still reads .first and .second. */
     val first get()=id
     val second get()=title
+    /** Cache of [artwork] for allocation-free Media3 metadata comparisons on queue rebuilds. */
+    internal var artworkUri: android.net.Uri? = null
 }
 data class NowPlaying(val id:String="",val title:String="",val artist:String="",val artwork:String="",
     val playing:Boolean=false,val buffering:Boolean=false,val duration:Long=0,

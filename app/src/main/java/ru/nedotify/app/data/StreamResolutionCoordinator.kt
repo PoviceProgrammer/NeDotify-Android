@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import ru.nedotify.app.downloads.InvalidDownloadedAudio
+import ru.nedotify.app.downloads.DownloadOriginCooldown
+import ru.nedotify.app.downloads.downloadRetry
 import ru.nedotify.app.downloads.mediaResponseStatus
 
 /**
@@ -28,6 +30,9 @@ internal class StreamResolutionCoordinator(
     private val resolveYandexVariant: (suspend (variant: YandexDownloadVariant, expectedDurationMs: Long) -> ResolvedStream)? = null,
     private val now: () -> Long = System::currentTimeMillis,
     private val cascadeFactory: (Long) -> ResolutionCascade = { ResolutionCascade(it) },
+    private val downloadCooldown: DownloadOriginCooldown = DownloadOriginCooldown(),
+    private val invalidateVkDownloadStream: (String) -> Unit = {},
+    private val refreshSoundCloudRendition: (suspend (Track, SoundCloudRendition, String) -> ResolvedStream)? = null,
 ) {
     suspend fun resolveRemote(
         track: Track,
@@ -39,6 +44,7 @@ internal class StreamResolutionCoordinator(
         failedSource: String? = null,
         allowedAudioSources: Set<String>? = null,
         acceptStream: (suspend (ResolvedStream) -> Boolean)? = null,
+        preferredCandidates: List<Track> = emptyList(),
         onVerifiedFallback: (Track) -> Unit = {},
     ): ResolvedStream {
         val scope = if (track.source == "yandex") yandexScope() else null
@@ -56,6 +62,7 @@ internal class StreamResolutionCoordinator(
                     failedSource = failedSource,
                     allowedAudioSources = allowedAudioSources,
                     acceptStream = acceptStream,
+                    preferredCandidates = preferredCandidates,
                     onVerifiedFallback = onVerifiedFallback,
                 )
             )
@@ -74,11 +81,16 @@ internal class StreamResolutionCoordinator(
         failedSource: String?,
         allowedAudioSources: Set<String>? = null,
         acceptStream: (suspend (ResolvedStream) -> Boolean)? = null,
+        preferredCandidates: List<Track> = emptyList(),
         onVerifiedFallback: (Track) -> Unit = {},
     ): List<suspend (Long) -> ResolvedStream?> {
         val route = DownloadAndPlaybackPolicy.route(track.source, DownloadAndPlaybackPolicy.Scenario.PLAYBACK, track.sourceId)
         val directSource = route.directSource
-        val sources = route.orderedSources.filter { allowedAudioSources == null || it in allowedAudioSources }
+        val admitted = ResolutionIdentity.admittedInOrder(
+            track, preferredCandidates.filter { it.source in SearchPlaybackHints.audioSources },
+        )
+        val sources = (route.orderedSources + admitted.map(Track::source)).distinct()
+            .filter { allowedAudioSources == null || it in allowedAudioSources }
             .sortedBy { it == failedSource }
         return buildList {
             for ((index, source) in sources.withIndex()) add { left ->
@@ -90,12 +102,23 @@ internal class StreamResolutionCoordinator(
                     index == sources.lastIndex || (source == directSource && failedSource == null) -> left
                     else -> (left / 2).coerceAtLeast(1)
                 }
+                var fallback: Track? = null
                 val resolved = if (source == directSource) {
                     resolveWith(track, source, quality, deadlineMessage, attemptBudget)
                 } else {
-                    resolveMatchedRecording(track, source, quality, deadlineMessage, attemptBudget, rememberFallback, onVerifiedFallback)
+                    resolveMatchedRecording(
+                        track, source, quality, deadlineMessage, attemptBudget,
+                        rememberFallback = rememberFallback && acceptStream == null,
+                        preferredCandidates = admitted.filter { it.source == source },
+                        onVerifiedFallback = { fallback = it },
+                    )
                 }
-                if (resolved == null || acceptStream == null || acceptStream(resolved)) resolved else null
+                if (resolved != null && (acceptStream == null || acceptStream(resolved))) {
+                    fallback?.let {
+                        if (rememberFallback) rememberRecording(track, it) else onVerifiedFallback(it)
+                    }
+                    resolved
+                } else null
             }
             if (route.catalogueOnly) {
                 add { throw SourceFailure("Подходящая версия трека не найдена в аудиоисточниках") }
@@ -153,12 +176,17 @@ internal class StreamResolutionCoordinator(
         deadlineMessage: String,
         budget: Long,
         rememberFallback: Boolean,
+        preferredCandidates: List<Track> = emptyList(),
         onVerifiedFallback: (Track) -> Unit = {},
     ): ResolvedStream? = withinBudget(budget, deadlineMessage) {
         val providerBudget = cascadeFactory(budget)
         val remembered = providerMappings(track.id).firstOrNull { it.source == source }?.candidate()
-        val cached = ResolutionIdentity.admitted(track, listOfNotNull(remembered))
-        if (cached != null) {
+        val cached = ResolutionIdentity.admittedInOrder(
+            track, (preferredCandidates + listOfNotNull(remembered)).distinctBy(Track::id),
+        ).take(3)
+        val seen = mutableSetOf<String>()
+        for (candidate in cached) {
+            seen += candidate.id
             try {
                 // Allocate enough budget for a cold SoundCloud client_id scrape after process restart (AUD-011).
                 val rememberedBudget = if (source == "soundcloud" && soundCloudNeedsClientId()) {
@@ -167,9 +195,10 @@ internal class StreamResolutionCoordinator(
                     minOf(2_000L, providerBudget.remaining())
                 }
                 val stream = resolveWith(
-                    cached, source, quality, deadlineMessage, rememberedBudget, expectedDurationMs = track.durationMs,
+                    candidate, source, quality, deadlineMessage, rememberedBudget, expectedDurationMs = track.durationMs,
                 )
-                if (!rememberFallback) onVerifiedFallback(cached)
+                if (!rememberFallback) onVerifiedFallback(candidate)
+                else if (candidate.id != remembered?.id) rememberRecording(track, candidate)
                 return@withinBudget stream
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -180,8 +209,6 @@ internal class StreamResolutionCoordinator(
             }
         }
         val queries = recordingQueries(track).let { if (source == "soundcloud") it.take(2) else it.take(1) }
-        val seen = mutableSetOf<String>()
-        cached?.let { seen += it.id }
         var firstError: Exception? = null
         for ((queryIndex, query) in queries.withIndex()) {
             val queriesLeft = queries.size - queryIndex
@@ -240,12 +267,21 @@ internal class StreamResolutionCoordinator(
         val quality = qualityOverride ?: currentQuality()
         val scope = if (track.source == "yandex") yandexScope() else null
         val key = streamKey(track, quality, scope)
-        val resolution = DownloadResolution(DOWNLOAD_RESOLUTION_BUDGET_MS, DOWNLOAD_DEADLINE_MESSAGE, canTryNext)
+        val resolution = DownloadResolution(DOWNLOAD_RESOLUTION_BUDGET_MS, DOWNLOAD_DEADLINE_MESSAGE,
+            canTryNext, downloadCooldown, now)
 
         var lastTransferStatus: Int? = null
-        suspend fun offer(origin: String, stream: ResolvedStream): Boolean {
+        suspend fun invalidateRejectedStream(origin: String) {
+            when (origin) {
+                "youtube" -> invalidateStream(key)
+                "vk" -> invalidateVkDownloadStream(track.id)
+            }
+        }
+
+        suspend fun offer(origin: String, stream: ResolvedStream, warmYouTube: Boolean = false): Boolean {
+            lastTransferStatus = null
             if (stream.expiresAt != 0L && stream.expiresAt <= now() + EXPIRY_MARGIN_MS) {
-                if (origin == "youtube") invalidateStream(key)
+                invalidateRejectedStream(origin)
                 resolution.recordFailure(origin, MediaAccessFailure(401))
                 return false
             }
@@ -254,29 +290,49 @@ internal class StreamResolutionCoordinator(
             if (scope != null && yandexScope() != scope) {
                 throw SourceFailure("Аккаунт изменился. Повторите воспроизведение")
             }
-            lastTransferStatus = null
-            val accepted = try {
-                resolution.transfer(origin, stream) { candidate ->
-                    try {
-                        transfer(candidate)
-                    } catch (error: Exception) {
-                        lastTransferStatus = mediaResponseStatus(error)
-                        if (origin == "youtube" && isCacheInvalidatingError(error)) {
-                            invalidateStream(key)
-                        }
-                        throw error
+            return resolution.transfer(origin, stream, acceptFailure = { error ->
+                canTryNext(error) || warmYouTube && !hasTransferProgress() &&
+                    mediaResponseStatus(error) == null && downloadRetry(error, 0, null)
+            }) { candidate ->
+                try {
+                    transfer(candidate)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    lastTransferStatus = mediaResponseStatus(error)
+                    if (isCacheInvalidatingError(error) || warmYouTube && !hasTransferProgress() &&
+                        lastTransferStatus != 429 && downloadRetry(error, 0, lastTransferStatus)) {
+                        invalidateRejectedStream(origin)
                     }
+                    throw error
                 }
+            }
+        }
+
+        // Media3 wraps HTTP failures several levels deep. A partial transfer should
+        // refresh the same rendition once before the worker schedules a later retry.
+        suspend fun offerRefreshing(
+            origin: String,
+            stream: ResolvedStream,
+            warmYouTube: Boolean = false,
+            refresh: suspend () -> ResolvedStream?,
+        ): ResolvedStream? {
+            var failure: Exception? = null
+            try {
+                if (offer(origin, stream, warmYouTube)) return stream
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                if (origin == "youtube" && isCacheInvalidatingError(error)) {
-                    invalidateStream(key)
-                }
-                throw error
+                if (mediaResponseStatus(error) !in setOf(401, 403) || !hasTransferProgress()) throw error
+                failure = error
             }
-            if (!accepted && origin == "youtube") {
-                invalidateStream(key)
+            if (lastTransferStatus in setOf(401, 403) && hasTransferProgress()) {
+                val refreshed = refresh()
+                if (refreshed != null && offer(origin, refreshed)) return refreshed
             }
-            return accepted
+            if (resolution.isDelayed(origin)) return null
+            failure?.let { throw it }
+            return null
         }
 
         suspend fun trySoundCloud(
@@ -296,26 +352,11 @@ internal class StreamResolutionCoordinator(
                 val stream = resolution.resolve("soundcloud", minOf(resolveLimit, limit)) {
                     resolveSoundCloudRendition(rendition)
                 } ?: continue
-                val accepted = try {
-                    offer("soundcloud", stream)
-                } catch (accessFailure: MediaAccessFailure) {
-                    // AUD-013: If a signed URL expired after partial progress and candidate switching was blocked,
-                    // refresh the SAME rendition once inside the remaining resolution budget before failing to retry.
-                    if (hasTransferProgress() && resolution.remaining(reserve) > 0) {
-                        val refreshed = resolution.resolve("soundcloud", minOf(SOUNDCLOUD_RENDITION_BUDGET_MS, resolution.remaining(reserve))) {
-                            resolveSoundCloudRendition(rendition)
-                        }
-                        if (refreshed != null && offer("soundcloud", refreshed)) return refreshed
+                offerRefreshing("soundcloud", stream) {
+                    resolution.resolve("soundcloud", minOf(SOUNDCLOUD_RENDITION_BUDGET_MS, resolution.remaining(reserve))) {
+                        refreshSoundCloudRendition?.invoke(recording, rendition, quality) ?: resolveSoundCloudRendition(rendition)
                     }
-                    throw accessFailure
-                }
-                if (accepted) return stream
-                if (lastTransferStatus in setOf(401, 403) && hasTransferProgress() && resolution.remaining(reserve) > 0) {
-                    val refreshed = resolution.resolve("soundcloud", minOf(SOUNDCLOUD_RENDITION_BUDGET_MS, resolution.remaining(reserve))) {
-                        resolveSoundCloudRendition(rendition)
-                    }
-                    if (refreshed != null && offer("soundcloud", refreshed)) return refreshed
-                }
+                }?.let { return it }
             }
             return null
         }
@@ -348,10 +389,29 @@ internal class StreamResolutionCoordinator(
 
         suspend fun tryCachedYouTube(): ResolvedStream? {
             val cached = freshStream(key)?.takeIf { MediaUrlPolicy.accepts("youtube", it.url) } ?: return null
-            return if (offer("youtube", cached)) cached else null
+            return offerRefreshing("youtube", cached, warmYouTube = true) {
+                if (track.source != "youtube") null
+                else {
+                    val limit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
+                    resolution.resolve("youtube", limit) {
+                        resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, limit)
+                    }
+                }
+            }
         }
 
         suspend fun tryMatchedSource(source: String, reserveForLater: Long): ResolvedStream? {
+            suspend fun tryRecording(recording: Track, limit: Long): ResolvedStream? {
+                val stream = resolution.resolve(source, limit) {
+                    resolveWith(recording, source, quality, DOWNLOAD_DEADLINE_MESSAGE, limit, track.durationMs)
+                } ?: return null
+                return offerRefreshing(source, stream) {
+                    val refreshLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
+                    resolution.resolve(source, refreshLimit) {
+                        resolveWith(recording, source, quality, DOWNLOAD_DEADLINE_MESSAGE, refreshLimit, track.durationMs)
+                    }
+                }
+            }
             val previous = providerMappings(track.id).firstOrNull { it.source == source }?.candidate()
             val remembered = ResolutionIdentity.admitted(track, listOfNotNull(previous))
             val seen = mutableSetOf<String>()
@@ -366,9 +426,7 @@ internal class StreamResolutionCoordinator(
                     )
                 } else {
                     val limit = minOf(REMEMBERED_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
-                    resolution.resolve(source, limit) {
-                        resolveWith(remembered, source, quality, DOWNLOAD_DEADLINE_MESSAGE, limit, track.durationMs)
-                    }?.takeIf { offer(source, it) }
+                    tryRecording(remembered, limit)
                 }
                 if (matchedStream != null) return matchedStream
                 if (rememberFallback && resolution.rejectedTransfers > rejectedBefore) {
@@ -393,9 +451,7 @@ internal class StreamResolutionCoordinator(
                     val candidateStream = if (source == "soundcloud") {
                         trySoundCloud(candidate, resolution.remaining() - fairShare)
                     } else {
-                        resolution.resolve(source, fairShare) {
-                            resolveWith(candidate, source, quality, DOWNLOAD_DEADLINE_MESSAGE, fairShare, track.durationMs)
-                        }?.takeIf { offer(source, it) }
+                        tryRecording(candidate, fairShare)
                     }
                     if (candidateStream != null) {
                         if (rememberFallback) rememberRecording(track, candidate)
@@ -421,39 +477,26 @@ internal class StreamResolutionCoordinator(
                 if (!hasRememberedSoundCloud) {
                     checkWarmYouTubeOnce()?.let { return it }
                 }
-                tryMatchedSource("soundcloud", reserveForLater = YOUTUBE_PLAYBACK_BUDGET_MS)?.let { return it }
+                tryMatchedSource("soundcloud", reserveForLater = YOUTUBE_DOWNLOAD_BUDGET_MS)?.let { return it }
                 checkWarmYouTubeOnce()?.let { return it }
                 // AUD-001: Active YouTube fallback when SoundCloud fails or misses.
-                val ytLimit = minOf(YOUTUBE_PLAYBACK_BUDGET_MS, resolution.remaining())
+                val ytLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
                 resolution.resolve("youtube", ytLimit) {
                     resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, ytLimit)
                 }?.let { stream ->
-                    val accepted = try {
-                        offer("youtube", stream)
-                    } catch (accessFailure: MediaAccessFailure) {
-                        if (hasTransferProgress() && resolution.remaining() > 0) {
-                            val retryLimit = minOf(YOUTUBE_PLAYBACK_BUDGET_MS, resolution.remaining())
-                            val refreshed = resolution.resolve("youtube", retryLimit) {
-                                resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, retryLimit)
-                            }
-                            if (refreshed != null && offer("youtube", refreshed)) return refreshed
-                        }
-                        throw accessFailure
-                    }
-                    if (accepted) return stream
-                    if (lastTransferStatus in setOf(401, 403) && hasTransferProgress() && resolution.remaining() > 0) {
-                        val retryLimit = minOf(YOUTUBE_PLAYBACK_BUDGET_MS, resolution.remaining())
-                        val refreshed = resolution.resolve("youtube", retryLimit) {
+                    offerRefreshing("youtube", stream) {
+                        val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
+                        resolution.resolve("youtube", retryLimit) {
                             resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, retryLimit)
                         }
-                        if (refreshed != null && offer("youtube", refreshed)) return refreshed
-                    }
+                    }?.let { return it }
                 }
             }
             route.directSource != null -> {
                 val direct = route.directSource
                 when (direct) {
-                    "soundcloud" -> trySoundCloud(track, reserve = 0, metadataLimit = SOUNDCLOUD_COLD_REQUEST_BUDGET_MS)
+                    "soundcloud" -> trySoundCloud(track, reserve = YOUTUBE_DOWNLOAD_BUDGET_MS + FALLBACK_SEARCH_BUDGET_MS,
+                        metadataLimit = SOUNDCLOUD_COLD_REQUEST_BUDGET_MS)
                         ?.let { return it }
                     "yandex" -> tryDirectYandex()?.let { return it }
                     "vk" -> {
@@ -481,7 +524,7 @@ internal class StreamResolutionCoordinator(
                 // Catalogue-only tracks (Spotify / Deezer / iTunes): SoundCloud first, then warm YouTube / active YouTube search.
                 val fallbacks = route.fallbackSources
                 for ((index, fallback) in fallbacks.withIndex()) {
-                    val reserve = if (index < fallbacks.lastIndex) YOUTUBE_PLAYBACK_BUDGET_MS + FALLBACK_SEARCH_BUDGET_MS else 0L
+                    val reserve = if (index < fallbacks.lastIndex) YOUTUBE_DOWNLOAD_BUDGET_MS + FALLBACK_SEARCH_BUDGET_MS else 0L
                     if (fallback == "youtube") {
                         checkWarmYouTubeOnce()?.let { return it }
                     }
@@ -531,12 +574,13 @@ internal class StreamResolutionCoordinator(
     companion object {
         const val RESOLUTION_BUDGET_MS = 15_000L
         const val YOUTUBE_PLAYBACK_BUDGET_MS = 5_000L
+        const val YOUTUBE_DOWNLOAD_BUDGET_MS = 8_000L
         const val VK_PLAYBACK_BUDGET_MS = 5_000L
         const val VK_DOWNLOAD_BUDGET_MS = 12_000L
         const val YANDEX_PLAYBACK_BUDGET_MS = 6_000L
         const val SEARCH_PROBE_BUDGET_MS = 4_000L
         const val CATALOGUE_PROBE_BUDGET_MS = 5_500L
-        const val DOWNLOAD_RESOLUTION_BUDGET_MS = 30_000L
+        const val DOWNLOAD_RESOLUTION_BUDGET_MS = 40_000L
         const val SOUNDCLOUD_COLD_REQUEST_BUDGET_MS = 18_000L
         const val SOUNDCLOUD_TITLE_SEARCH_BUDGET_MS = 6_000L
         const val SOUNDCLOUD_RENDITION_BUDGET_MS = 4_000L

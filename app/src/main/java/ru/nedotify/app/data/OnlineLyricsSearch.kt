@@ -42,7 +42,7 @@ internal class OnlineLyricsSearch(
                 ?: return@mapNotNull null
             val line = item.optText("line").take(512)
             val confidence = lyricTextConfidence(query, line) ?: return@mapNotNull null
-            OnlineLyricMatch(metadata, confidence,
+            OnlineLyricMatch(metadata.copy(isrc = isrc, mbid = SearchRecordingIds.from(null, item.optText("recording_mbid")).mbid), confidence,
                 lyricEvidence(query, line, "lrc.red", "https://lrc.red/s/$isrc"))
         }.sortedByDescending { it.confidence }
     }

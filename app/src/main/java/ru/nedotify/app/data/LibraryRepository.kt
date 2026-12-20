@@ -7,7 +7,7 @@ import androidx.core.net.toUri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import ru.nedotify.app.downloads.DownloadOriginCooldown
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -85,7 +86,17 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     internal val lyricsTranslationCache = LyricsTranslationCache(java.io.File(context.filesDir, "lyrics_translations"))
     internal val lyricsTranslator = LyricsTranslator(network, lyricsTranslationCache)
     private val resolverScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
-    private val searchProbeSlots = Semaphore(4)
+    internal val searchPlaybackHints = SearchPlaybackHints()
+    private val searchMetadata by lazy { MusicBrainzSearch(network) }
+    private val localIndex = LocalSearchIndex()
+    private val localAvailability = LocalAvailabilityCache()
+    private val indexedLibrary by lazy {
+        dao.observeSearchLibrary().distinctUntilChanged().map { rows ->
+            localAvailability.clear()
+            localIndex.replace(rows)
+            rows
+        }.stateIn(resolverScope, SharingStarted.Lazily, null)
+    }
     private val searchProviderBudget = SearchProviderBudget()
     private val artistBestResultResolver by lazy {
         ArtistBestResultResolver(
@@ -104,7 +115,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     val backups by lazy {LibraryBackupStorage(context,dao,preferences){ block -> libraryWrites.guarded(block) }}
     private class PendingVerification(val track: Track, var refs: Int = 1, @Volatile var fallback: Track? = null)
     private val pendingVerification = mutableMapOf<String, PendingVerification>()
-    private val streams=StreamCache(resolverScope) {key ->
+    private val streams=StreamCache(resolverScope, networkIdentity = { context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork?.networkHandle }) {key ->
         val parts=key.split('|',limit=4);val id=parts[0];val quality=parts.getOrElse(1){"high"}
         val pending = synchronized(pendingVerification) { pendingVerification[id] }
         val saved = track(id)
@@ -114,6 +125,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             quality,
             parts.getOrNull(2)?.takeIf { it.isNotBlank() },
             rememberFallback = saved != null,
+            preferredCandidates = searchPlaybackHints.candidates(track),
             onVerifiedFallback = { candidate -> pending?.fallback = candidate },
         )
     }
@@ -137,12 +149,28 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             currentQuality = { audioSettings.settings.first().quality },
             yandexScope = { providers.yandexScope(allowGuest = true) },
             soundCloudNeedsClientId = { soundCloud.needsClientId() },
-            searchTracks = ::searchRemoteTracks,
-            resolveDirect = ::resolveDirectStream,
-            resolveSoundCloudRenditions = { recording, quality ->
-                soundCloud.renditions(recording, quality, preferHls = quality == "high")
+            searchTracks = { source, query ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request(source, 2_500) { searchRemoteTracks(source, query) }
+                else searchRemoteTracks(source, query)
             },
-            resolveSoundCloudRendition = soundCloud::resolve,
+            resolveDirect = { track, source, quality ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request(source, 3_000) { resolveDirectStream(track, source, quality) }
+                else resolveDirectStream(track, source, quality)
+            },
+            resolveSoundCloudRenditions = { recording, quality ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request("soundcloud", 2_500) {
+                        soundCloud.renditions(recording, quality, preferHls = quality == "high")
+                    }
+                else soundCloud.renditions(recording, quality, preferHls = quality == "high")
+            },
+            resolveSoundCloudRendition = { rendition ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request("soundcloud", 2_500) { soundCloud.resolve(rendition) }
+                else soundCloud.resolve(rendition)
+            },
             providerMappings = dao::providerMappings,
             putProviderMapping = dao::putProviderMapping,
             deleteProviderMapping = dao::deleteProviderMapping,
@@ -152,13 +180,20 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             resolveYandexVariant = { variant, expectedMs ->
                 providers.yandex.resolveVariant(variant, expectedMs, network::probeYandexMp3Duration)
             },
+            downloadCooldown = DownloadOriginCooldown(
+                context.getSharedPreferences("nedotify-download-origin-cooldown", Context.MODE_PRIVATE)
+            ),
+            invalidateVkDownloadStream = vk::invalidateStream,
+            refreshSoundCloudRendition = { recording, rendition, quality ->
+                soundCloud.reResolve(recording, rendition, quality, preferHls = quality == "high")
+            },
         )
     }
 
     private suspend fun resolveRemote(track:Track,quality:String="high",expectedScope:String?=null,
         budgetMillis:Long=RESOLUTION_BUDGET_MS,deadlineMessage:String=RESOLUTION_DEADLINE_MESSAGE,
         rememberFallback:Boolean = true, failedSource:String?=null,
-        onVerifiedFallback: (Track) -> Unit = {}):ResolvedStream =
+        onVerifiedFallback: (Track) -> Unit = {}, preferredCandidates: List<Track> = emptyList()):ResolvedStream =
         resolutionCoordinator.resolveRemote(
             track = track,
             quality = quality,
@@ -168,6 +203,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             rememberFallback = rememberFallback,
             failedSource = failedSource,
             onVerifiedFallback = onVerifiedFallback,
+            preferredCandidates = preferredCandidates,
         )
 
     internal suspend fun resolveWaveAudio(track: Track, allowedSources: Set<String>): ResolvedStream? {
@@ -245,6 +281,10 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         qualityOverride = quality,
         transfer = transfer,
     )
+    internal suspend fun invalidatePlaybackStream(id: String, url: String) {
+        streams.invalidateUrlMatching({ it.startsWith("$id|") }, url)
+    }
+
     suspend fun invalidate(id:String) {
         streams.invalidateMatching {it.startsWith("$id|")}
         vk.invalidateStream(id)
@@ -253,10 +293,66 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         providers.logout(provider)
         if(provider=="yandex")streams.invalidateMatching {it.startsWith("yandex:")}
     }
-    suspend fun offline(value:Boolean) {preferences.offline(value);if(value){streams.cancelAll();soundCloud.cancelPending()}}
+    suspend fun offline(value:Boolean) {preferences.offline(value);if(value){streams.cancelAll();searchPlaybackHints.clear();soundCloud.cancelPending()}}
 
     internal fun searchEverywhere(query: String, offline: Boolean, downloadedBytes: (String) -> Long) =
         searchEverywhere(query, offline, originalOnly = false, downloadedBytes = downloadedBytes)
+
+    internal suspend fun warmSearchTrack(track: Track, quality: String): Track? {
+        if (SearchSourcePolicy.localOnly(track.source) || preferences.appearance.first().offline) return null
+        val key = streamKey(track, quality, null)
+        var checked = false
+        var matched: Track? = null
+        val resolved = streamResolution { streams.get(key) { withContext(SearchTransport) {
+            val stream = resolutionCoordinator.resolveRemote(track, quality,
+                budgetMillis = 3_500, rememberFallback = false,
+                allowedAudioSources = SearchPlaybackHints.audioSources.filter(searchProviderBudget::available).toSet(),
+                preferredCandidates = searchPlaybackHints.candidates(track),
+                onVerifiedFallback = { matched = it },
+                acceptStream = { resolved ->
+                    val origin = resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
+                    origin in SearchPlaybackHints.audioSources &&
+                        withTimeoutOrNull(1_000) { network.confirmWaveAudio(resolved, checkNotNull(origin)) } == true
+                })
+            matched?.let { searchPlaybackHints.confirm(track, it) }
+            checked = true
+            stream.copy(expiresAt = if (stream.expiresAt > 0) stream.expiresAt else System.currentTimeMillis() + 30_000,
+                requestedQuality = quality)
+        } } }
+        if (!checked) {
+            val origin = resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
+            if (origin !in SearchPlaybackHints.audioSources ||
+                withTimeoutOrNull(1_000) { network.confirmWaveAudio(resolved, checkNotNull(origin)) } != true) {
+                streams.invalidateIfUrl(key, resolved.url)
+                return null
+            }
+        }
+        matched?.let { searchPlaybackHints.confirm(track, it) }
+
+        return track
+    }
+
+    private val searchCoordinator by lazy {
+        SearchCoordinator(
+            isOffline = { preferences.appearance.first().offline },
+            audioQuality = { audioSettings.settings.first().quality },
+            spotifyConnected = providers::hasSpotifyConnection,
+            spotifyRevision = { providers.status.value.spotifyRevision },
+            primary = listOf("youtube" to youtube::searchMusicPage, "soundcloud" to soundCloud::searchMusicPage),
+            searchRemoteTracks = ::searchRemoteTracks,
+            searchLocalResults = ::searchLocalPage,
+            findLyricTracks = ::findLyricTracks,
+            resolveLyricsMetadata = ::resolveLyricsMetadata,
+            artistBestResultResolver = artistBestResultResolver,
+            onlineLyricsSearch = onlineLyricsSearch,
+            deezerPlaylists = deezerPlaylists,
+            searchProviderBudget = searchProviderBudget,
+            warmAudio = ::warmSearchTrack,
+            rememberAlternatives = searchPlaybackHints::remember,
+            metadataHint = searchMetadata::hint,
+            onMetrics = { metrics -> if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.d("SearchMetrics", metrics.toString()) },
+        )
+    }
 
     internal fun searchEverywhere(
         query: String,
@@ -265,397 +361,73 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         cursors: List<SearchCursor> = emptyList(),
         lyricsOnly: Boolean = false,
         downloadedBytes: (String) -> Long,
-    ) = channelFlow {
-        val term = query.trim().replace(searchWhitespace, " ")
-        if (term.isEmpty() || query.length > 200 || query.any { it.isISOControl() && it !in "\r\n\t" })
-            throw SourceFailure("Укажите поисковый запрос до 200 символов")
-        val online = !offline && !preferences.appearance.first().offline
-        // The online fan runs from two characters; a one-character query is
-        // served by the local library alone (which works from one character).
-        val onlineFan = online && term.length >= 2
-        val quality = if (online) audioSettings.settings.first().quality else "high"
-        val ranker = SmartSearchRanker(term)
-        val verification = ConcurrentHashMap.newKeySet<String>()
-        val probeCounts = ConcurrentHashMap<String, AtomicInteger>()
-        val published = java.util.concurrent.ConcurrentLinkedQueue<MusicSearchHit>()
-        val probes = java.util.concurrent.ConcurrentLinkedQueue<Job>()
-        val artistVerdicts = ConcurrentHashMap<CatalogKey, ArtistCatalogVerdict>()
-        val artistResolveLock = Mutex()
-        val localSnapshot = java.util.concurrent.atomic.AtomicReference<List<MusicSearchHit>>(emptyList())
-        val primary = listOf("youtube" to youtube::searchMusicPage, "soundcloud" to soundCloud::searchMusicPage)
-        val sections = listOf(null, CatalogKind.ARTIST, CatalogKind.ALBUM, CatalogKind.PLAYLIST)
-
-        suspend fun <T> load(
-            provider: String?,
-            timeout: Long,
-            reportFailure: Boolean,
-            request: suspend () -> T,
-        ): T? = try {
-            if (provider == null) withTimeout(timeout) { request() }
-            else searchProviderBudget.request(provider, timeout) { request() }
-        } catch (_: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            if (reportFailure) send(SearchBatch.Unavailable)
-            null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (reportFailure) send(SearchBatch.Unavailable)
-            null
-        }
-
-        suspend fun publish(
-            hits: List<MusicSearchHit>,
-            verdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
-        ) {
-            if (hits.isEmpty() && verdicts.isEmpty()) return
-            if (hits.isNotEmpty()) published.addAll(hits)
-            send(SearchBatch.Results(hits, artistVerdicts = verdicts))
-        }
-
-        suspend fun resolveAndPublishArtists(pendingArtists: List<MusicSearchHit> = emptyList()) {
-            artistResolveLock.withLock {
-                val combined = localSnapshot.get() + published.toList() + pendingArtists
-                val outcome = if (combined.isEmpty()) ArtistResolutionOutcome.EMPTY
-                else artistBestResultResolver.resolve(
-                    query = term,
-                    hits = combined,
-                    online = online,
-                    knownVerdicts = artistVerdicts.toMap(),
-                )
-                val merged = artistVerdicts.toMutableMap()
-                val newVerdicts = if (mergeArtistVerdicts(merged, outcome.verdicts)) {
-                    outcome.verdicts.filter { (key, verdict) -> artistVerdicts[key] != verdict && merged[key] == verdict }
-                } else emptyMap()
-                if (newVerdicts.isNotEmpty()) {
-                    artistVerdicts.putAll(newVerdicts)
-                }
-                val hitsToSend = (pendingArtists + outcome.addedHits).distinct()
-                if (hitsToSend.isNotEmpty() || newVerdicts.isNotEmpty()) {
-                    publish(hitsToSend, newVerdicts)
-                }
-            }
-        }
-
-        suspend fun publishHits(hits: List<MusicSearchHit>, checkAudio: Boolean = false) {
-            if (hits.isEmpty()) return
-            if (!checkAudio) {
-                publish(hits)
-                return
-            }
-            val (ready, verify) = hits.filterNot { it is MusicSearchHit.Recording && it.cataloguePlayable == false }
-                .partition { it !is MusicSearchHit.Recording || it.cataloguePlayable == true || it.externalOnly }
-            publish(ready)
-            val pending = verify.filterIsInstance<MusicSearchHit.Recording>().sortedByDescending(ranker::score)
-                .filter { verification.add(it.track.id) }
-            if (pending.isEmpty()) return
-
-            // Initial cards stay actionable. Only the best few unresolved records per source
-            // receive proactive confirmation. Other audio is verified if selected.
-            val (probe, onDemand) = pending.partition {
-                probeCounts.getOrPut(it.track.source) { AtomicInteger() }.getAndIncrement() < 2
-            }
-            publish(onDemand.map {
-                it.copy(temporaryUnverified = true)
-            })
-            probes.add(launch(Dispatchers.IO) {
-                publishAvailableSearchHits(probe, searchProbeSlots, probe = { track ->
-                    val probeScope = if (track.source == "yandex") providers.yandexScope(allowGuest = true) else null
-                    val key = streamKey(track, quality, probeScope)
-                    if (!streams.hasFresh(key)) {
-                        val budget = if (catalogueAudioSources(track.source).size > 1) CATALOGUE_PROBE_BUDGET_MS
-                            else SEARCH_PROBE_BUDGET_MS
-                        resolveRemote(track, quality, expectedScope = probeScope, budgetMillis = budget, rememberFallback = false)
-                    }
-                    track
-                }, publish = { publish(it) })
-            })
-        }
-
-        suspend fun publishLyricHits(matches: List<MusicSearchHit.Recording>) {
-            val (known, additional) = matches.partition { it.track.id in verification }
-            publishHits(known.map { it.copy(temporaryUnverified = true) })
-            publishHits(additional, checkAudio = online)
-        }
-
-        suspend fun searchOnlineLyrics() {
-            val attempted = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<String, String, Long>>()
-            val resolved = AtomicInteger()
-            suspend fun verify(matches: List<OnlineLyricMatch>) = coroutineScope {
-                val candidates = matches.asSequence().filter { match ->
-                    val metadata = match.metadata
-                    attempted.add(Triple(searchText(lyricRemasterSuffix.replace(metadata.title, "")),
-                        searchText(metadata.artist), metadata.durationMs / 4_000))
-                }.take(4).toList()
-                for (match in candidates) launch {
-                    if (resolved.get() >= 4) return@launch
-                    val track = load(null, 7_000, lyricsOnly) { resolveLyricsMetadata(match.metadata) } ?: return@launch
-                    resolved.incrementAndGet()
-                    publishLyricHits(listOf(MusicSearchHit.Recording(track, lyricsMatch = true,
-                        lyricsConfidence = match.confidence, lyricEvidence = match.evidence)))
-                }
-            }
-            val primaryMatches = load(null, 4_000, lyricsOnly) { onlineLyricsSearch.lrcRed(term) }.orEmpty()
-            verify(primaryMatches)
-            if (resolved.get() == 0) coroutineScope {
-                launch {
-                    verify(load(null, 4_000, false) { onlineLyricsSearch.lrcRed(term, anchorOnly = true) }.orEmpty())
-                }
-                launch {
-                    val ids = load(null, 4_000, lyricsOnly) { onlineLyricsSearch.unisonCandidates(term) }.orEmpty()
-                    for (id in ids) {
-                        if (resolved.get() >= 4) break
-                        val match = load(null, 4_000, lyricsOnly) { onlineLyricsSearch.unisonMatch(term, id) }
-                        if (match != null) verify(listOf(match))
-                    }
-                }
-            }
-        }
-
-        if (lyricsOnly) {
-            if (!lyricsQueryIsSearchable(term)) return@channelFlow
-            launch {
-                val matches = load(null, 9_000, true) {
-                    findLyricTracks(term, online, downloadedBytes, explicit = true)
-                }.orEmpty()
-                publishLyricHits(matches)
-            }
-            if (online) load(null, 22_000, true) { searchOnlineLyrics() }
-            return@channelFlow
-        }
-
-        if (cursors.isNotEmpty()) {
-            coroutineScope {
-                for (cursor in cursors) launch {
-                    if (!onlineFan) return@launch
-                    val searchPage = primary.firstOrNull { it.first == cursor.provider }?.second ?: return@launch
-                    val page = load(cursor.provider, 8_000, true) {
-                        searchPage(cursor.query, cursor.kind, cursor.token)
-                    } ?: return@launch
-                    val pageRanker = SmartSearchRanker(cursor.query)
-                    publishHits(if (originalOnly) page.results else page.results.filter(pageRanker::isRelevant), checkAudio = true)
-                    val next = page.next?.takeIf { it != cursor.token }?.let { cursor.copy(token = it) }
-                    send(SearchBatch.Continuation(cursor, next))
-                }
-            }
-            return@channelFlow
-        }
-
-        suspend fun remoteRound(
-            phrase: String,
-            kinds: List<CatalogKind?>,
-            initial: Boolean,
-        ): List<MusicSearchHit> = coroutineScope {
-            val phaseRanker = if (initial) ranker else SmartSearchRanker(phrase)
-            val playlistProviderFailed = java.util.concurrent.atomic.AtomicBoolean(false)
-            val playlistTasks = mutableListOf<Deferred<List<MusicSearchHit>>>()
-            val deferredArtistFlush = initial && CatalogKind.ARTIST in kinds
-            val artistLock = Mutex()
-            val stagedArtists = mutableListOf<MusicSearchHit>()
-            var initialArtistsFlushed = false
-            val firstArtistArrived = CompletableDeferred<Unit>()
-            val artistTasks = mutableListOf<Deferred<List<MusicSearchHit>>>()
-            val tasks = buildList {
-                for (kind in kinds) for ((provider, searchPage) in primary) {
-                    val task = async(start = CoroutineStart.UNDISPATCHED) {
-                        val hits = mutableListOf<MusicSearchHit>()
-                        var cursor: String? = null
-                        val seenCursors = mutableSetOf<String>()
-                        repeat(if (initial && originalOnly) 3 else 1) { pageIndex ->
-                            val timeout = if (pageIndex > 0) 3_000L else if (initial) 12_000L else 5_000L
-                            val page = load(provider, timeout, initial) { searchPage(phrase, kind, cursor) }
-                            if (page == null) {
-                                if (kind == CatalogKind.PLAYLIST) playlistProviderFailed.set(true)
-                                return@async hits
-                            }
-                            hits += page.results
-                            val filtered = if (originalOnly) page.results else page.results.filter(phaseRanker::isRelevant)
-                            if (deferredArtistFlush && kind == CatalogKind.ARTIST && pageIndex == 0) {
-                                val publishImmediately = artistLock.withLock {
-                                    if (!initialArtistsFlushed) {
-                                        stagedArtists += filtered
-                                        false
-                                    } else true
-                                }
-                                firstArtistArrived.complete(Unit)
-                                if (publishImmediately) {
-                                    resolveAndPublishArtists(filtered)
-                                }
-                            } else {
-                                publishHits(filtered, checkAudio = true)
-                            }
-                            cursor = page.next?.takeIf(seenCursors::add) ?: return@async hits
-                        }
-                        cursor?.let { send(SearchBatch.Continuation(null, SearchCursor(provider, phrase, kind, it))) }
-                        hits
-                    }
-                    if (kind == CatalogKind.PLAYLIST) playlistTasks += task
-                    if (deferredArtistFlush && kind == CatalogKind.ARTIST) artistTasks += task
-                    add(task)
-                }
-                if (deferredArtistFlush) add(async(start = CoroutineStart.UNDISPATCHED) {
-                    // Wait for the primary artist providers to converge (bounded grace after
-                    // the first arrives so a slow provider never stalls results), then verify
-                    // the Best Result artist once before publishing to prevent UI flickering.
-                    withTimeoutOrNull(3_500L) {
-                        val anyDone = launch {
-                            artistTasks.forEach { it.join() }
-                            firstArtistArrived.complete(Unit)
-                        }
-                        firstArtistArrived.await()
-                        withTimeoutOrNull(1_200L) { anyDone.join() }
-                        anyDone.cancel()
-                    }
-                    val batch = artistLock.withLock {
-                        initialArtistsFlushed = true
-                        stagedArtists.toList().also { stagedArtists.clear() }
-                    }
-                    if (batch.isNotEmpty()) {
-                        resolveAndPublishArtists(batch)
-                    }
-                    emptyList<MusicSearchHit>()
-                })
-                if (initial) for (provider in extraSearchSources) add(async(start = CoroutineStart.UNDISPATCHED) {
-                    val hits = load(provider, 12_000, true) {
-                        searchRemoteTracks(provider, phrase).map {
-                            MusicSearchHit.Recording(it, externalOnly = provider == "hitmos")
-                        }
-                    }.orEmpty()
-                    publishHits(if (originalOnly) hits else hits.filter(phaseRanker::isRelevant), checkAudio = true)
-                    hits
-                })
-                // Deezer playlists are reserve-only: this runs solely on the initial
-                // round (which the caller launches only when onlineFan) and only when
-                // the PLAYLIST section is part of the round. It waits for the primary
-                // playlist tasks, then skips the request entirely when they already
-                // produced at least 3 relevant playlists and neither provider failed.
-                // The cursors/load-more path returns before remoteRound, so it never
-                // reaches Deezer; the initial page (limit 25) is its whole contribution.
-                // load(null, ...) is a plain timeout here: the Deezer client owns the
-                // shared "deezer" budget permit itself, so nesting two budget
-                // requests for the same single-permit provider would deadlock.
-                // reportFailure=false keeps a Deezer failure from sending Unavailable.
-                if (initial && CatalogKind.PLAYLIST in kinds) add(async(start = CoroutineStart.UNDISPATCHED) {
-                    val primaryPlaylists = playlistTasks.awaitAll().flatten()
-                    val relevantPlaylists = primaryPlaylists.filterIsInstance<MusicSearchHit.Playlist>()
-                        .count(phaseRanker::isRelevant)
-                    if (relevantPlaylists >= 3 && !playlistProviderFailed.get()) return@async emptyList<MusicSearchHit>()
-                    val hits = load(null, 8_000, false) {
-                        deezerPlaylists.searchPage(phrase, limit = 25, index = 0).items
-                    }.orEmpty()
-                    val deezerHits = if (originalOnly) hits else hits.filter(phaseRanker::isRelevant)
-                    publishHits(deezerHits, checkAudio = false)
-                    deezerHits
-                })
-            }
-            tasks.awaitAll().flatten()
-        }
-
-        val local = async {
-            val hits = load(null, 12_000, true) { searchLocalResults(term, originalOnly, offline, downloadedBytes) }
-            if (hits != null) {
-                localSnapshot.set(hits)
-                send(SearchBatch.Results(hits, local = true))
-            }
-            hits.orEmpty()
-        }
-        val lyricsTask = if (online && !originalOnly && lyricsQueryLooksLikeFragment(term)) launch(Dispatchers.IO) {
-            val matches = load(null, 5_000, false) { findLyricTracks(term, online, downloadedBytes) }.orEmpty()
-            publishLyricHits(matches)
-        } else null
-
-        val raw = if (onlineFan) remoteRound(term, sections, initial = true) else emptyList()
-        val localHits = local.await()
-        resolveAndPublishArtists()
-        if (originalOnly) return@channelFlow
-        if (ranker.hasExactMatch(raw)) probes.toList().joinAll()
-        val evidence = (localHits + published.filter { hit ->
-            val excludedArtist = (hit as? MusicSearchHit.Catalog)?.entry?.let { entry ->
-                entry is CatalogArtist && artistVerdicts[entry.key]?.excludesBestResult == true
-            } == true
-            !excludedArtist && (hit !is MusicSearchHit.Recording || !hit.temporaryUnverified && hit.cataloguePlayable == true)
-        }).toMutableList()
-        if (ranker.hasExactMatch(evidence)) {
-            lyricsTask?.join()
-            return@channelFlow
-        }
-        val onlineLyricsTask = if (online && !ranker.hasStrongMatch(raw + evidence) &&
-            lyricsQueryLooksLikeFragment(term) && SmartSearchText.normalize(term).count { it == ' ' } >= 3) {
-            launch { load(null, 22_000, false) { searchOnlineLyrics() } }
-        } else null
-        if (onlineFan && !ranker.hasStrongMatch(evidence)) {
-            val variants = SmartSearchText.variants(term)
-            val repaired = variants.firstOrNull { it.kind == SmartSearchText.VariantKind.KEYBOARD_LAYOUT && it.confidence >= .9 }
-            val composed = repaired?.let { variant ->
-                SmartSearchText.variants(variant.text).firstOrNull {
-                    it.kind in setOf(SmartSearchText.VariantKind.ALIAS, SmartSearchText.VariantKind.TRANSLITERATION)
-                }?.text
-            }
-            val alternatives = secondRoundAlternatives(
-                term = term,
-                suggested = ranker.suggestedQuery(evidence),
-                repaired = repaired?.text,
-                composed = composed,
-                variants = variants,
-            )
-            for ((index, alternative) in alternatives.withIndex()) {
-                val kinds = if (index == 0) sections else listOf(null)
-                remoteRound(alternative, kinds, initial = false)
-                probes.toList().joinAll()
-                resolveAndPublishArtists()
-                evidence.clear()
-                evidence += localHits
-                evidence += published.filter { hit ->
-                    val excludedArtist = (hit as? MusicSearchHit.Catalog)?.entry?.let { entry ->
-                        entry is CatalogArtist && artistVerdicts[entry.key]?.excludesBestResult == true
-                    } == true
-                    !excludedArtist && (hit !is MusicSearchHit.Recording || hit.cataloguePlayable == true)
-                }
-                if (ranker.hasStrongMatch(evidence) || SmartSearchRanker(alternative).hasExactMatch(evidence)) break
-            }
-        }
-        ranker.suggestedQuery(evidence)?.let { send(SearchBatch.Results(emptyList(), suggestedQuery = it)) }
-        lyricsTask?.join()
-        onlineLyricsTask?.join()
-    }.flowOn(Dispatchers.IO)
+    ) = searchCoordinator.search(SearchRequest(query, offline, originalOnly, cursors, lyricsOnly), downloadedBytes)
 
     internal suspend fun searchLocalResults(
         query: String, originalOnly: Boolean, offline: Boolean, downloadedBytes: (String) -> Long,
+    ): List<MusicSearchHit> = searchLocalPage(query, originalOnly, offline, downloadedBytes, 0)
+
+    private suspend fun searchLocalPage(
+        query: String, originalOnly: Boolean, offline: Boolean, downloadedBytes: (String) -> Long,
+        offset: Int,
     ): List<MusicSearchHit> = withContext(Dispatchers.IO) {
         val term = query.trim().replace(searchWhitespace, " ")
-        val ranker = SmartSearchRanker(term)
-        val playlists = dao.playlists().first().filter { matchesLocalSearch(term, it.playlist.name) }
+        val playlists = if (offset > 0) emptyList() else dao.playlists().first().filter { matchesLocalSearch(term, it.playlist.name) }
         val covers = if (playlists.isEmpty()) emptyMap() else dao.playlistCovers().first().associateBy(PlaylistCover::playlistId)
         val collections = playlists.map {
             MusicSearchHit.Playlist("local", it.playlist.id, it.playlist.name,
                 covers[it.playlist.id]?.coverUrl.orEmpty(), trackCount = it.count)
-        } + dao.smartPlaylists().first().filter { matchesLocalSearch(term, it.name) }.map {
+        } + (if (offset > 0) emptyList() else dao.smartPlaylists().first()).filter { matchesLocalSearch(term, it.name) }.map {
             MusicSearchHit.Playlist("local", it.id, it.name, smart = true)
         }
-        val recordings = mutableListOf<Track>()
-        var offset = 0
-        do {
-            ensureActive()
-            val page = dao.searchPage(500, offset)
-            val matching = page.filter { matchesLocalSearch(term, it.title, it.artist, it.album) }
-            val byId = if (matching.isEmpty()) emptyMap() else dao.tracks(matching.map { it.id }).associateBy(Track::id)
-            recordings += availableLocalTracks(matching.mapNotNull { byId[it.id] }, downloadedBytes)
-            offset += page.size
-        } while (page.size == 500 && recordings.size < 100)
-        val exact = recordings.take(100).map { MusicSearchHit.Recording(it, cataloguePlayable = true) } +
-            listOf(CatalogKind.ARTIST, CatalogKind.ALBUM).flatMap { kind ->
-                musicCatalog.search(term, "local", kind) {}.map { MusicSearchHit.Catalog(it) }
-            }
-        val smart = if (originalOnly) emptyList()
-            else {
-                val exactIds = exact.filterIsInstance<MusicSearchHit.Recording>().mapTo(hashSetOf()) { it.track.id }
-                smartLocalSearch(ranker, downloadedBytes).filterNot {
-                    it is MusicSearchHit.Recording && it.track.id in exactIds
+        val ready = withTimeoutOrNull(1_200) { indexedLibrary.first { it != null } }
+        val matches = if (ready != null) localIndex.search(term, originalOnly, offline)
+            else localIndex.scan(dao.observeSearchLibrary().first(), term, originalOnly, offline)
+        val ordered = if (offset == 0) matches.recordings + matches.artists + matches.albums else matches.recordings
+        val ids = ordered.map { it.track.id }.distinct()
+        val byId = ids.chunked(200).flatMap { dao.tracks(it) }.associateBy(Track::id)
+        suspend fun available(row: SearchLibraryEntry): Track? {
+            val track = byId[row.track.id] ?: return null
+            val availability = localAvailability.check(row) {
+                when {
+                    searchReadableLocalAsset(track) -> LocalAvailability.FILE
+                    row.downloadedBytes > 0 && downloadedBytes(track.id) >= row.downloadedBytes -> LocalAvailability.DOWNLOAD
+                    else -> LocalAvailability.UNAVAILABLE
                 }
             }
-        val lyricHits = if (offline && !originalOnly && lyricsQueryLooksLikeFragment(term))
+            return when (availability) {
+                LocalAvailability.FILE -> track
+                LocalAvailability.DOWNLOAD -> track.copy(localUri = "")
+                LocalAvailability.UNAVAILABLE -> null
+            }
+        }
+        val recordings = mutableListOf<MusicSearchHit.Recording>()
+        var skipped = 0
+        for (row in matches.recordings) {
+            ensureActive()
+            if (recordings.size >= 24) break
+            val local = available(row)
+            if (local != null) {
+                if (skipped++ < offset) continue
+                recordings += MusicSearchHit.Recording(local, cataloguePlayable = true,
+                    availability = SearchAvailability.LOCAL_VERIFIED)
+            } else if (!offline && row.track.source == "vk") {
+                if (skipped++ < offset) continue
+                byId[row.track.id]?.let {
+                    recordings += MusicSearchHit.Recording(it.copy(localUri = ""), temporaryUnverified = true,
+                        availability = SearchAvailability.UNVERIFIED)
+                }
+            }
+        }
+        val artists = (if (offset > 0) emptyList() else matches.artists).asSequence().filter { it.localCandidate }.take(24).toList()
+            .filter { available(it) != null }.map { it.track }
+        val albums = (if (offset > 0) emptyList() else matches.albums).asSequence().filter { it.localCandidate }.take(24).toList()
+            .filter { available(it) != null }.map { it.track }
+        val catalog = musicCatalog.deviceSearchHits(artists, albums).map { MusicSearchHit.Catalog(it) }
+        val lyricHits = if (offset == 0 && offline && !originalOnly && lyricsQueryLooksLikeFragment(term) &&
+            !SmartSearchRanker(term).hasStrongMatch(recordings + catalog + collections))
             findLyricTracks(term, online = false, downloadedBytes) else emptyList()
-        exact + collections + smart + lyricHits
+        (recordings + collections + catalog + lyricHits).mapNotNull { SearchSourcePolicy.admit(it, local = true) }
     }
 
     private val lyricsSearch by lazy { CachedLyricsSearchProvider { lyrics.searchDocuments(dao::recentLyricsCandidates) } }
@@ -676,6 +448,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             val cached = match.track
             val saved = dao.track(cached.id)
             val local = saved?.let { availableLocalTracks(listOf(it), downloadedBytes).firstOrNull() }
+            if (local == null && (SearchSourcePolicy.localOnly(cached.source) || SearchSourcePolicy.localOnly(saved?.source.orEmpty()))) return@mapNotNull null
             val track = local ?: if (online) {
                 if (cached.localUri.isEmpty() && cached.source in setOf("youtube", "soundcloud") &&
                     cached.id == cached.source + ":" + cached.sourceId) saved ?: cached
@@ -689,7 +462,8 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             } else null
             track?.let {
                 MusicSearchHit.Recording(it, cataloguePlayable = true.takeIf { local != null },
-                    lyricsMatch = true, lyricsConfidence = match.confidence)
+                    lyricsMatch = true, lyricsConfidence = match.confidence,
+                    availability = SearchAvailability.LOCAL_VERIFIED.takeIf { local != null })
             }
         }
     }
@@ -715,47 +489,30 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         }
     }
 
-    private suspend fun smartLocalSearch(ranker: SmartSearchRanker, downloadedBytes: (String) -> Long): List<MusicSearchHit> {
-        val tracks = mutableListOf<Pair<SearchTrack, Int>>()
-        val artists = LinkedHashMap<Pair<String, String>, SearchTrack>()
-        val albums = LinkedHashMap<Triple<String, String, String>, SearchTrack>()
-        var offset = 0
-        do {
-            currentCoroutineContext().ensureActive()
-            val page = dao.searchPage(500, offset)
-            for (row in page) {
-                val score = ranker.score(row.title, row.artist, row.album)
-                if (score >= SmartSearchRanker.RELEVANT) tracks += row to score
-                if (artists.size < 100 && ranker.score(row.artist) >= SmartSearchRanker.RELEVANT) {
-                    artists.putIfAbsent(row.source to row.artist, row)
-                }
-                if (albums.size < 100 && ranker.score(row.album, row.artist) >= SmartSearchRanker.RELEVANT) {
-                    albums.putIfAbsent(Triple(row.source, row.artist, row.album), row)
-                }
-            }
-            if (tracks.size > 150) {
-                val best = tracks.sortedByDescending { it.second }.take(100)
-                tracks.clear()
-                tracks.addAll(best)
-            }
-            offset += page.size
-        } while (page.size == 500)
-        val ids = tracks.sortedByDescending { it.second }.take(100).map { it.first.id }
-        val byId = if (ids.isEmpty()) emptyMap() else dao.tracks(ids).associateBy(Track::id)
-        val recordings = availableLocalTracks(ids.mapNotNull(byId::get), downloadedBytes)
-            .map { MusicSearchHit.Recording(it) }
-        return recordings + musicCatalog.deviceSearchHits(artists.values, albums.values).map { MusicSearchHit.Catalog(it) }
-    }
-
     private suspend fun availableLocalTracks(tracks: List<Track>, downloadedBytes: (String) -> Long): List<Track> {
         if (tracks.isEmpty()) return emptyList()
         val downloads = dao.completedDownloads(tracks.map(Track::id)).associateBy(OfflineDownload::trackId)
         return tracks.mapNotNull { track ->
             currentCoroutineContext().ensureActive()
-            if (readableLocalAsset(track)) track else downloads[track.id]?.takeIf {
+            if (searchReadableLocalAsset(track)) track else downloads[track.id]?.takeIf {
                 it.bytes > 0 && downloadedBytes(track.id) >= it.bytes
             }?.let { track.copy(localUri = "") }
         }
+    }
+
+    internal fun searchReadableLocalAsset(track: Track): Boolean {
+        if (!readableLocalAsset(track)) return false
+        if (!SearchSourcePolicy.localOnly(track.source)) return true
+        // Previously attached Yandex assets need positive audio evidence before
+        // becoming local-only search candidates.
+        return try {
+            android.media.MediaMetadataRetriever().use { retriever ->
+                retriever.setDataSource(context, track.localUri.toUri())
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes" &&
+                    (retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L) > 0L
+            }
+        } catch (_: Exception) { false }
     }
 
     internal fun readableLocalAsset(track: Track): Boolean = track.localUri.isNotBlank() && try {
@@ -766,7 +523,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
       catch (_: IllegalArgumentException) { false }
 
     internal fun observeSearchLibrary() = combine(
-        dao.observeSearchLibrary().distinctUntilChanged(), dao.playlists().distinctUntilChanged(),
+        indexedLibrary.filterNotNull(), dao.playlists().distinctUntilChanged(),
         dao.smartPlaylists().distinctUntilChanged(), dao.playlistCovers().distinctUntilChanged(),
     ) { _, _, _, _ -> Unit }
         .drop(1)
@@ -825,7 +582,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         invalidate(track.id)
         if (failedSource == null) return resolve(track)
         return streamResolution {
-            resolveRemote(track, audioSettings.settings.first().quality, failedSource = failedSource)
+            resolveRemote(track, audioSettings.settings.first().quality, failedSource = failedSource, preferredCandidates = searchPlaybackHints.candidates(track))
         }
     }
     suspend fun importUris(uris:List<Uri>)=withContext(Dispatchers.IO) {
@@ -937,7 +694,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 val playable = eligibleQueueTracks(items)
                 if (playable.none { it.id == requestedId }) throw SourceFailure("Трек удалён из библиотеки")
                 dao.ensureTracks(playable)
-                pending.fallback?.let { resolutionCoordinator.rememberRecording(requested, it) }
+                (pending.fallback ?: searchPlaybackHints.verifiedFallback(requested))?.let { resolutionCoordinator.rememberRecording(requested, it) }
                 playable
             }
         } finally {

@@ -100,6 +100,7 @@ import ru.nedotify.app.ui.style.controls.BrandedTextButton
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sin
 
 private class SoundwavePathPool {
@@ -111,6 +112,8 @@ private class SoundwaveMotionState {
     var bass = 0.14f
     var mid = 0.12f
     var high = 0.10f
+
+    fun isResting() = abs(bass - .14f) < .002f && abs(mid - .12f) < .002f && abs(high - .10f) < .002f
 }
 
 /**
@@ -141,7 +144,8 @@ internal fun MyWaveHero(
     val waveIsPlayingOrBuffering = state.waveActive && !waveBlockedByError &&
         now != null && (now.playing || (now.buffering && now.playWhenReady))
     val shouldSpinVinyl = state.waveActive && !waveBlockedByError && isPlayingActive
-    val shouldAnimateWave = shouldSpinVinyl && isVisible && lifecycleStarted && !reduced && !powerSave
+    val waveMotionEnabled = isVisible && lifecycleStarted && !reduced && !powerSave
+    val shouldAnimateWave = shouldSpinVinyl && waveMotionEnabled
 
     val backdropArtwork = now?.artwork?.takeIf { it.isNotBlank() }
         ?: state.hero?.coverUrl?.takeIf { it.isNotBlank() }.orEmpty()
@@ -181,27 +185,37 @@ internal fun MyWaveHero(
     val motionState = remember { SoundwaveMotionState() }
     val pathPool = remember { SoundwavePathPool() }
 
-    LaunchedEffect(shouldAnimateWave) {
-        if (!shouldAnimateWave) {
+    LaunchedEffect(shouldAnimateWave, waveMotionEnabled) {
+        fun rest() {
             motionState.bass = 0.14f
             motionState.mid = 0.12f
             motionState.high = 0.10f
             waveBass.floatValue = 0.14f
             waveMid.floatValue = 0.12f
             waveHigh.floatValue = 0.10f
+        }
+        if (!waveMotionEnabled) {
+            rest()
             return@LaunchedEffect
         }
         var lastFrameNanos = 0L
-        while (true) {
+        while (shouldAnimateWave || !motionState.isResting()) {
             withFrameNanos { frameNanos ->
                 if (lastFrameNanos != 0L) {
                     val dt = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    motionState.phase = (motionState.phase + dt * 2.5f) % (2f * PI.toFloat())
-                    val liveLevels = AudioLevelBridge.current()
+                    if (shouldAnimateWave) {
+                        // All fallback harmonics complete whole periods at 20π.
+                        motionState.phase = (motionState.phase + dt * 2.5f) % (20f * PI.toFloat())
+                    }
+                    val liveLevels = if (shouldAnimateWave) AudioLevelBridge.current() else null
                     val targetBass: Float
                     val targetMid: Float
                     val targetHigh: Float
-                    if (liveLevels != null) {
+                    if (!shouldAnimateWave) {
+                        targetBass = .14f
+                        targetMid = .12f
+                        targetHigh = .10f
+                    } else if (liveLevels != null) {
                         targetBass = (0.16f + liveLevels.bass * 0.84f).coerceIn(0.16f, 1f)
                         targetMid = (0.14f + liveLevels.mid * 0.82f).coerceIn(0.14f, 1f)
                         targetHigh = (0.12f + liveLevels.high * 0.78f).coerceIn(0.12f, 1f)
@@ -212,7 +226,7 @@ internal fun MyWaveHero(
                         targetMid = 0.28f + 0.16f * sin(p * 1.6f + 0.9f)
                         targetHigh = 0.22f + 0.14f * sin(p * 2.2f + 1.8f)
                     }
-                    val smoothing = (dt * 10f).coerceIn(0.05f, 0.45f)
+                    val smoothing = 1f - exp(-dt * 10f)
                     motionState.bass += (targetBass - motionState.bass) * smoothing
                     motionState.mid += (targetMid - motionState.mid) * smoothing
                     motionState.high += (targetHigh - motionState.high) * smoothing
@@ -224,6 +238,7 @@ internal fun MyWaveHero(
                 lastFrameNanos = frameNanos
             }
         }
+        rest()
     }
 
     var settingsSheetOpen by rememberSaveable { mutableStateOf(false) }

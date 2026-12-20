@@ -14,8 +14,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
@@ -149,8 +147,11 @@ internal fun LiquidPlayerContent(
     contentInsets: PaddingValues = PaddingValues(0.dp),
     onSelectQueueIndex: ((Int) -> Unit)? = null,
     onOpenPlayerSettings: (() -> Unit)? = null,
+    source: String? = null,
+    resolveSourceLabel: Boolean = false,
 ) {
     val frost = LocalPlayerFrost.current
+    val resolvedSourceLabel = if (resolveSourceLabel) playerSourceLabel(source, now.id, frost != null) else sourceLabel
     val reduced = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
@@ -185,7 +186,8 @@ internal fun LiquidPlayerContent(
     val gestures = LocalGestureSettings.current
     val gestureActions = if (active && !menuPresent) playerGestureActions(now, onSwipePrevious, onNext, onToggle, onLike)
         else emptyMap()
-    val swipe = rememberActionSwipe(now.id, gestures[GestureSlot.FULL_LEFT], gestures[GestureSlot.FULL_RIGHT], gestureActions)
+    val swipe = rememberActionSwipe(now.id, gestures[GestureSlot.FULL_LEFT], gestures[GestureSlot.FULL_RIGHT], gestureActions,
+        retainOffsetOnTargetChange = true)
     var artworkTapCue by remember { mutableStateOf<Pair<Long, ImageVector>?>(null) }
     var artworkTapSeq by remember { mutableLongStateOf(0L) }
     LaunchedEffect(artworkTapCue?.first) {
@@ -338,7 +340,7 @@ internal fun LiquidPlayerContent(
                     )
                 },
                 header = {
-                    PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, sourceLabel)
+                    PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, resolvedSourceLabel)
                 },
                 details = {
                     Box(Modifier.fillMaxWidth().padding(horizontal = gutter), contentAlignment = Alignment.Center) {
@@ -358,7 +360,7 @@ internal fun LiquidPlayerContent(
                 Modifier.fillMaxSize().padding(contentInsets).then(rootAccessibility),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, sourceLabel)
+                PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, resolvedSourceLabel)
                 Row(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = gutter),
                     horizontalArrangement = Arrangement.spacedBy(gutter),
@@ -807,10 +809,9 @@ private fun PlayerCoverImage(now: NowPlaying, size: Dp, modifier: Modifier) {
     val offline = LocalOffline.current
     val reduced = LocalReduceMotion.current
     val density = LocalDensity.current
-    val layoutDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val pixels = with(density) { size.roundToPx().coerceAtLeast(1) }
-    val slideOffsetPx = with(density) { 48.dp.roundToPx() }
-    // Keep the last decoded cover behind the incoming layer until Coil has pixels to show, then slide in sync with PlayerDetails.
+    // A decode may finish after the title has settled. Keep the last cover in
+    // place and blend the newly decoded pixels without starting another slide.
     val displayed by produceState(LoadedPlayerCover(now, null), now.id, now.artwork, pixels, context, offline) {
         val model = withContext(Dispatchers.IO) { artworkModel(now.artwork, offline, context.filesDir) }
         val result = model?.let {
@@ -829,17 +830,8 @@ private fun PlayerCoverImage(now: NowPlaying, size: Dp, modifier: Modifier) {
             if (reduced) {
                 (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
             } else {
-                val dir = playerTrackDirection(initialState.snapshot, targetState.snapshot) * layoutDirection
-                if (dir == 0) {
-                    (fadeIn(tween(200, easing = LiquidEase)) togetherWith ExitTransition.KeepUntilTransitionsFinished)
-                        .apply { targetContentZIndex = 1f }
-                } else {
-                    val enter = fadeIn(tween(220, easing = LiquidEase)) +
-                        slideInHorizontally(tween(300, easing = LiquidEase)) { slideOffsetPx * dir }
-                    val exit = fadeOut(tween(170)) +
-                        slideOutHorizontally(tween(245, easing = LiquidEase)) { -slideOffsetPx / 2 * dir }
-                    (enter togetherWith exit).apply { targetContentZIndex = 1f }
-                }
+                (fadeIn(tween(200, easing = LiquidEase)) togetherWith ExitTransition.KeepUntilTransitionsFinished)
+                    .apply { targetContentZIndex = 1f }.using(null)
             }
         },
     ) { state ->

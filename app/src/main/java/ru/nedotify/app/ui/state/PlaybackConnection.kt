@@ -2,6 +2,7 @@ package ru.nedotify.app.ui.state
 
 import android.content.ComponentName
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.*
 import androidx.media3.session.*
@@ -24,6 +25,9 @@ import ru.nedotify.app.player.QUEUE_STAMP
 import ru.nedotify.app.player.QUEUE_UNDO_TOKEN
 import ru.nedotify.app.player.QUEUE_RECOVERY_NOTICE
 import ru.nedotify.app.player.withPlaybackStartGeneration
+import ru.nedotify.app.player.withSearchLocalOnly
+import ru.nedotify.app.player.withSearchSelectedAt
+import ru.nedotify.app.player.searchLocalYandexAvailable
 import ru.nedotify.app.player.START_WAVE_COMMAND
 import ru.nedotify.app.player.SET_WAVE_MODE_COMMAND
 import ru.nedotify.app.player.WAVE_ACTIVE
@@ -86,9 +90,13 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private data class PreparedPlayback(
         val items:List<Track>,val startIndex:Int,val ordered:Boolean,val startGeneration:Long,
         val openYouTubeOnFailure: Boolean = false,
+        val searchSelectedAt: Long? = null,
     )
     private var selectionGeneration=0L
     private val playRequests=PlaybackPreparation<PreparedPlayback>(scope)
+    @Volatile private var offlineArtwork=false
+    private var prefetchedArtwork:String?=null
+    private var prefetchedArtworkOffline:Boolean?=null
     private val listener=object:Player.Listener {
         override fun onEvents(player:Player,events:Player.Events)=update(player,events.containsAny(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_MEDIA_METADATA_CHANGED))
     }
@@ -172,6 +180,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                 }}
         }
         task {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collectLatest {offline->
+            offlineArtwork=offline
             if(offline) {
                 val generation=cancelPendingPlaybackAndWait()
                 if(generation!=selectionGeneration)return@collectLatest
@@ -199,9 +208,22 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         _positionMs.value=player.currentPosition.coerceAtLeast(0)
         val mediaError=player.playerError?.let {playbackFailureMessage(it)}
         val speed=player.playbackParameters.speed.takeIf {it.isFinite() && it>0f}?:1f
-        _playback.value=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError) ?: queueRecoveryNotice,speed)
+        val snapshot=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError) ?: queueRecoveryNotice,speed)
+        _playback.value=snapshot
+        prefetchArtwork(snapshot)
         playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
         shownMediaError=mediaError
+    }
+    /** Warm only the current cover's 112px atmosphere off the main thread; stream URLs stay untouched. */
+    private fun prefetchArtwork(now:NowPlaying) {
+        val artwork=now.artwork
+        if(artwork==prefetchedArtwork&&offlineArtwork==prefetchedArtworkOffline)return
+        prefetchedArtwork=artwork
+        prefetchedArtworkOffline=offlineArtwork
+        // Don't decode covers while no UI observes playback (e.g. screen off), but keep the
+        // shared atmosphere cache warm for the next foreground track switch.
+        if(artwork.isNotBlank() && _playback.subscriptionCount.value>0)
+            CoverAtmospheres.prefetch(appContext,artwork,offlineArtwork)
     }
     /** Publish the player error without waiting for the next player event. */
     private fun publishPlayerError() {
@@ -252,6 +274,12 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         // A new selection supersedes the preparation that is running.
         commands.run(PlaybackCommand.SELECT) {playSelected(track,queue,verifyBeforeSave=verifyBeforeSave)}
     }
+    internal fun playFromSearch(track: Track, queue: List<Track>, verifyBeforeSave: Boolean = false) {
+        val selectedAt = SystemClock.elapsedRealtime()
+        commands.run(PlaybackCommand.SELECT) {
+            playSelected(track, queue, verifyBeforeSave = verifyBeforeSave, searchSelectedAt = selectedAt)
+        }
+    }
     fun playCollection(tracks:List<Track>,shuffled:Boolean=false) {
         val queue = if (shuffled) tracks.shuffled() else tracks
         val start = queue.firstOrNull() ?: return
@@ -259,17 +287,26 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     }
     private suspend fun preparePlayback(
         track:Track,queue:List<Track>,startGeneration:Long,ordered:Boolean=false,verifyBeforeSave:Boolean=false,
+        searchSelectedAt: Long? = null,
     ):PreparedPlayback {
         app.awaitUiBootstrap()
-        val items = if (verifyBeforeSave) {
-            repository.prepareVerifiedPlayback(playbackQueue(track, queue), track.id)
+        val requested = playbackQueue(track, queue)
+        val fromSearch = searchSelectedAt != null
+        val eligible = if (fromSearch) {
+            requested.filter { searchLocalYandexAvailable(app, it) }.also {
+                if (it.none { candidate -> candidate.id == track.id })
+                    throw SourceFailure("Локальная копия трека недоступна")
+            }
+        } else requested
+        val items = if (verifyBeforeSave && !(fromSearch && track.source in SearchPlaybackHints.yandexSources)) {
+            repository.prepareVerifiedPlayback(eligible, track.id)
         } else {
-            repository.preparePlayback(playbackQueue(track, queue), track.id)
+            repository.preparePlayback(eligible, track.id)
         }
         val index=items.indexOfFirst {it.id==track.id}
         if(index<0)throw SourceFailure("Выбранный трек недоступен")
         awaitController()
-        return PreparedPlayback(items,index,ordered,startGeneration)
+        return PreparedPlayback(items,index,ordered,startGeneration, searchSelectedAt = searchSelectedAt)
     }
     private fun startPrepared(request:PreparedPlayback) {
         val player=controller?:throw SourceFailure("Плеер недоступен. Повторите действие")
@@ -278,7 +315,14 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         // make the source factory throw. The service rebuilds them with the
         // resolved sources anyway.
         if (request.ordered) player.shuffleModeEnabled = false
-        val mediaItems=items.map {trackMediaItem(it,null)}.withPlaybackStartGeneration(request.startGeneration)
+        val mediaItems=items.mapIndexed { index, track ->
+            var item = trackMediaItem(track, null)
+            request.searchSelectedAt?.let { selectedAt ->
+                if (track.source in SearchPlaybackHints.yandexSources) item = item.withSearchLocalOnly()
+                if (index == request.startIndex) item = item.withSearchSelectedAt(selectedAt)
+            }
+            item
+        }.withPlaybackStartGeneration(request.startGeneration)
         player.setMediaItems(mediaItems,request.startIndex,0)
         if(playbackStartIntent.permits(request.startGeneration)) {
             if (request.openYouTubeOnFailure) playbackStartIntent.armYouTubeFallback(items[request.startIndex].id)
@@ -286,10 +330,13 @@ class PlaybackConnection(private val app:NeDotifyApp) {
             player.play()
         }
     }
-    private fun playSelected(track:Track,queue:List<Track>,ordered:Boolean=false,verifyBeforeSave:Boolean=false) {
+    private fun playSelected(
+        track:Track,queue:List<Track>,ordered:Boolean=false,verifyBeforeSave:Boolean=false,
+        searchSelectedAt: Long? = null,
+    ) {
         val startGeneration=playbackStartIntent.generation
         playRequests.submit(
-            load={preparePlayback(track,queue,startGeneration,ordered,verifyBeforeSave).copy(openYouTubeOnFailure = !ordered)},
+            load={preparePlayback(track,queue,startGeneration,ordered,verifyBeforeSave,searchSelectedAt).copy(openYouTubeOnFailure = !ordered)},
             onReady=::startPrepared,
             onFailure={error->
                 if (!ordered && error is YouTubeGuestAudioUnavailable) {

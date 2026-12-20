@@ -1,6 +1,7 @@
 package ru.nedotify.app.downloads
 
 import androidx.media3.datasource.HttpDataSource
+import ru.nedotify.app.data.MediaAccessFailure
 import ru.nedotify.app.data.SourceFailure
 
 /**
@@ -19,6 +20,13 @@ fun mediaResponseStatus(error: Throwable): Int? {
     return chain.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun isMediaAccessFailure(error: Throwable): Boolean =
+    mediaResponseStatus(error) in setOf(401, 403) &&
+        generateSequence(error) { it.cause }.take(12).any {
+            it is MediaAccessFailure || it is HttpDataSource.InvalidResponseCodeException
+        }
+
 // A scheduled retry must survive process death and a WorkManager restart.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun mediaRetryAfter(error: Throwable, status: Int?): String? {
@@ -34,8 +42,17 @@ internal fun mediaRetryAfter(error: Throwable, status: Int?): String? {
     }
 }
 
-internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): Long? =
-    mediaRetryAfter(error, status)?.let { retryAfterTime(it, now) }
+internal class DownloadDeferredFailure(status: Int, retryAfter: String, val deadline: Long, cause: Exception) :
+    SourceFailure("Источник временно ограничил загрузку", status, retryAfter) {
+    init { initCause(cause) }
+}
+
+internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): Long? {
+    val deferred = generateSequence(error) { it.cause }.take(12)
+        .filterIsInstance<DownloadDeferredFailure>().firstOrNull()
+    if (deferred != null) return deferred.deadline.takeIf { it > now }
+    return mediaRetryAfter(error, status)?.let { retryAfterTime(it, now) }
+}
 
 internal fun mediaOriginRequestsDelay(error: Throwable, status: Int? = mediaResponseStatus(error)): Boolean =
     status == 429 || (status == 503 && mediaRetryAfter(error, status) != null)

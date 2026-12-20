@@ -90,6 +90,24 @@ class PlaylistLinkImporterTest {
         }
     }
 
+    @Test fun pastedSoundCloudShareTextResolvesToTheSingleCleanLink() {
+        val short = "https://on.soundcloud.com/ExampleShare123"
+        assertEquals(PlaylistLink.parse(short),
+            PlaylistLink.parse(normalizePlaylistShare("Мой плейлист\n\u200B<$short>\uFEFF")))
+        assertEquals(short, normalizePlaylistShare("[Поделиться]($short)"))
+        assertThrows(SourceFailure::class.java) {
+            normalizePlaylistShare("$short https://on.soundcloud.com/AnotherShare")
+        }
+    }
+
+    @Test fun yandexImportIsHiddenWhileTheExistingLinkParserIsRetained() {
+        assertFalse(PlaylistPlatform.YANDEX in PlaylistPlatform.importOptions)
+        assertFalse(PlaylistPlatform.collectionImportEnabled("yandex"))
+        assertEquals(listOf(PlaylistPlatform.SPOTIFY, PlaylistPlatform.YOUTUBE, PlaylistPlatform.SOUNDCLOUD,
+            PlaylistPlatform.VK, PlaylistPlatform.DEEZER), PlaylistPlatform.importOptions)
+        assertTrue(PlaylistLink.parse("https://music.yandex.ru/users/test/playlists/103") is PlaylistLink.Yandex)
+    }
+
     @Test fun spotifyEmbedParsesTracksAndReportsATruncatedList() {
         val html = """
             <script type="application/json" id="__NEXT_DATA__">
@@ -150,6 +168,52 @@ class PlaylistLinkImporterTest {
         val result = soundCloud.playlist("https://soundcloud.com/artist/sets/test")
         assertEquals("The set", result.title)
         assertEquals("soundcloud:42", result.tracks.single().directPlaylistTrack().id)
+    }
+
+    @Test fun soundCloudUnavailablePlaylistReportsHowToGetAnAccessibleLink() = runBlocking {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val soundCloud = SoundCloudClient(MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (code, body) = when (request.url.encodedPath) {
+                "/" -> 200 to """<script src="https://a-v2.sndcdn.com/assets/player.js"></script>"""
+                "/assets/player.js" -> 200 to """client_id:"abcdefghijklmnopqrstuvwxyz123456""""
+                "/resolve" -> {
+                    requests.incrementAndGet()
+                    404 to """{"errors":[{"error_message":"404 - Not Found"}]}"""
+                }
+                else -> error("Unexpected request")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Fixture")
+                .body(body.toResponseBody()).build()
+        }.build()))
+        val failure = runCatching { soundCloud.playlist("https://soundcloud.com/artist/sets/unavailable") }
+            .exceptionOrNull() as SourceFailure
+        assertEquals(404, failure.httpCode)
+        assertTrue(failure.message.orEmpty().contains("общедоступ", ignoreCase = true))
+        assertTrue(failure.message.orEmpty().contains("ссылк", ignoreCase = true))
+        assertEquals(1, requests.get())
+    }
+
+    @Test fun soundCloudPlaylistKeepsPublicTrackMetadataWhenFullAudioIsUnavailable() = runBlocking {
+        fun row(id: Int, policy: String, protocol: String, sharing: String = "public") =
+            """{"id":$id,"streamable":true,"policy":"$policy","sharing":"$sharing","title":"Track $id","duration":30000,"full_duration":180000,"permalink_url":"https://soundcloud.com/artist/track-$id","user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api.soundcloud.com/audio","format":{"protocol":"$protocol"}}]}}"""
+        val rows = listOf(row(1, "ALLOW", "progressive"), row(2, "BLOCK", "hls"),
+            row(3, "SNIP", "hls"), row(4, "ALLOW", "ctr-hls"), row(5, "BLOCK", "hls", "private")).joinToString(",")
+        val soundCloud = SoundCloudClient(network { request ->
+            when (request.url.encodedPath) {
+                "/" -> """<script src="https://a-v2.sndcdn.com/assets/player.js"></script>"""
+                "/assets/player.js" -> """client_id:"abcdefghijklmnopqrstuvwxyz123456""""
+                "/resolve" -> """{"id":42,"kind":"playlist","title":"Full set","track_count":5,"tracks":[$rows]}"""
+                "/search/tracks" -> """{"collection":[$rows]}"""
+                else -> error("Unexpected request")
+            }
+        })
+        val preview = soundCloud.playlist("https://soundcloud.com/artist/sets/test")
+        assertEquals(listOf("1", "2", "3", "4"), preview.tracks.map { it.id })
+        assertEquals(180_000L, preview.tracks[2].durationMs)
+        assertTrue(preview.warning.orEmpty().contains("3 из 4"))
+        assertTrue(preview.warning.orEmpty().contains("4 из 5"))
+        assertEquals(listOf("soundcloud:1"), soundCloud.search("Artist").map { it.id })
     }
 
     private fun network(body: (Request) -> String) = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->

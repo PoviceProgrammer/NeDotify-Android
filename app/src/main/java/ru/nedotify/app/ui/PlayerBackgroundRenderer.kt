@@ -30,7 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -215,12 +215,14 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
         }
 
         val colorAnimSpec = tween<Color>(colorDuration, easing = LiquidEase)
-        val base by animateColorAsState(baseTarget, colorAnimSpec, label = "player-bg-base")
-        val upper by animateColorAsState(upperTarget, colorAnimSpec, label = "player-bg-upper")
-        val lower by animateColorAsState(lowerTarget, colorAnimSpec, label = "player-bg-lower")
-        val accentSolid by animateColorAsState(accentTarget, colorAnimSpec, label = "player-bg-accent")
-        val coverFallback by animateColorAsState(coverFallbackTarget, colorAnimSpec, label = "player-bg-cover-fallback")
-        val themeBg by animateColorAsState(scheme.background, colorAnimSpec, label = "player-bg-theme")
+        // Keep animated colors as State so their 60 fps interpolation is read in the draw
+        // phase instead of recomposing the whole backdrop (and its content) every frame.
+        val base = animateColorAsState(baseTarget, colorAnimSpec, label = "player-bg-base")
+        val upper = animateColorAsState(upperTarget, colorAnimSpec, label = "player-bg-upper")
+        val lower = animateColorAsState(lowerTarget, colorAnimSpec, label = "player-bg-lower")
+        val accentSolid = animateColorAsState(accentTarget, colorAnimSpec, label = "player-bg-accent")
+        val coverFallback = animateColorAsState(coverFallbackTarget, colorAnimSpec, label = "player-bg-cover-fallback")
+        val themeBg = animateColorAsState(scheme.background, colorAnimSpec, label = "player-bg-theme")
 
         // Smooth breathing drift energy for BLENDED mesh mode while playing.
         val meshEnergy = animateFloatAsState(
@@ -238,8 +240,6 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
         }
         val meshClock = rememberMeshDriftClock(active = runMeshClock)
 
-        val frostColors = resolveColors(input)
-
         Box(Modifier.fillMaxSize().testTag("player-background-${input.style.storageKey}")) {
             Box(
                 Modifier
@@ -255,34 +255,36 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                 ) { activeStyle ->
                     when (activeStyle) {
                         PlayerBackgroundStyle.NONE -> {
-                            Box(Modifier.fillMaxSize().background(themeBg))
+                            Box(Modifier.fillMaxSize().drawBehind { drawRect(themeBg.value) })
                         }
 
                         PlayerBackgroundStyle.TINT -> {
-                            val rawTopTint = if (hasArtwork) {
-                                lerp(base, upper, 0.36f)
-                            } else {
-                                lerp(themeBg, scheme.primary, if (input.dark) 0.14f else 0.12f)
-                            }
-                            // Gently keep top tint in a high-contrast range so header/title stay readable on vivid covers.
-                            val topTint = if (input.dark && rawTopTint.luminance() > 0.18f) {
-                                lerp(rawTopTint, Color(0xFF121318), 0.32f)
-                            } else if (!input.dark && rawTopTint.luminance() < 0.42f) {
-                                lerp(rawTopTint, Color(0xFFF6F7F9), 0.35f)
-                            } else {
-                                rawTopTint
-                            }
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .drawWithCache {
-                                        val gradient = Brush.verticalGradient(
-                                            0f to topTint,
-                                            0.46f to lerp(topTint, themeBg, 0.58f),
-                                            0.84f to themeBg,
-                                            1f to themeBg,
+                                    .drawBehind {
+                                        val theme = themeBg.value
+                                        val rawTopTint = if (hasArtwork) {
+                                            lerp(base.value, upper.value, 0.36f)
+                                        } else {
+                                            lerp(theme, scheme.primary, if (input.dark) 0.14f else 0.12f)
+                                        }
+                                        // Gently keep top tint in a high-contrast range so header/title stay readable on vivid covers.
+                                        val topTint = if (input.dark && rawTopTint.luminance() > 0.18f) {
+                                            lerp(rawTopTint, Color(0xFF121318), 0.32f)
+                                        } else if (!input.dark && rawTopTint.luminance() < 0.42f) {
+                                            lerp(rawTopTint, Color(0xFFF6F7F9), 0.35f)
+                                        } else {
+                                            rawTopTint
+                                        }
+                                        drawRect(
+                                            Brush.verticalGradient(
+                                                0f to topTint,
+                                                0.46f to lerp(topTint, theme, 0.58f),
+                                                0.84f to theme,
+                                                1f to theme,
+                                            ),
                                         )
-                                        onDrawBehind { drawRect(gradient) }
                                     },
                             )
                         }
@@ -309,12 +311,22 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                             val scrimAlphas = remember(coverBrightness) {
                                 coverScrimAlphas(coverBrightness)
                             }
-                            Box(Modifier.fillMaxSize().background(coverFallback)) {
+                            val coverFadeDuration = if (input.reducedMotion || lightweight) 0 else 480
+                            val scrimMotion = tween<Float>(coverFadeDuration, easing = LiquidEase)
+                            val scrimTop = animateFloatAsState(scrimAlphas.top, scrimMotion, label = "cover-scrim-top")
+                            val scrimMid = animateFloatAsState(scrimAlphas.mid, scrimMotion, label = "cover-scrim-mid")
+                            val scrimBottom = animateFloatAsState(scrimAlphas.bottom, scrimMotion, label = "cover-scrim-bottom")
+                            Box(Modifier.fillMaxSize().drawBehind { drawRect(coverFallback.value) }) {
                                 val visibleBitmap = input.atmosphere?.blurred
+                                // Blur the composited artwork once, including while
+                                // both the incoming and outgoing bitmap are visible.
+                                val backdrop = if (!lightweight && !input.reducedMotion) {
+                                    Modifier.fillMaxSize().blur((22 + input.extraBlurPx).dp, BlurredEdgeTreatment.Rectangle)
+                                } else Modifier.fillMaxSize()
                                 Crossfade(
                                     targetState = visibleBitmap,
-                                    modifier = Modifier.fillMaxSize(),
-                                    animationSpec = tween(if (input.reducedMotion || lightweight) 0 else 480, easing = LiquidEase),
+                                    modifier = backdrop,
+                                    animationSpec = tween(coverFadeDuration, easing = LiquidEase),
                                     label = "player-bg-cover",
                                 ) { bitmap ->
                                     val image = remember(bitmap) { bitmap?.asImageBitmap() }
@@ -323,41 +335,41 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                                             scaleX = 1.16f
                                             scaleY = 1.16f
                                         }
-                                        val blurRadius = (22 + input.extraBlurPx).dp
-                                        val mod = if (!input.powerSave && !input.reducedMotion) {
-                                            scaled.blur(blurRadius, BlurredEdgeTreatment.Rectangle)
-                                        } else {
-                                            scaled
-                                        }
                                         Image(
                                             bitmap = image,
                                             contentDescription = null,
-                                            modifier = mod,
+                                            modifier = scaled,
                                             contentScale = ContentScale.Crop,
                                             filterQuality = FilterQuality.Medium,
                                         )
                                     }
                                 }
-                                val darkenScrim = remember(scrimAlphas) {
-                                    Brush.verticalGradient(
-                                        0f to Color(0xFF0A0B0F).copy(alpha = scrimAlphas.top),
-                                        0.44f to Color(0xFF0A0B0F).copy(alpha = scrimAlphas.mid),
-                                        1f to Color(0xFF0A0B0F).copy(alpha = scrimAlphas.bottom),
-                                    )
-                                }
-                                Box(Modifier.fillMaxSize().background(darkenScrim))
+                                Box(Modifier.fillMaxSize().drawBehind {
+                                    drawRect(Brush.verticalGradient(
+                                        0f to Color(0xFF0A0B0F).copy(alpha = scrimTop.value),
+                                        0.44f to Color(0xFF0A0B0F).copy(alpha = scrimMid.value),
+                                        1f to Color(0xFF0A0B0F).copy(alpha = scrimBottom.value),
+                                    ))
+                                })
                             }
                         }
 
                         PlayerBackgroundStyle.COLOR -> {
-                            Box(Modifier.fillMaxSize().background(accentSolid))
+                            Box(Modifier.fillMaxSize().drawBehind { drawRect(accentSolid.value) })
                         }
                     }
                 }
             }
-            CompositionLocalProvider(LocalPlayerFrost provides frostColors, content = content)
+            PlayerFrostContent(input, content)
         }
     }
+}
+
+/** Keeps the palette animation's recomposition confined to frost consumers, not the backdrop. */
+@Composable
+private fun PlayerFrostContent(input: PlayerBackgroundInput, content: @Composable () -> Unit) {
+    val frostColors = DefaultPlayerBackgroundRenderer.resolveColors(input)
+    CompositionLocalProvider(LocalPlayerFrost provides frostColors, content = content)
 }
 
 internal data class CoverScrimAlphas(val top: Float, val mid: Float, val bottom: Float)
@@ -400,10 +412,10 @@ internal fun resolvedSolidAccentColor(
  */
 @Composable
 private fun BreathingMeshBackdrop(
-    base: Color,
-    upper: Color,
-    lower: Color,
-    accent: Color,
+    base: State<Color>,
+    upper: State<Color>,
+    lower: State<Color>,
+    accent: State<Color>,
     dark: Boolean,
     hasArtwork: Boolean,
     powerSave: Boolean,
@@ -429,12 +441,16 @@ private fun BreathingMeshBackdrop(
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
+        val baseColor = base.value
+        val upperColor = upper.value
+        val lowerColor = lower.value
+        val accentColor = accent.value
 
         drawRect(
             brush = Brush.verticalGradient(
-                0f to lerp(upper, base, 0.35f),
-                0.52f to base,
-                1f to lerp(lower, base, 0.25f),
+                0f to lerp(upperColor, baseColor, 0.35f),
+                0.52f to baseColor,
+                1f to lerp(lowerColor, baseColor, 0.25f),
             ),
         )
         if (!powerSave && hasArtwork) {
@@ -455,21 +471,21 @@ private fun BreathingMeshBackdrop(
 
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(upper.copy(alpha = 0.86f), upper.copy(alpha = 0.34f), Color.Transparent),
+                    colors = listOf(upperColor.copy(alpha = 0.86f), upperColor.copy(alpha = 0.34f), Color.Transparent),
                     center = Offset(upperCx, upperCy),
                     radius = radiusPrimary,
                 ),
             )
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(lower.copy(alpha = 0.82f), lower.copy(alpha = 0.28f), Color.Transparent),
+                    colors = listOf(lowerColor.copy(alpha = 0.82f), lowerColor.copy(alpha = 0.28f), Color.Transparent),
                     center = Offset(lowerCx, lowerCy),
                     radius = radiusSecondary,
                 ),
             )
             drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.44f), Color.Transparent),
+                    colors = listOf(accentColor.copy(alpha = 0.44f), Color.Transparent),
                     center = Offset(midCx, midCy),
                     radius = maxOf(w * 0.76f, h * 0.42f, 1f),
                 ),

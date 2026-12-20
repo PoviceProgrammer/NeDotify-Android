@@ -183,17 +183,18 @@ class WelcomeWizardScreenTest {
         compose.onNodeWithTag("welcome-next-button").assertIsNotEnabled()
         scrollClearOfDock(hasText("madk1d"))
         compose.onNodeWithText("madk1d").performClick()
-        scrollClearOfDock(hasText("9mice"))
-        compose.onNodeWithText("9mice").performClick()
+        scrollClearOfDock(hasText("ONDA ANDAR"))
+        compose.onNodeWithText("ONDA ANDAR").performClick()
         compose.onNodeWithTag("welcome-next-button").assertIsNotEnabled()
-        scrollClearOfDock(hasText("LOVV66"))
-        compose.onNodeWithText("LOVV66").performClick()
+        scrollClearOfDock(hasText("КАСПЕР"))
+        compose.onNodeWithText("КАСПЕР").performClick()
         compose.onNodeWithText("Готово к «Волне»").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("welcome-next-button").assertIsEnabled().performClick()
 
-        // Step 5: Playlist import (all 6 platforms + manual option)
+        // Step 5: Enabled playlist sources + manual option
         compose.onNodeWithTag("welcome-step-import").assertIsDisplayed()
-        for (platform in PlaylistPlatform.entries) {
+        compose.onNodeWithTag("welcome-platform-yandex").assertDoesNotExist()
+        for (platform in PlaylistPlatform.importOptions) {
             compose.onNodeWithTag("welcome-platform-${platform.name.lowercase()}").performScrollTo().assertIsDisplayed()
         }
         scrollClearOfDock(hasTestTag("welcome-manual-import-toggle"))

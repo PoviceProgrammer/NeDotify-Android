@@ -202,6 +202,18 @@ class CatalogMatcherRegressionTest {
         assertNotNull(CatalogMatcher.match(catalog, listOf(scTrack("2", "Short Track", "Artist", 85_000L))))
     }
 
+    @Test fun topicAndVevoCreditsAreNormalizedOnlyForMatchingArtist() {
+        val catalog = CatalogTrack("spotify", "m1", "Blue Hour", listOf("Aurora"), durationMs = 180_000)
+        val topic = ytTrack("topic000001", "Blue Hour (Official Video) [4K]", "Aurora - Topic")
+        val vevo = ytTrack("vevo0000001", "Blue Hour (Official Video 4K)", "AuroraVEVO")
+        val conflict = ytTrack("other000001", "Aurora - Blue Hour", "Another Artist - Topic")
+        assertEquals(topic, CatalogMatcher.match(catalog, listOf(topic))?.track)
+        assertEquals(vevo, CatalogMatcher.match(catalog, listOf(vevo))?.track)
+        assertNull(CatalogMatcher.match(catalog, listOf(conflict)))
+        assertNull(CatalogMatcher.match(catalog, listOf(topic.copy(durationMs = 225_000))))
+        assertNull(CatalogMatcher.match(catalog, listOf(vevo.copy(title = "Blue Hour (Cover)"))))
+    }
+
     @Test fun aud022UnknownCatalogDurationGuardsAbsurdLengthsUnlessMarked() {
         val catalog = CatalogTrack("spotify", "u1", "Midnight", listOf("Artist"), durationMs = 0L)
         assertNull(CatalogMatcher.match(catalog, listOf(scTrack("1", "Midnight", "Artist", 10_000L))))

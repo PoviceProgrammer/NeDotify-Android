@@ -9,12 +9,34 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
-internal enum class PlaylistPlatform(val label: String) {
-    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"), YANDEX("Яндекс Музыка"), SOUNDCLOUD("SoundCloud"),
-    DEEZER("Deezer")
+internal enum class PlaylistPlatform(val label: String, val importEnabled: Boolean = true) {
+    VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"),
+    YANDEX("Яндекс Музыка", importEnabled = false), SOUNDCLOUD("SoundCloud"), DEEZER("Deezer");
+
+    companion object {
+        val importOptions = listOf(SPOTIFY, YANDEX, YOUTUBE, SOUNDCLOUD, VK, DEEZER)
+            .filter { it.importEnabled }
+
+        fun collectionImportEnabled(provider: String): Boolean = when (provider) {
+            "spotify" -> SPOTIFY.importEnabled
+            "yandex" -> YANDEX.importEnabled
+            "vk" -> VK.importEnabled
+            else -> false
+        }
+    }
 }
 
 private val youTubeTrackId = Regex("youtube:([A-Za-z0-9_-]{11})")
+private val sharedPlaylistUrl = Regex("""https://[^\s<>"'\[\]()]++""", RegexOption.IGNORE_CASE)
+
+/** Music apps and messengers may copy a title and formatting along with the actual URL. */
+internal fun normalizePlaylistShare(raw: String): String {
+    val clean = raw.replace(Regex("[\u200B\u200E\u200F\u2060\uFEFF]"), "").trim()
+    if (clean.length > 1_000) throw SourceFailure("Ссылка или сообщение слишком длинные")
+    val links = sharedPlaylistUrl.findAll(clean).map { it.value.trimEnd('.', ',', ';', '!', '»') }.distinct().toList()
+    if (links.size > 1) throw SourceFailure("Вставьте одну ссылку на плейлист")
+    return links.singleOrNull() ?: clean
+}
 
 internal fun youtubeWatchPage(trackId: String): String? =
     youTubeTrackId.matchEntire(trackId)?.groupValues?.get(1)?.let { "https://www.youtube.com/watch?v=$it" }
@@ -171,15 +193,18 @@ internal sealed interface PlaylistLink {
 
 internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
     suspend fun preview(url: String, platform: PlaylistPlatform? = null, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
+        if (platform?.importEnabled == false) throw SourceFailure("Импорт из этой платформы временно недоступен")
+        val shared = normalizePlaylistShare(url)
         // Deezer links are deliberately not part of PlaylistLink.parse (see deezerPreview);
         // a URL pasted into any other platform's field is still recognised as Deezer.
-        if (deezerPlaylistIdFromUrl(url) != null) {
+        if (deezerPlaylistIdFromUrl(shared) != null) {
             if (platform != null && platform != PlaylistPlatform.DEEZER) {
                 throw SourceFailure("Ссылка относится к платформе ${PlaylistPlatform.DEEZER.label}")
             }
-            return deezerPreview(url, onExtracted)
+            return deezerPreview(shared, onExtracted)
         }
-        val link = PlaylistLink.parse(url)
+        val link = PlaylistLink.parse(shared)
+        if (!link.platform.importEnabled) throw SourceFailure("Импорт из этой платформы временно недоступен")
         if (platform != null && link.platform != platform) throw SourceFailure("Ссылка относится к платформе ${link.platform.label}")
         if (repository.preferences.appearance.first().offline) throw SourceFailure("Для проверки ссылки отключите офлайн-режим")
         var count = 0
@@ -216,8 +241,12 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
             if (url.host == "soundcloud.com") return url
             val target = repository.network.redirectLocation(url)?.let(url::resolve)
                 ?: throw SourceFailure("Короткая ссылка SoundCloud недоступна")
-            url = (PlaylistLink.parse(target.toString()) as? PlaylistLink.SoundCloud)?.url
-                ?: throw SourceFailure("Короткая ссылка SoundCloud не ведёт на плейлист")
+            url = try {
+                (PlaylistLink.parse(target.toString()) as? PlaylistLink.SoundCloud)?.url
+                    ?: throw SourceFailure("Короткая ссылка SoundCloud не ведёт на плейлист")
+            } catch (error: SourceFailure) {
+                throw SourceFailure("Короткая ссылка SoundCloud не ведёт на доступный плейлист. Скопируйте полную ссылку.").also { it.initCause(error) }
+            }
         }
         throw SourceFailure("Слишком много перенаправлений SoundCloud")
     }

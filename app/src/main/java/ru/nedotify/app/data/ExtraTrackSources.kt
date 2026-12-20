@@ -16,12 +16,16 @@ internal class ExtraTrackSources(
         "spotify" -> if (connections.hasSpotifyConnection()) {
             connections.spotify.search(query).map { entry ->
                 Track("spotify:${entry.id}", entry.title, entry.artist, entry.album, entry.durationMs,
-                    "spotify", entry.id, entry.pageUrl, coverUrl = extraTrackCover("spotify", entry.coverUrl))
+                    "spotify", entry.id, entry.pageUrl, coverUrl = extraTrackCover("spotify", entry.coverUrl)).also { track ->
+                    SearchRecordingIdentityCache.put(track.id, SearchRecordingIds.from(entry.isrc, entry.mbid))
+                }
             }
         } else {
             catalogue("https://itunes.apple.com/search", "term", query, "results", ::itunesTrack,
                 mapOf("entity" to "song"))
         }
+        "itunes" -> catalogue("https://itunes.apple.com/search", "term", query, "results", ::itunesTrack,
+            mapOf("entity" to "song"))
         "hitmos", "lmusic" -> if (query.trim().length < 2) emptyList() else {
             val url = webOrigins.getValue(source).toHttpUrl().newBuilder().addPathSegment("search")
                 .addQueryParameter("q", query).build()
@@ -127,6 +131,7 @@ internal fun deezerTrack(item: JSONObject): Track? {
         item.optLong("duration").coerceIn(0, 86_400) * 1000,
         cover = album?.let { it.optText("cover_big").ifBlank { it.optText("cover_medium") } }.orEmpty())
     if (track != null) {
+        SearchRecordingIdentityCache.put(track.id, SearchRecordingIds.from(item.optText("isrc"), item.optText("mbid")))
         val bpm = item.optDouble("bpm").takeIf { it.isFinite() && it in 30.0..260.0 }
         val gain = item.optDouble("gain").takeIf { it.isFinite() }
         val parsedDate = WaveReleaseDateParser.parse(

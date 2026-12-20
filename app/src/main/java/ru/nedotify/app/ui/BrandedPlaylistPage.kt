@@ -170,7 +170,8 @@ internal fun BrandedPlaylistPage(
     fun focusSearch() {
         scope.launch {
             try {
-                listState.animateScrollToItem(PlaylistToolsIndex, -barTotalHeightPx.roundToInt())
+                if (reduced) listState.scrollToItem(PlaylistToolsIndex, -barTotalHeightPx.roundToInt())
+                else listState.animateScrollToItem(PlaylistToolsIndex, -barTotalHeightPx.roundToInt())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

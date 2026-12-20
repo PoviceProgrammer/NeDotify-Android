@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchIntentTest {
+    @Test fun automaticLyricsRequiresSentenceEvidenceAndWeakMetadata() {
+        assertTrue(SearchIntent.shouldSearchLyrics("I keep running back to your eyes tonight", false))
+        assertTrue(SearchIntent.shouldSearchLyrics("ночной город зажигает тихие огни у старой пристани и снова", false))
+        assertFalse(SearchIntent.shouldSearchLyrics("The Weeknd Blinding Lights After Hours", false))
+        assertFalse(SearchIntent.shouldSearchLyrics("I keep running back to your eyes tonight", true))
+        assertFalse(SearchIntent.shouldSearchLyrics("The Weeknd - Blinding Lights After Hours", false))
+        assertFalse(SearchIntent.shouldSearchLyrics("Blinding Lights slowed reverb with you", false))
+    }
 
     // ---- detect(): query-only signals ----
 

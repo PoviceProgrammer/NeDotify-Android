@@ -17,6 +17,7 @@ import ru.nedotify.app.data.CatalogHit
 import ru.nedotify.app.data.MusicSearchHit
 import ru.nedotify.app.data.SearchHistoryEntry
 import ru.nedotify.app.data.SearchHistoryKind
+import ru.nedotify.app.data.SearchPlaybackHints
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.data.extraTrackPage
@@ -47,10 +48,30 @@ fun SearchScreen(
     val focus = LocalFocusManager.current
     val openExternalPage = rememberExternalTrackPageOpener()
     val listState = rememberLazyListState()
-    val discoveries = remember(tracks, offline, downloadStates) {
+    val localYandexIds = remember(tracks, downloadStates) {
+        tracks.filter {
+            it.source in SearchPlaybackHints.yandexSources &&
+                (it.localUri.isNotBlank() || downloadStates[it.id] == "complete")
+        }.mapTo(hashSetOf(), Track::id)
+    }
+    val visibleHistory = remember(historyEntries, localYandexIds) {
+        historyEntries.mapNotNull { entry ->
+            when {
+                entry.source !in SearchPlaybackHints.yandexSources -> entry.copy(artwork = ru.nedotify.app.data.SearchSourcePolicy.artwork(entry.artwork))
+                entry.kind != SearchHistoryKind.TRACK || entry.toTrack()?.id !in localYandexIds -> null
+                else -> entry.copy(artwork = entry.artwork.takeUnless { it.startsWith("http", ignoreCase = true) }.orEmpty(),
+                    externalOnly = false)
+            }
+        }
+    }
+    val discoveries = remember(tracks, offline, downloadStates, localYandexIds) {
         tracks.asSequence().filter { track ->
-            track.localUri.isNotBlank() || downloadStates[track.id] == "complete" || !offline && track.source != "local"
-        }.sortedByDescending { it.favorite }.distinctBy { it.id }.take(4).toList()
+            if (track.source in SearchPlaybackHints.yandexSources) track.id in localYandexIds
+            else track.localUri.isNotBlank() || downloadStates[track.id] == "complete" || !offline && track.source != "local"
+        }.sortedByDescending { it.favorite }.distinctBy { it.id }.take(4).map {
+            if (it.source in SearchPlaybackHints.yandexSources && it.coverUrl.startsWith("http", ignoreCase = true))
+                it.copy(coverUrl = "") else it.copy(coverUrl = ru.nedotify.app.data.SearchSourcePolicy.artwork(it.coverUrl))
+        }.toList()
     }
     // No scroll-to-top on every query change: refinements keep the user's position
     // and the previous rows until the new session's first batch arrives.
@@ -62,7 +83,7 @@ fun SearchScreen(
         if (query.isNotBlank()) model.rememberSearch(query)
         if (recordEntity) model.rememberTrack(track)
         closeKeyboard()
-        playback.play(track, queue, verifyBeforeSave)
+        playback.playFromSearch(track, queue, verifyBeforeSave)
     }
     // A history row reopens its entity: record the selection first (moves it
     // to the front), then navigate. Deleted or unavailable entities fail in
@@ -80,10 +101,10 @@ fun SearchScreen(
                 entry.toTrack()?.let { track ->
                     // External-only selections opened the provider page when
                     // first chosen; repeat that instead of attempting playback.
-                    val page = if (entry.externalOnly) {
+                    val page = if (entry.externalOnly && track.source !in SearchPlaybackHints.yandexSources) {
                         extraTrackPage(track.source, track.sourceId, track.sourceUrl)
                     } else ""
-                    if (page.isNotBlank()) openExternalPage(page) else playback.play(track, listOf(track))
+                    if (page.isNotBlank()) openExternalPage(page) else playback.playFromSearch(track, listOf(track))
                 }
             }
             SearchHistoryKind.ARTIST, SearchHistoryKind.ALBUM -> {
@@ -100,7 +121,7 @@ fun SearchScreen(
     }
     LiquidSearchContent(
         LiquidSearchState(query = query, section = section, result = result, history = history,
-            historyEntries = historyEntries, offline = offline,
+            historyEntries = visibleHistory, offline = offline,
             discoveries = discoveries, lyricsOnly = lyricsOnly),
         LiquidSearchActions(
             query = model::setQuery,

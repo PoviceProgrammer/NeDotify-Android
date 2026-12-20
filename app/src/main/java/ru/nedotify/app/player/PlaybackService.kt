@@ -27,6 +27,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -40,6 +41,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import ru.nedotify.app.MainActivity
 import ru.nedotify.app.NeDotifyApp
@@ -63,6 +65,8 @@ private fun shouldRetryRemoteSource(errorCode: Int): Boolean =
 private class PlaybackSourceRetry(val failedSource: String?) {
     val pending = AtomicBoolean(true)
 }
+
+private data class QueueCheckpointRequest(val snapshot: QueueSnapshot, val force: Boolean)
 
 @UnstableApi
 class PlaybackService:MediaSessionService() {
@@ -100,10 +104,12 @@ class PlaybackService:MediaSessionService() {
     private var retryCount=0
     private var replacingFailedSource=false
     private val resolvedOrigins=LruCache<MediaItem,String>(128)
+    private val resolvedUrls=LruCache<MediaItem,String>(128)
     private var restore:Job?=null
     private var recovery:Job?=null
     private var pendingSet:Job?=null
     private val checkpoint=QueueCheckpoint(POSITION_STEP_MS)
+    private val checkpointRequests=Channel<QueueCheckpointRequest>(Channel.UNLIMITED)
     private var audioSettings=AudioSettings()
     private val audioToolsProcessors = List(2) { AudioToolsProcessor() }
     private var autoplayRetryAt=0L
@@ -131,6 +137,7 @@ class PlaybackService:MediaSessionService() {
     private var interactionVersion=0L
     private var selectionVersion=0L
     private var queueUndoSequence = SystemClock.elapsedRealtimeNanos()
+    private val measuredSearchSelections = LinkedHashSet<Pair<String,Long>>()
     private var queueRemoval: QueueRemoval? = null
     private var explicitQueueBoundaryId:String?=null
     private var explicitQueueBoundaryIndex=-1
@@ -203,6 +210,20 @@ class PlaybackService:MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Queue identity checks (JSON) and encoding run off the main thread, in submission order.
+        app.ioScope.launch {
+            for (request in checkpointRequests) {
+                try {
+                    if (checkpoint.shouldWrite(request.snapshot, request.force)) {
+                        app.saveQueue(QueueSnapshotCodec.encode(request.snapshot))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.e("NeDotify", "Queue checkpoint could not be saved", error)
+                }
+            }
+        }
         bitmapLoader=CoilBitmapLoader(this,offline=offlineMode)
         setMediaNotificationProvider(SonethMediaNotificationProvider(this))
         setListener(object:MediaSessionService.Listener {
@@ -245,12 +266,20 @@ class PlaybackService:MediaSessionService() {
                     }
                     return DefaultMediaSourceFactory(readOnly).setLoadErrorHandlingPolicy(waveLoadErrors).createMediaSource(item)
                 }
+                if (item.searchLocalOnly() && item.localConfiguration?.uri?.scheme !in setOf("content", "file")) {
+                    // The OfflineSources wrapper has already handled a valid
+                    // OfflineAsset. No remote URI is legal for this selection.
+                    return ResolvingMediaSource(item) {
+                        throw SourceFailure("Локальная копия трека недоступна")
+                    }
+                }
                 if(item.localConfiguration?.uri?.scheme!="nedotify") {
                     val factory = if (item.waveRecording() == null) formats else waveFormats
                     return synchronized(factory) { factory.createMediaSource(item) }
                 }
                 return ResolvingMediaSource(item) {
                     resolvedOrigins.remove(it)
+                    resolvedUrls.remove(it)
                     val track=repository.track(it.mediaId)?:throw SourceFailure("Трек отсутствует в библиотеке")
                     val retry=it.localConfiguration?.tag as? PlaybackSourceRetry
                     val waveAudio = it.localConfiguration?.tag as? WaveAudio
@@ -264,7 +293,10 @@ class PlaybackService:MediaSessionService() {
                     } else if(retry?.pending?.compareAndSet(true,false)==true)
                         repository.recoverPlayback(track,retry.failedSource) else repository.resolve(track)
                     val origin=resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
-                    if(origin!=null)resolvedOrigins.put(it,origin)
+                    if(origin!=null) {
+                        resolvedOrigins.put(it,origin)
+                        resolvedUrls.put(it,resolved.url)
+                    }
                     val hls=resolved.mimeType.equals("application/x-mpegURL",true)
                     val concrete=it.buildUpon().setUri(resolved.url.toUri()).setMimeType(resolved.mimeType)
                         .setCustomCacheKey(if(hls)null else track.id).build()
@@ -282,6 +314,20 @@ class PlaybackService:MediaSessionService() {
             .setMediaSourceFactory(OfflineSources(online,{app.downloads},loadErrors)).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build(),false)
             setHandleAudioBecomingNoisy(false);setWakeMode(C.WAKE_MODE_NETWORK)
+            addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                    if (!PlaybackDiagnostics.enabled || eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
+                    val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
+                    val selectedAt = item.searchSelectedAt() ?: return
+                    val key = item.mediaId to selectedAt
+                    if (measuredSearchSelections.add(key)) {
+                        while (measuredSearchSelections.size > 128)
+                            measuredSearchSelections.remove(measuredSearchSelections.first())
+                        PlaybackDiagnostics.record("search.timeToPlay", "ms" to
+                            (SystemClock.elapsedRealtime() - selectedAt).coerceAtLeast(0L))
+                    }
+                }
+            })
             addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (events.contains(Player.EVENT_TRACKS_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
@@ -598,11 +644,15 @@ class PlaybackService:MediaSessionService() {
                             restore?.cancel();recovery?.cancel();pendingSet?.cancel();retryCount=0;decks.cancelTransition(false)
                             pendingResumption=null
                             val generation=decision.startGeneration
+                            val searchSelection = if (SessionAccessPolicy.classifyController(packageName, mediaSession, controller)
+                                == SessionCallerTrust.IN_APP) items.toList() else emptyList()
                             return resolveFuture(controller,true,{generation?.let(app.playbackStartIntent::permits)!=false}) {
                                 val selected=readQueue(decision.mediaIds,startIndex)
                                 if (generation != null && decision.mediaIds.isNotEmpty() && !selected.keptRequestedStart)
                                     throw SourceFailure("Выбранный трек больше не доступен")
-                                val resolved=mediaItems(selected.items).withPlaybackStartGeneration(generation)
+                                val resolved=mediaItems(selected.items).mapIndexed { index, item ->
+                                    searchSelection.getOrNull(selected.originalIndices[index])?.let(item::withSearchSelectionOf) ?: item
+                                }.withPlaybackStartGeneration(generation)
                                 MediaSession.MediaItemsWithStartPosition(resolved,selected.startIndex,
                                     if(selected.keptRequestedStart)startPositionMs else 0L)
                             }
@@ -751,6 +801,11 @@ class PlaybackService:MediaSessionService() {
                     "retry" to retryCount,"route" to PlaybackDiagnostics.route())
                 originIsland.onPlaybackError()
                 val item=player.currentMediaItem
+                if (item != null && mediaResponseStatus(error) in setOf(403, 410)) {
+                    resolvedUrls.remove(item)?.let { url ->
+                        scope.launch { repository.invalidatePlaybackStream(item.mediaId, url) }
+                    }
+                }
                 if (item != null && item.waveRecording() != null && waveRun != null && decks.playWhenReady) {
                     failWaveItem(item)
                     return
@@ -1865,7 +1920,8 @@ class PlaybackService:MediaSessionService() {
                     val comparable=items.map {
                         if(it.localConfiguration?.tag is PlaybackSourceRetry)it.buildUpon().setTag(null).build() else it
                     }
-                    val replacements=planQueueSourceRefresh(comparable,refreshed,index,includeCurrent) {it.mediaId}
+                    val replacements=planQueueSourceRefresh(comparable,refreshed,index,includeCurrent,
+                        merge={old,new->new.withSearchSelectionOf(old)}) {it.mediaId}
                     if(replacements.isNotEmpty()) {
                         decks.cancelTransition()
                         val wasPrepared=player.playbackState!=Player.STATE_IDLE
@@ -2079,26 +2135,34 @@ class PlaybackService:MediaSessionService() {
     }
     private fun checkpointQueue(force:Boolean=false) {
         if(!restoreCompleted)return
-        val snapshot=currentQueueSnapshot()
-        if(!checkpoint.shouldWrite(snapshot,force))return
-        app.saveQueue(QueueSnapshotCodec.encode(snapshot))
+        checkpointRequests.trySend(QueueCheckpointRequest(currentQueueSnapshot(),force))
     }
     private fun currentQueueSnapshot():QueueSnapshot {
-        val ids=(0 until player.mediaItemCount).map {player.getMediaItemAt(it).mediaId}
+        val count=player.mediaItemCount
+        val ids=ArrayList<String>(count)
+        val run=waveRun
+        val traces=if(run!=null)LinkedHashMap<String,String>() else null
+        val entries=if(run!=null)ArrayList<WaveEntryCheckpoint>(count) else null
+        for(index in 0 until count) {
+            val item=player.getMediaItemAt(index)
+            ids+=item.mediaId
+            if(run!=null) {
+                val metadata=item.mediaMetadata
+                val trace=metadata.extras?.getString(WAVE_TRACE)
+                if(!trace.isNullOrBlank())traces!![item.mediaId]=trace
+                val occurrence=item.waveOccurrence()
+                entries!!+=WaveEntryCheckpoint(occurrence,item.waveGroups(),item.waveCategory()?.name,
+                    pinned=occurrence in run.pinned,trace=trace.orEmpty())
+            }
+        }
         val order=player.shuffleOrder
-        val shuffled=mutableListOf<Int>();var index=order.firstIndex
-        while(index!=C.INDEX_UNSET && shuffled.size<player.mediaItemCount){shuffled+=index;index=order.getNextIndex(index)}
-        return QueueSnapshot(ids,player.currentMediaItemIndex,player.currentMediaItem?.mediaId.orEmpty(),
+        val shuffled=ArrayList<Int>(count);var orderIndex=order.firstIndex
+        while(orderIndex!=C.INDEX_UNSET && shuffled.size<count){shuffled+=orderIndex;orderIndex=order.getNextIndex(orderIndex)}
+        val currentId=player.currentMediaItem?.mediaId.orEmpty()
+        return QueueSnapshot(ids,player.currentMediaItemIndex,currentId,
             player.repeatMode,player.shuffleModeEnabled,shuffled,player.currentPosition,
-            waveRun?.let { run -> WaveQueueCheckpoint(run.startedAt, (0 until player.mediaItemCount).mapNotNull { index ->
-                val item = player.getMediaItemAt(index)
-                item.mediaMetadata.extras?.getString(WAVE_TRACE)?.takeIf(String::isNotBlank)?.let { item.mediaId to it }
-            }.toMap(), entries = ids.indices.map { index ->
-                val item = player.getMediaItemAt(index)
-                WaveEntryCheckpoint(item.waveOccurrence(), item.waveGroups(), item.waveCategory()?.name,
-                    pinned = item.waveOccurrence() in run.pinned,
-                    trace = item.mediaMetadata.extras?.getString(WAVE_TRACE).orEmpty())
-            }, sessionId = history.currentSessionId(player.currentMediaItem?.mediaId.orEmpty()), removed = run.removed.toSet()) })
+            run?.let { wave -> WaveQueueCheckpoint(wave.startedAt, traces.orEmpty(), entries.orEmpty(),
+                sessionId=history.currentSessionId(currentId), removed=wave.removed.toSet()) })
     }
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaSession? =
         if(::session.isInitialized && SessionAccessPolicy.canGetSession(packageName,controllerInfo))session else null
@@ -2231,7 +2295,7 @@ class PlaybackService:MediaSessionService() {
         releaseTemporaryForeground(isDestroying=true)
         originIsland.release()
         bitmapLoader.release()
-        history.playing(false);checkpointQueue(true);scope.cancel();session.release();decks.release()
+        history.playing(false);checkpointQueue(true);checkpointRequests.close();scope.cancel();session.release();decks.release()
         super.onDestroy()
     }
 

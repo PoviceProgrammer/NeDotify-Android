@@ -186,8 +186,7 @@ private fun PlaylistSourceStep(state: PlaylistLinkState, model: ConnectionsViewM
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TransferNote("Перенесите плейлист из другого сервиса в Soneth")
         Text("Источник музыки", style = MaterialTheme.typography.titleSmall)
-        val platforms = listOf(PlaylistPlatform.SPOTIFY, PlaylistPlatform.YANDEX, PlaylistPlatform.YOUTUBE,
-            PlaylistPlatform.SOUNDCLOUD, PlaylistPlatform.VK, PlaylistPlatform.DEEZER)
+        val platforms = PlaylistPlatform.importOptions
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             platforms.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -200,8 +199,9 @@ private fun PlaylistSourceStep(state: PlaylistLinkState, model: ConnectionsViewM
                 }
             }
         }
-        LiquidReveal(state.platform != null) {
-            state.platform?.let { platform -> key(platform) { PlaylistSourceFields(platform, state, model) } }
+        val activePlatform = state.platform?.takeIf { it.importEnabled }
+        LiquidReveal(activePlatform != null) {
+            activePlatform?.let { platform -> key(platform) { PlaylistSourceFields(platform, state, model) } }
         }
     }
 }
