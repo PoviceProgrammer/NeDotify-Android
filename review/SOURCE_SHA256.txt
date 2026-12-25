@@ -8,6 +8,7 @@ e5ff2c0f8d0d6481aa0090a1560d5a0b87dd35f0b2ce88944153ce7739415d67  app/build.grad
 4576454955cccc3e16a992737103556e4909b8c7af1cd7510c08ec8cc9c85dd9  app/gradle.lockfile
 4e9d96c74e851e4a58e3070e989597f32ce027a5b455a8ab1827d4b8691895e9  app/proguard-rules.pro
 bdfe4c3c1c62061f82f68193c821f298c2ca1e3f1f3ed33a0d60f0d0755ea34a  app/schemas/ru.nedotify.app.data.LibraryDatabase/1.json
+78d6a0678a9e032a54f476c9441b836149b728b244748eb6a887e4532609d986  app/schemas/ru.nedotify.app.data.LibraryDatabase/10.json
 d21fe803eb984f3155d485d779e0072b81ef690e72b6a55c13b9a70a88d09bcf  app/schemas/ru.nedotify.app.data.LibraryDatabase/2.json
 6504c79190d8aab89e69f2df6aca218fb8380a091327803e842f06a7ca6ab8a7  app/schemas/ru.nedotify.app.data.LibraryDatabase/3.json
 566763e8340bc5c4b31844645a7ab8617748929bd71416624f0045e7ee9015be  app/schemas/ru.nedotify.app.data.LibraryDatabase/4.json
@@ -193,7 +194,7 @@ acb160468145478b3618e9d5ddceb1830e67231d6d981ca6b962605c9787ba36  app/src/main/j
 e630d383cd7d701a6f0c782a8fde6ad5b1c505e20eb58e78c64381efa750c2c5  app/src/main/java/ru/nedotify/app/data/MediaStatus.kt
 18abdae75f2c7148c4fdfd4cbce84b0191d1c214c7c876faaca701673adb3188  app/src/main/java/ru/nedotify/app/data/MediaUrlPolicy.kt
 b8d938081f7567e74b9b8714b3b43df828df1002e627daf2759b271e77f8c321  app/src/main/java/ru/nedotify/app/data/MiniPlayerConfig.kt
-2b7419257bf161ad91eb0687c8391246f304d895960dadf27969acf34be0e128  app/src/main/java/ru/nedotify/app/data/Models.kt
+b7214a3aab2db05bc59477998307a205c1322bf538fcd7cb2067b9e29be3f665  app/src/main/java/ru/nedotify/app/data/Models.kt
 8cf5686c4f5e29876693658c39eef18c273501f2e32d214f769c5a777175960d  app/src/main/java/ru/nedotify/app/data/MonthlyListeningReport.kt
 0ac0a02336b72cc8c0ebb05063e7c247c54d2dbe8d44304aacadc7652e8f2086  app/src/main/java/ru/nedotify/app/data/Mp3StreamDuration.kt
 e779df6bd18f019c89eee40dadec1c36f304a251a373b4034ba735636487e347  app/src/main/java/ru/nedotify/app/data/MusicBrainzSearch.kt
@@ -271,7 +272,7 @@ e6efbe5e101dfc0456c23fb702757a749d86f22004188b5869e213961fc082b1  app/src/main/j
 ee3495d6c76d43f9296865234e189d9b43c41f2d982666db9fd4e4bc843a2bb7  app/src/main/java/ru/nedotify/app/downloads/ProgressiveDownloadHttp.kt
 2ae257b73d04e38ae56e81214ed71e051976c6240c1da0152b045adba8ac9757  app/src/main/java/ru/nedotify/app/downloads/TrackDownloadWorker.kt
 1b3019eb71c1b4125874259fb991c4746f434cb58733ee2b62b66c69d7273b24  app/src/main/java/ru/nedotify/app/MainActivity.kt
-995dcbeb18d616c78ece4a694460f10c94c787ce4172af8f1709aa784eda2032  app/src/main/java/ru/nedotify/app/NeDotifyApp.kt
+cbf87bbcf7b2453fd42c55de268f0ea101d9ed5557104912b0c63e2d37b5fe12  app/src/main/java/ru/nedotify/app/NeDotifyApp.kt
 87dcd3ce65b6712aa31287c8900cd4478316a9d9430a2bc7ed90804e7d5eadab  app/src/main/java/ru/nedotify/app/player/AsyncAudioEffectsController.kt
 fc59cc9da991b76dffb15c4bd3367613d10fc473c316121166fc1fb898821810  app/src/main/java/ru/nedotify/app/player/AudioLevelBridge.kt
 f4882c9a708a1ade5ae2606b1d149208b7770ce1e1f9be781882bfd332d46b71  app/src/main/java/ru/nedotify/app/player/AudioRuntime.kt
@@ -463,7 +464,7 @@ cec71148ce5c28a633d5e72f5c5b084c7909677e64fbb851b08e15f7d4dc2dbd  app/src/test/j
 f074f44f6eed5a4f355b12f7549babcb40f9a726f68c193a8ded82391af4b784  app/src/test/java/ru/nedotify/app/data/HomeRankingTest.kt
 438b03ac77557734ded8a793d2cfb1764bd652e1e1afef3109052b424f320883  app/src/test/java/ru/nedotify/app/data/HomeTasteTest.kt
 035193f7b5ae983a6cd5ad8152086c9266e608106d765783c0ebe8f6a1f18f6d  app/src/test/java/ru/nedotify/app/data/ImageHttpTest.kt
-4963251125990b842d5c17d5c6aa4dc1227a317254374b2ae8e97773f1eb5bdc  app/src/test/java/ru/nedotify/app/data/LibraryMigrationJvmTest.kt
+52826c2c17d939c9c163be47a82236c968374d8b1607dba020acc5b1243bc9cb  app/src/test/java/ru/nedotify/app/data/LibraryMigrationJvmTest.kt
 0adddfb07283057c1f7083092864e335cb167f2eeea0a698848130251358e10a  app/src/test/java/ru/nedotify/app/data/LibraryWriteFenceTest.kt
 72a209045284b56752a981376d093cf06e737147f9b9d63e7887b62dd0ceee07  app/src/test/java/ru/nedotify/app/data/LibraryWritesTest.kt
 19175b69c9c3431f46e1646a67f65eb70114dfc07b39a3de29af5140769dff4e  app/src/test/java/ru/nedotify/app/data/ListeningReportsTest.kt

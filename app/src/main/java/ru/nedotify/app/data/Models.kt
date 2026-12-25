@@ -721,12 +721,20 @@ internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolea
     entities = [Track::class, Playlist::class, PlaylistTrack::class, ListeningSession::class, OfflineDownload::class,
         SmartPlaylist::class, ProviderMapping::class, LocalTrackAlias::class, WaveRecording::class,
         WaveRecordingLink::class, WaveEvent::class],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class LibraryDatabase: RoomDatabase() {
     abstract fun library():LibraryDao
     companion object {
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId_position_trackId ON playlist_tracks (playlistId, position, trackId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_addedAt_id ON tracks (addedAt DESC, id ASC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_history_trackId_startedAt ON history (trackId ASC, startedAt DESC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_offline_downloads_state_updatedAt_trackId_retryNotBefore ON offline_downloads (state, updatedAt, trackId, retryNotBefore)")
+            }
+        }
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId_position_trackId ON playlist_tracks (playlistId, position, trackId)")

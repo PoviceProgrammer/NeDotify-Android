@@ -169,10 +169,11 @@ class LibraryMigrationJvmTest {
                 if(version<=5)LibraryDatabase.MIGRATION_5_6.migrate(adapter)
                 if(version<=6)LibraryDatabase.MIGRATION_6_7.migrate(adapter)
                 if(version<=7)LibraryDatabase.MIGRATION_7_8.migrate(adapter)
-                LibraryDatabase.MIGRATION_8_9.migrate(adapter)
+                if(version<=8)LibraryDatabase.MIGRATION_8_9.migrate(adapter)
+                LibraryDatabase.MIGRATION_9_10.migrate(adapter)
                 DriverManager.getConnection("jdbc:sqlite::memory:").use {fresh->
-                    createSchema(fresh,9)
-                    assertEquals("schema v$version → v9",signature(fresh),signature(db))
+                    createSchema(fresh,10)
+                    assertEquals("schema v$version → v10",signature(fresh),signature(db))
                 }
                 assertEquals(listOf(listOf("content://retained","1","0","0","0")),
                     query(db,"SELECT localUri,favorite,importedPlayCount,importedLastPlayed,importedDownloaded FROM tracks"))
