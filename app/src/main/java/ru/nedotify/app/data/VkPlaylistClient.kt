@@ -194,13 +194,68 @@ internal class VkPlaylistClient(
         }?.let { return@withContext ResolvedStream(it.url, it.mimeType, it.expiresAt) }
 
         val session = newSession()
+        val sourceHttpUrl = track.sourceUrl.toHttpUrlOrNull()
         val playlist = (runCatching { PlaylistLink.parse(track.sourceUrl) }.getOrNull() as? PlaylistLink.Vk)
             ?.target as? VkLinkTarget.Playlist
-        val referer = playlist?.let { buildPlaylistPageUrl(endpoints.webBase, it) } ?: endpoints.webBase
+        session.initOrigin(playlist?.url ?: sourceHttpUrl)
+
+        var effectivePlaylist = playlist
+        var referer = playlist?.let { buildPlaylistPageUrl(session.activeOrigin, it) } ?: session.activeOrigin
+        var stream: CachedVkStream? = null
+
+        if (playlist != null) {
+            val page = try {
+                session.get(buildPlaylistPageUrl(session.activeOrigin, playlist))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: SourceFailure) {
+                if (failure.httpCode in setOf(401, 403, 429, 503)) throw failure
+                null
+            } catch (_: IOException) {
+                null
+            }
+            if (page != null) {
+                referer = page.url
+                val parsed = parseVkPageData(page.body, playlist.ownerId, playlist.playlistId, page.url)
+                val effectiveHash = parsed.accessHash.ifBlank { playlist.accessHash }
+                if (effectiveHash != playlist.accessHash) {
+                    effectivePlaylist = playlist.copy(accessHash = effectiveHash)
+                }
+                for (entry in parsed.tracks) {
+                    extractTrackAccessKey(entry.track.pageUrl)?.let { accessKey ->
+                        synchronized(trackAccessKeys) { trackAccessKeys[entry.track.id] = accessKey }
+                    }
+                    entry.reloadKeys?.let { keys ->
+                        synchronized(reloadKeys) { reloadKeys[entry.track.id] = keys }
+                    }
+                    if (entry.track.id == track.sourceId && entry.stream != null) {
+                        stream = entry.stream
+                    }
+                }
+            }
+        }
+
         val remembered = synchronized(reloadKeys) { reloadKeys[track.sourceId] }
-        var stream = remembered?.let { reloadAudioStream(session, track.sourceId, it.requestId(track.sourceId), referer) }
-        if (stream == null && playlist != null) {
-            stream = resolveFromPlaylist(session, playlist, track.sourceId, referer)
+        if (stream == null && playlist == null && remembered != null) {
+            val warmupPage = try {
+                session.get(session.activeOrigin)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: SourceFailure) {
+                if (failure.httpCode in setOf(401, 403, 429, 503)) throw failure
+                null
+            } catch (_: IOException) {
+                null
+            }
+            if (warmupPage != null) {
+                referer = warmupPage.url
+            }
+        }
+        if (stream == null && remembered != null) {
+            stream = reloadAudioStream(session, track.sourceId, remembered.requestId(track.sourceId), referer)
+        }
+        if (stream == null && effectivePlaylist != null) {
+            stream = resolveFromPlaylist(session, effectivePlaylist, track.sourceId, referer)
         }
         if (stream == null) {
             stream = resolveFromTrackPage(session, track)
@@ -239,7 +294,7 @@ internal class VkPlaylistClient(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: SourceFailure) {
-                            if (failure.httpCode in setOf(401, 403, 429, 503)) throw failure
+                            if (failure.httpCode in setOf(429, 503)) throw failure
                             null
                         } catch (_: Exception) {
                             null
@@ -255,7 +310,7 @@ internal class VkPlaylistClient(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: SourceFailure) {
-            if (failure.httpCode in setOf(401, 403, 429, 503)) throw failure
+            if (failure.httpCode in setOf(429, 503)) throw failure
             null
         } catch (_: Exception) {
             null
@@ -319,9 +374,17 @@ internal class VkPlaylistClient(
         target: VkLinkTarget.Playlist,
         onExtracted: (Int) -> Unit,
     ): ParsedPlaylistPreview {
-        val primaryUrl = buildPlaylistPageUrl(endpoints.webBase, target)
+        session.initOrigin(target.url)
+        val primaryUrl = buildPlaylistPageUrl(session.activeOrigin, target)
         val page = session.get(primaryUrl)
         val parsed = parseVkPageData(page.body, target.ownerId, target.playlistId, page.url)
+        val effectiveHash = parsed.accessHash.ifBlank { target.accessHash }
+        val canonicalPageUrl = if (effectiveHash.isNotBlank()) {
+            val pageOrigin = if (endpoints.isLocalTest) target.url.toOrigin() else session.activeOrigin
+            buildPlaylistPageUrl(pageOrigin, target.copy(accessHash = effectiveHash)).toString()
+        } else {
+            target.url.toString()
+        }
 
         val tracks = linkedMapOf<String, CatalogTrack>()
         fun addTracks(items: List<ParsedVkTrack>, pageOffset: Int) {
@@ -332,7 +395,7 @@ internal class VkPlaylistClient(
                 synchronized(trackOffsets) {
                     trackOffsets[offsetKey(target.ownerId, target.playlistId, entry.track.id)] = pageOffset
                 }
-                val track = entry.track.copy(pageUrl = target.url.toString())
+                val track = entry.track.copy(pageUrl = canonicalPageUrl)
                 if (tracks.putIfAbsent(track.id, track) == null) {
                     onExtracted(tracks.size)
                 }
@@ -350,7 +413,6 @@ internal class VkPlaylistClient(
         var totalCount = parsed.totalCount
         var nextOffset = parsed.nextOffset
         var hasMore = parsed.hasMore
-        val effectiveHash = parsed.accessHash.ifBlank { target.accessHash }
 
         if (tracks.isEmpty() || (hasMore && tracks.size < CatalogImportController.MAX_ITEMS)) {
             val seenOffsets = mutableSetOf<Int>()
@@ -402,7 +464,8 @@ internal class VkPlaylistClient(
         preferTracks: Boolean,
         onExtracted: (Int) -> Unit,
     ): VkCollectionResult {
-        val pageUrl = buildProfilePageUrl(endpoints.webBase, target.ownerId)
+        session.initOrigin(target.url)
+        val pageUrl = buildProfilePageUrl(session.activeOrigin, target.ownerId)
         val page = session.get(pageUrl)
         val parsed = parseVkPageData(page.body, target.ownerId, "-1", page.url)
 
@@ -482,7 +545,7 @@ internal class VkPlaylistClient(
         offset: Int,
         referer: String,
     ): ParsedVkPage? {
-        val url = endpoints.webBase.newBuilder().encodedPath("/al_audio.php").build()
+        val url = session.activeOrigin.newBuilder().encodedPath("/al_audio.php").build()
         val form = FormBody.Builder()
             .add("al", "1")
             .add("act", "load_section")
@@ -502,13 +565,13 @@ internal class VkPlaylistClient(
         } catch (_: IOException) {
             return null
         }
-        return parseVkAjaxResponse(response.body, ownerId, playlistId)
+        return parseVkAjaxResponse(response.body, ownerId, playlistId, session.activeOrigin)
     }
 
     private suspend fun reloadAudioStream(
         session: VkSession, trackId: String, requestId: String, referer: HttpUrl,
     ): CachedVkStream? {
-        val url = endpoints.webBase.newBuilder().encodedPath("/al_audio.php")
+        val url = session.activeOrigin.newBuilder().encodedPath("/al_audio.php")
             .addQueryParameter("act", "reload_audio").build()
         val form = FormBody.Builder().add("al", "1").add("ids", requestId).build()
         val response = try {
@@ -521,7 +584,7 @@ internal class VkPlaylistClient(
         } catch (_: Exception) {
             return null
         }
-        return parseVkAjaxResponse(response.body, "", "")?.tracks
+        return parseVkAjaxResponse(response.body, "", "", session.activeOrigin)?.tracks
             ?.firstOrNull { it.track.id == trackId }?.stream
     }
 
@@ -588,9 +651,11 @@ internal class VkPlaylistClient(
             trackAccessKeys[track.sourceId]
         }
         val directId = if (accessKey.isNullOrBlank()) track.sourceId else "${track.sourceId}_$accessKey"
-        val url = endpoints.webBase.newBuilder().encodedPath("/audio$directId").build()
+        val url = session.activeOrigin.newBuilder().encodedPath("/audio$directId").build()
+        var referer = session.activeOrigin
         val entry = try {
             val page = session.get(url)
+            referer = page.url
             parseVkPageData(page.body, "", "", page.url).tracks.firstOrNull { it.track.id == track.sourceId }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -601,7 +666,7 @@ internal class VkPlaylistClient(
             null
         }
         return entry?.stream ?: reloadAudioStream(session, track.sourceId,
-            entry?.reloadKeys?.requestId(track.sourceId) ?: directId, endpoints.webBase)
+            entry?.reloadKeys?.requestId(track.sourceId) ?: directId, referer)
     }
 
     internal fun parseHtmlPreview(html: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
@@ -624,12 +689,17 @@ internal class VkPlaylistClient(
         )
     }
 
-    private fun parseVkAjaxResponse(raw: String, ownerId: String, playlistId: String): ParsedVkPage? {
+    private fun parseVkAjaxResponse(
+        raw: String,
+        ownerId: String,
+        playlistId: String,
+        pageUrl: HttpUrl = endpoints.webBase,
+    ): ParsedVkPage? {
         val clean = raw.trim().removePrefix("<!--").removeSuffix("-->").trim()
         if (clean.isEmpty()) return null
         if (!clean.startsWith("{") && !clean.startsWith("[")) {
             if (isVkBlockedBody(clean)) checkVkBlockedBody(clean)
-            return parseVkPageData(clean, ownerId, playlistId, endpoints.webBase)
+            return parseVkPageData(clean, ownerId, playlistId, pageUrl)
         }
         val json = parseBoundedJson(clean) ?: return null
         val page = ParsedVkPageBuilder(ownerId, playlistId, endpoints, now)
@@ -693,7 +763,32 @@ internal class VkPlaylistClient(
     }
 
     private inner class VkSession(private val client: OkHttpClient) {
-        suspend fun get(startUrl: HttpUrl): HttpResult = executeWithRedirects(startUrl, form = null, referer = null)
+        var activeOrigin: HttpUrl = endpoints.webBase.toOrigin()
+
+        fun initOrigin(url: HttpUrl?) {
+            if (url == null) return
+            val host = url.host.lowercase(Locale.ROOT)
+            if (host == "vk.cc") return
+            if (endpoints.isLocalTest) {
+                if (host !in VkEndpoints.DEFAULT_ALLOWED_HOSTS && endpoints.isAllowedUrl(url)) {
+                    activeOrigin = url.toOrigin()
+                }
+                return
+            }
+            if (host in VK_ORIGIN_HOSTS && endpoints.isAllowedUrl(url)) {
+                activeOrigin = url.toOrigin()
+            }
+        }
+
+        private fun updateOrigin(url: HttpUrl) {
+            val host = url.host.lowercase(Locale.ROOT)
+            if (host == "vk.cc" || !endpoints.isAllowedUrl(url)) return
+            if (endpoints.isLocalTest && host in VkEndpoints.DEFAULT_ALLOWED_HOSTS) return
+            activeOrigin = url.toOrigin()
+        }
+
+        suspend fun get(startUrl: HttpUrl): HttpResult =
+            executeWithRedirects(startUrl, form = null, referer = null).also { updateOrigin(it.url) }
 
         suspend fun post(url: HttpUrl, form: FormBody, referer: String): HttpResult {
             if (!endpoints.isAllowedUrl(url)) throw SourceFailure("Недопустимый адрес VK")
@@ -722,7 +817,10 @@ internal class VkPlaylistClient(
                     .header("User-Agent", MediaUrlPolicy.USER_AGENT)
                     .build()
                 val result = executeCall(request)
-                if (!result.isRedirect) return result.url
+                if (!result.isRedirect) {
+                    updateOrigin(result.url)
+                    return result.url
+                }
                 val target = result.location?.let(current::resolve)
                     ?: throw SourceFailure("Короткая ссылка VK недоступна")
                 classifyRedirectUrl(target)
@@ -832,7 +930,11 @@ internal class VkPlaylistClient(
 
     companion object {
         private const val MAX_VK_BYTES = 8 * 1024 * 1024
+        private val VK_ORIGIN_HOSTS = setOf("vk.ru", "vk.com", "m.vk.ru", "m.vk.com")
         internal val vkTrackIdRegex = Regex("-?[0-9]{1,20}_[0-9]{1,20}")
+
+        private fun HttpUrl.toOrigin(): HttpUrl =
+            newBuilder().encodedPath("/").query(null).fragment(null).build()
 
         private fun offsetKey(ownerId: String, playlistId: String, trackId: String): String =
             "${ownerId}_${playlistId}:$trackId"

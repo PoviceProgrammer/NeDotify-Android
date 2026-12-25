@@ -11,6 +11,96 @@ import org.junit.Test
 
 /** Execute the production migration SQL against real SQLite, then compare with Room's schema. */
 class LibraryMigrationJvmTest {
+    @Test fun performanceQueriesPreserveFullRowsAndStableOrder() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            createSchema(db, 9)
+            populatePerformanceFixture(db)
+            val playlistId = "'p'"
+            val oldPlaylist = "SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId " +
+                "WHERE pt.playlistId=$playlistId ORDER BY pt.position,t.id"
+            val expectedPlaylist = query(db, oldPlaylist)
+            assertEquals(600, expectedPlaylist.size)
+            for (method in listOf("playlistTracks", "observePlaylist")) {
+                assertEquals(expectedPlaylist, query(db, daoQuery(method).replace(":id", playlistId)))
+            }
+            assertEquals(listOf(listOf("150")), query(db, daoQuery("nextPosition").replace(":id", playlistId)))
+
+            val covers = daoQuery("playlistCovers")
+            assertEquals(
+                listOf(listOf("empty", ""), listOf("no-cover", ""), listOf("p", "cover-t001")),
+                query(db, covers).sortedBy { it.first() }
+            )
+            val oldRecent = "SELECT t.* FROM tracks t JOIN history h ON h.trackId=t.id GROUP BY t.id " +
+                "ORDER BY MAX(h.startedAt) DESC,t.id LIMIT 20"
+            assertEquals(20, query(db, oldRecent).size)
+            assertEquals(query(db, oldRecent), query(db, daoQuery("recent")))
+            assertEquals(
+                query(db, "SELECT * FROM tracks ORDER BY addedAt DESC,id"),
+                query(db, daoQuery("observeTracks"))
+            )
+
+            val nextDownload = daoQuery("nextQueuedDownload")
+            val expected = "SELECT * FROM offline_downloads WHERE state='queued' AND retryNotBefore<=100 " +
+                "ORDER BY updatedAt ASC, trackId ASC LIMIT 1"
+            assertEquals(query(db, expected), query(db, nextDownload.replace(":now", "100")))
+            assertEquals("t002", query(db, expected).single().first())
+
+            for ((method, sql) in listOf(
+                "playlistCovers" to covers,
+                "playlistTracks" to daoQuery("playlistTracks").replace(":id", playlistId),
+                "observeTracks" to daoQuery("observeTracks"),
+                "recent" to daoQuery("recent"),
+                "nextQueuedDownload" to nextDownload.replace(":now", "100")
+            )) {
+                val plan = query(db, "EXPLAIN QUERY PLAN $sql").map { it.last().orEmpty() }
+                println("$method plan: $plan")
+                if (method != "recent") {
+                    assertFalse("$method uses a temporary sort: $plan", plan.any { "TEMP B-TREE" in it })
+                }
+                val requiredIndex = when (method) {
+                    "playlistCovers", "playlistTracks" -> "index_playlist_tracks_playlistId_position_trackId"
+                    "observeTracks" -> "index_tracks_addedAt_id"
+                    "nextQueuedDownload" -> "index_offline_downloads_state_updatedAt_trackId_retryNotBefore"
+                    else -> null
+                }
+                if (requiredIndex != null) {
+                    assertTrue("$method does not use $requiredIndex: $plan", plan.any { requiredIndex in it })
+                }
+            }
+        }
+    }
+
+    private fun populatePerformanceFixture(db: Connection) {
+        execute(db, """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<600)
+            INSERT INTO tracks(id,title,artist,album,durationMs,source,sourceId,sourceUrl,localUri,
+                coverUrl,favorite,addedAt,mimeType)
+            SELECT printf('t%03d',i), 'Title '||i, 'Artist', 'Album',180000,'local','','',
+                'content://fixture/'||i, CASE WHEN i=1 THEN 'cover-t001' WHEN i%4=0 THEN ' ' ELSE '' END,
+                i%2,i/30,'audio/mpeg' FROM n""")
+        execute(db, "INSERT INTO playlists VALUES ('p','Playlist',1),('empty','Empty',2),('no-cover','Blank',3)")
+        execute(db, """INSERT INTO playlist_tracks(playlistId,trackId,position,savedByUser)
+            SELECT 'p',id,(CAST(substr(id,2) AS INTEGER)-1)/4,1 FROM tracks""")
+        execute(db, """INSERT INTO playlist_tracks(playlistId,trackId,position,savedByUser)
+            SELECT 'no-cover',id,0,1 FROM tracks WHERE id IN ('t003','t004')""")
+        execute(db, """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1200)
+            INSERT INTO history(id,trackId,startedAt,listenedMs,completed,selectedByUser,earlySkip)
+            SELECT 'h'||i,printf('t%03d',(i*17)%600+1),i/20,60000,1,0,0 FROM n""")
+        execute(db, "INSERT INTO history VALUES ('orphan','deleted',999999,60000,1,0,0)")
+        execute(db, """INSERT INTO offline_downloads(trackId,generation,state,bytes,total,percent,error,uri,mimeType,
+            updatedAt,retryNotBefore,retryAttempts)
+            SELECT id,'gen',CASE WHEN CAST(substr(id,2) AS INTEGER)<30 THEN 'queued' ELSE 'complete' END,
+                999,999,100,'','uri','audio/mpeg',CAST(substr(id,2) AS INTEGER)/10,
+                CASE WHEN id='t001' THEN 101 ELSE 0 END,0 FROM tracks""")
+        execute(db, "ANALYZE")
+    }
+
+    private fun daoQuery(method: String): String {
+        val dao = source("ru/nedotify/app/data/Models.kt")
+        return requireNotNull(Regex("""@Query\("([^"]+)"\)\s+(?:suspend\s+)?fun\s+$method\(""").find(dao)) {
+            "Cannot locate DAO query $method"
+        }.groupValues[1]
+    }
+
     @Test fun flowDiscoverySamplesBeyondTheFirstFiveThousandRows() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
             createSchema(db, 7)
@@ -57,7 +147,7 @@ class LibraryMigrationJvmTest {
     }
 
     @Test fun everyReleasedSchemaMigratesWithoutLosingLibraryData() {
-        for(version in 1..7) {
+        for(version in 1..8) {
             DriverManager.getConnection("jdbc:sqlite::memory:").use {db->
                 execute(db,"PRAGMA foreign_keys=ON")
                 createSchema(db,version)
@@ -78,10 +168,11 @@ class LibraryMigrationJvmTest {
                 if(version<=4)LibraryDatabase.MIGRATION_4_5.migrate(adapter)
                 if(version<=5)LibraryDatabase.MIGRATION_5_6.migrate(adapter)
                 if(version<=6)LibraryDatabase.MIGRATION_6_7.migrate(adapter)
-                LibraryDatabase.MIGRATION_7_8.migrate(adapter)
+                if(version<=7)LibraryDatabase.MIGRATION_7_8.migrate(adapter)
+                LibraryDatabase.MIGRATION_8_9.migrate(adapter)
                 DriverManager.getConnection("jdbc:sqlite::memory:").use {fresh->
-                    createSchema(fresh,8)
-                    assertEquals("schema v$version → v8",signature(fresh),signature(db))
+                    createSchema(fresh,9)
+                    assertEquals("schema v$version → v9",signature(fresh),signature(db))
                 }
                 assertEquals(listOf(listOf("content://retained","1","0","0","0")),
                     query(db,"SELECT localUri,favorite,importedPlayCount,importedLastPlayed,importedDownloaded FROM tracks"))
@@ -118,7 +209,7 @@ class LibraryMigrationJvmTest {
      */
     @Test fun theExportedSchemaDescribesTheEntitiesOfTheModule() {
         val entities=entityColumns(source("ru/nedotify/app/data/Models.kt"))
-        val exported=schema(8).getJSONArray("entities")
+        val exported=schema(9).getJSONArray("entities")
         val tables=mutableSetOf<String>()
         for(index in 0 until exported.length()) {
             val entity=exported.getJSONObject(index)
@@ -204,7 +295,12 @@ class LibraryMigrationJvmTest {
             put("$name columns",query(db,"PRAGMA table_info('$name')").map {it.drop(1)}.sortedBy {it.first()})
             put("$name foreign keys",query(db,"PRAGMA foreign_key_list('$name')").map {it.drop(2)}.sortedBy {it.joinToString()})
             val indices=query(db,"PRAGMA index_list('$name')").filter {it[3]!="pk"}
-            for(index in indices)put("$name index ${index[1]} ${index[2]}",query(db,"PRAGMA index_info('${index[1]}')").map {listOf(it[0],it[2])})
+            for(index in indices) {
+                val columns = query(db, "PRAGMA index_xinfo('${index[1]}')")
+                    .filter { it[5] == "1" }
+                    .map { listOf(it[0], it[2], it[3]) }
+                put("$name index ${index[1]} ${index[2]}", columns)
+            }
         }
     }
 

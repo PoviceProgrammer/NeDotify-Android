@@ -263,6 +263,94 @@ class SoundCloudFormatTest {
         }
     }
 
+    @Test fun `high14 playlist hydrates stub tracks in isolated chunks without calling playlists tracks`() = runBlocking {
+        val paths = mutableListOf<String>()
+        val stubIds = (1..55).joinToString(",") { """{"id":$it}""" }
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            paths += request.url.encodedPath
+            val (code, body) = when {
+                request.url.host == "soundcloud.com" -> 200 to """<script src="https://a-v2.sndcdn.com/assets/app.js"></script>"""
+                request.url.host == "a-v2.sndcdn.com" -> 200 to """client_id = 'abcdefghijklmnopqrstuvwxyz123456'"""
+                request.url.encodedPath == "/resolve" -> 200 to """{"id":99,"kind":"playlist","title":"Big Set","track_count":60,"tracks":[$stubIds]}"""
+                request.url.encodedPath == "/tracks" -> {
+                    val ids = request.url.queryParameter("ids").orEmpty().split(',')
+                    if ("1" in ids) 500 to "chunk error"
+                    else 200 to ids.joinToString(",", "[", "]") { id ->
+                        """{"id":$id,"streamable":true,"policy":"ALLOW","title":"Song $id","permalink_url":"https://soundcloud.com/artist/song-$id","user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/$id","format":{"protocol":"progressive"}}]}}"""
+                    }
+                }
+                else -> 404 to "{}"
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("test")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val preview = client.playlist("https://soundcloud.com/artist/sets/big")
+            assertFalse("Must never call nonexistent /playlists/99/tracks", paths.any { it.contains("/playlists/99/tracks") })
+            assertEquals(5, preview.tracks.size)
+            assertEquals("51", preview.tracks.first().id)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `high15 and med13 pass track_authorization keep client_id on 403 and rank presets`() = runBlocking {
+        var authParamSeen: String? = null
+        var scrapes = 0
+        val transcodings = """[
+            {"url":"https://api-v2.soundcloud.com/opus","preset":"opus_0_0","quality":"sq","format":{"protocol":"hls"}},
+            {"url":"https://api-v2.soundcloud.com/mp3","preset":"mp3_1_0","quality":"sq","format":{"protocol":"hls"}},
+            {"url":"https://api-v2.soundcloud.com/aac160","preset":"aac_160k","quality":"sq","format":{"protocol":"hls"}},
+            {"url":"https://api-v2.soundcloud.com/aac256","preset":"aac_256k","quality":"sq","format":{"protocol":"hls"}}
+        ]"""
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (code, body) = when {
+                request.url.host == "soundcloud.com" -> {
+                    scrapes++
+                    200 to """<script src="https://a-v2.sndcdn.com/assets/app.js"></script>"""
+                }
+                request.url.host == "a-v2.sndcdn.com" -> 200 to """client_id:"abcdefghijklmnopqrstuvwxyz123456""""
+                request.url.encodedPath == "/tracks/77" ->
+                    200 to """{"streamable":true,"track_authorization":"auth-token-77","media":{"transcodings":$transcodings}}"""
+                request.url.encodedPath == "/aac256" -> {
+                    authParamSeen = request.url.queryParameter("track_authorization")
+                    200 to """{"url":"https://cf-media.sndcdn.com/aac256.m3u8"}"""
+                }
+                request.url.encodedPath == "/denied" -> 403 to "{}"
+                else -> 404 to "{}"
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("test")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val track = Track("soundcloud:77", "Song", source = "soundcloud", sourceId = "77")
+            val highRenditions = client.renditions(track, "high", preferHls = true)
+            assertEquals("https://api-v2.soundcloud.com/aac256", highRenditions.first().endpoint)
+            assertEquals("auth-token-77", highRenditions.first().trackAuthorization)
+            val dataSaverRenditions = client.renditions(track, "dataSaver", preferHls = true)
+            assertEquals("https://api-v2.soundcloud.com/opus", dataSaverRenditions.first().endpoint)
+
+            val stream = client.resolve(highRenditions.first())
+            assertEquals("https://cf-media.sndcdn.com/aac256.m3u8", stream.url)
+            assertEquals("auth-token-77", authParamSeen)
+
+            val forbidden = runCatching {
+                client.resolve(SoundCloudRendition("https://api-v2.soundcloud.com/denied", null))
+            }.exceptionOrNull() as? SourceFailure
+            assertEquals(403, forbidden?.httpCode)
+            assertFalse("Track-level 403 must not invalidate cached client_id", client.needsClientId())
+            assertEquals(1, scrapes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun soundCloudNetwork(transcodings: String) = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val text = when {

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Soneth_Beta3</string>
+    <string name="app_name">Soneth</string>
     <string name="playback_notification_channel">Воспроизведение</string>
 
     <!-- Settings: Playback -->

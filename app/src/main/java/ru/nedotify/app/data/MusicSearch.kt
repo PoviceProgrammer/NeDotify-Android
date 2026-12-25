@@ -146,12 +146,11 @@ internal suspend fun publishAvailableSearchHits(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: IOException) {
-                        val hasFallback = DownloadAndPlaybackPolicy.fallbackSources(hit.track.source).isNotEmpty()
-                        val keepYouTubeFallback = hit.track.source == "youtube" && hasFallback &&
+                        val keepYouTubeUnavailable = hit.track.source == "youtube" &&
                             error is SourceFailure && error.httpCode !in setOf(400, 404, 410)
                         if (error is YouTubeGuestAudioUnavailable || error is SourceConnectionFailure || error !is SourceFailure ||
                             error.httpCode in setOf(401, 403, 408, 429) || (error.httpCode ?: 0) in 500..599 ||
-                            keepYouTubeFallback) {
+                            keepYouTubeUnavailable) {
                             queueUnverified(hit)
                             return@launch
                         } else null

@@ -157,6 +157,48 @@ class ProgressiveDownloadHttpTest {
         assertFalse(restart)
     }
 
+    @Test fun `med12 youtube range chunk is 512KB continuations reuse redirected url and weak etag falls back to last-modified`() =
+        MockWebServer().use { server ->
+            assertEquals(512L * 1024L, ru.nedotify.app.data.MediaHttp.YOUTUBE_RANGE_BYTES)
+
+            // Weak ETag must fall back to Last-Modified validator instead of returning null.
+            val lastModified = "Thu, 01 Jan 2026 00:00:00 GMT"
+            val dateHeader = "Thu, 01 Jan 2026 01:00:00 GMT"
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("ETag", "W/\"weak-tag\"")
+                    .setHeader("Last-Modified", lastModified)
+                    .setHeader("Date", dateHeader)
+                    .setBody("abcd"),
+            )
+            assertEquals("abcd", read(server))
+            assertEquals(lastModified, validator)
+
+            // Continuation range requests reuse redirected final URL without repeating 302.
+            val redirectClient = OkHttpClient.Builder()
+                .followRedirects(true)
+                .addInterceptor(
+                    ProgressiveDownloadHttp(
+                        validator = { validator },
+                        saveValidator = { validator = it },
+                        requireRestart = { restart = true },
+                        continuations = OkHttpClient(),
+                        rangeChunkBytes = 3L,
+                        acceptRedirectUrl = { true },
+                    ),
+                ).build()
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/cdn/final-audio"))
+            server.enqueue(partial("bytes 0-2/6", "abc").setHeader("ETag", "\"strong\""))
+            server.enqueue(partial("bytes 3-5/6", "def").setHeader("ETag", "\"strong\""))
+            redirectClient.newCall(Request.Builder().url(server.url("/start")).build()).execute().use {
+                assertEquals("abcdef", it.body!!.string())
+            }
+            server.takeRequest() // weak ETag test
+            assertEquals("/start", server.takeRequest().path)
+            assertEquals("/cdn/final-audio", server.takeRequest().path)
+            assertEquals("/cdn/final-audio", server.takeRequest().path)
+        }
+
     private fun boundedClient() = OkHttpClient.Builder().addInterceptor(
         ProgressiveDownloadHttp({ validator }, { validator = it }, { restart = true }, OkHttpClient(), 3L)
     ).build()

@@ -231,13 +231,14 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                         "paused" -> "На паузе"
                         "failed" -> "Ошибка загрузки"
                         "removing" -> "Удаление…"
+                        "remove_failed" -> "Ошибка удаления"
                         else -> null
                     }
                     LiquidReveal(downloadLabel != null) {
                         Text(
                             downloadLabel.orEmpty(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (state.downloadState == "failed") palette.error else palette.onSurfaceVariant,
+                            color = if (state.downloadState in setOf("failed", "remove_failed")) palette.error else palette.onSurfaceVariant,
                         )
                     }
                     if(track.source=="local" && track.localUri.isBlank())Text("Нужно выбрать аудиофайл",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)

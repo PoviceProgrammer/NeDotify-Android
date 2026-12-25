@@ -3,6 +3,10 @@ package ru.nedotify.app.downloads
 import android.app.Application
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.MediaItem
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -185,21 +190,32 @@ class TrackDownloadWorkerIntegrationTest {
         }
     }
 
-    @Test fun partialYouTubeDenialRecoversThroughSoundCloudOnRetry() = runBlocking {
+    @Test fun partialYouTubeDenialRefreshesTheSameRecordingWithoutSoundCloud() = runBlocking {
+        verifyPartialYouTubeDenial(false)
+    }
+
+    @Test fun permanentYouTubeDenialUsesMatchingSoundCloudRecordingAfterRefresh() = runBlocking {
+        verifyPartialYouTubeDenial(true)
+    }
+
+    private suspend fun verifyPartialYouTubeDenial(permanent: Boolean) {
         val track = Track("youtube:TW9d8vYrVFQ", "Sky High", "Elektronomia", durationMs = 2_000,
             source = "youtube", sourceId = "TW9d8vYrVFQ")
         val mediaRequests = mutableListOf<Int>()
+        val playerRequests = AtomicInteger()
         val soundCloudTransfers = AtomicInteger()
         val network = soundCloudMockNetwork { request ->
             when (request.url.encodedPath) {
                 "/youtubei/v1/player" -> jsonResponse(request, 200,
-                    """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","url":"https://rr1.googlevideo.com/videoplayback?id=fixture&itag=140"}]}}""")
+                    """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","url":"https://rr1.googlevideo.com/videoplayback?id=fixture&itag=140&sig=${playerRequests.incrementAndGet()}"}]}}""")
                 "/videoplayback" -> {
-                    val start = requireNotNull(request.header("Range")).substringAfter("bytes=").substringBefore('-').toInt()
+                    val bounds = Regex("bytes=(\\d+)-(\\d+)").matchEntire(requireNotNull(request.header("Range")))!!
+                    val start = bounds.groupValues[1].toInt()
+                    val end = minOf(bounds.groupValues[2].toInt(), start + 4095, toneM4a.lastIndex)
                     mediaRequests += start
-                    if (start > 0) throw MediaAccessFailure(403)
-                    binaryResponse(request, 206, "audio/mp4", toneM4a.copyOfRange(0, 4096))
-                        .newBuilder().header("Content-Range", "bytes 0-4095/${toneM4a.size}")
+                    if (start > 0 && (permanent || request.url.queryParameter("sig") == "1")) throw MediaAccessFailure(403)
+                    binaryResponse(request, 206, "audio/mp4", toneM4a.copyOfRange(start, end + 1))
+                        .newBuilder().header("Content-Range", "bytes $start-$end/${toneM4a.size}")
                         .header("ETag", "\"same-audio\"").build()
                 }
                 "/search/tracks" -> jsonResponse(request, 200,
@@ -218,19 +234,46 @@ class TrackDownloadWorkerIntegrationTest {
             val generation = UUID.fromString(record.generation)
             val input = workDataOf("trackId" to track.id)
             val first = buildTrackWorker(context, downloads, repository, input, generation)
-            assertEquals(ListenableWorker.Result.retry(), first.doWork())
-            assertEquals("queued", repository.dao.download(track.id)!!.state)
-            assertTrue(downloads.storage.bytes(track.id) > 0)
-            assertTrue(mediaRequests.count { it > 0 } >= 2)
-            assertEquals(0, soundCloudTransfers.get())
-
-            val second = buildTrackWorker(context, downloads, repository, input, generation, runAttemptCount = 1)
-            assertEquals(ListenableWorker.Result.success(), second.doWork())
+            assertEquals(ListenableWorker.Result.success(), first.doWork())
             val saved = repository.dao.download(track.id)!!
             assertEquals("complete", saved.state)
-            assertTrue(MediaUrlPolicy.accepts("soundcloud", saved.uri))
+            assertTrue(MediaUrlPolicy.accepts(if (permanent) "soundcloud" else "youtube", saved.uri))
             assertEquals(toneM4a.size.toLong(), saved.bytes)
-            assertEquals(1, soundCloudTransfers.get())
+            assertEquals(2, playerRequests.get())
+            assertTrue(mediaRequests.count { it > 0 } >= 2)
+            assertEquals(if (permanent) 1 else 0, soundCloudTransfers.get())
+        }
+    }
+
+    @Test fun youtubePlaybackAdvancesWithBoundedRanges() = runBlocking {
+        val offsets = mutableListOf<Int>()
+        val network = soundCloudMockNetwork { request ->
+            if (request.url.encodedPath != "/videoplayback") return@soundCloudMockNetwork null
+            val bounds = request.header("Range")?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+                ?: return@soundCloudMockNetwork binaryResponse(request, 403, "text/plain", byteArrayOf())
+            val start = bounds.groupValues[1].toInt()
+            val end = minOf(bounds.groupValues[2].toInt(), start + 4095, toneM4a.lastIndex)
+            offsets += start
+            binaryResponse(request, 206, "audio/mp4", toneM4a.copyOfRange(start, end + 1))
+                .newBuilder().header("Content-Range", "bytes $start-$end/${toneM4a.size}").build()
+        }
+        withContext(Dispatchers.Main) {
+            val source = DefaultMediaSourceFactory(OkHttpDataSource.Factory(network.playbackHttp))
+            val player = ExoPlayer.Builder(targetContext).setMediaSourceFactory(source).build()
+            try {
+                player.volume = 0f
+                player.setMediaItem(MediaItem.Builder().setUri("https://rr1.googlevideo.com/videoplayback")
+                    .setMimeType("audio/mp4").build())
+                player.prepare()
+                player.play()
+                withTimeout(10_000) {
+                    while (player.currentPosition < 700L) {
+                        player.playerError?.let { throw it }
+                        delay(25)
+                    }
+                }
+                assertTrue(offsets.size > 1)
+            } finally { player.release() }
         }
     }
 
@@ -284,7 +327,7 @@ class TrackDownloadWorkerIntegrationTest {
     }
 
     @Test fun transportIoExceptionRetriesWithoutDeletingSoundCloudProviderMapping() = runBlocking {
-        val track = Track("youtube:TW9d8vYrVFQ", "Sky High", "Elektronomia", durationMs = 2_000, source = "youtube", sourceId = "TW9d8vYrVFQ")
+        val track = Track("spotify:fixture", "Sky High", "Elektronomia", durationMs = 2_000, source = "spotify", sourceId = "fixture")
         val searchHits = AtomicInteger()
         val network = soundCloudMockNetwork { request ->
             when (request.url.encodedPath) {
@@ -306,10 +349,16 @@ class TrackDownloadWorkerIntegrationTest {
             val worker = buildTrackWorker(context, downloads, repository, workDataOf("trackId" to track.id), UUID.fromString(record.generation))
             val result = worker.doWork()
 
-            assertEquals(ListenableWorker.Result.retry(), result)
+            assertEquals(ListenableWorker.Result.success(), result)
             assertEquals(0, searchHits.get())
             assertEquals("42", repository.dao.providerMappings(track.id).single().sourceId)
-            assertEquals("queued", repository.dao.download(track.id)!!.state)
+            val queued = repository.dao.download(track.id)!!
+            assertEquals("queued", queued.state)
+            assertNotEquals(record.generation, queued.generation)
+            assertTrue(queued.retryNotBefore > System.currentTimeMillis())
+            val workInfo = WorkManager.getInstance(context).getWorkInfoById(UUID.fromString(queued.generation)).get()
+            assertNotNull(workInfo)
+            assertEquals(WorkInfo.State.ENQUEUED, workInfo!!.state)
         }
     }
 
@@ -373,15 +422,19 @@ class TrackDownloadWorkerIntegrationTest {
             assertEquals(0L, cooldown.until("youtube"))
             delay((deferred.retryNotBefore - System.currentTimeMillis()).coerceAtLeast(0L) + 50L)
 
-            // Attempt 2: 403 MediaAccessFailure -> still gets Result.retry() because auth retries are tracked separately.
+            // Attempt 2: 403 MediaAccessFailure -> defers retry with a new generation because auth retries are tracked separately.
             phase.set(1)
             val secondWorker = buildTrackWorker(context, downloads, repository, workDataOf("trackId" to track.id), UUID.fromString(deferred.generation))
-            assertEquals(ListenableWorker.Result.retry(), secondWorker.doWork())
+            assertEquals(ListenableWorker.Result.success(), secondWorker.doWork())
             assertEquals(1, downloads.retryLedger.authAttempts(track.id))
+            val afterAuth = repository.dao.download(track.id)!!
+            assertEquals("queued", afterAuth.state)
+            assertNotEquals(deferred.generation, afterAuth.generation)
+            assertTrue(afterAuth.retryNotBefore > System.currentTimeMillis())
 
             // Attempt 3: succeeds and clears retry ledger.
             phase.set(2)
-            val thirdWorker = buildTrackWorker(context, downloads, repository, workDataOf("trackId" to track.id), UUID.fromString(deferred.generation), runAttemptCount = 1)
+            val thirdWorker = buildTrackWorker(context, downloads, repository, workDataOf("trackId" to track.id), UUID.fromString(afterAuth.generation), runAttemptCount = 1)
             assertEquals(ListenableWorker.Result.success(), thirdWorker.doWork())
             assertEquals("complete", repository.dao.download(track.id)!!.state)
             assertEquals(0, downloads.retryLedger.authAttempts(track.id))
@@ -426,6 +479,9 @@ class TrackDownloadWorkerIntegrationTest {
         MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             override(request)?.let { return@addInterceptor it }
+            if (request.url.host == "music.youtube.com" && request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@addInterceptor jsonResponse(request, 200, "{}")
+            }
             when (request.url.host to request.url.encodedPath) {
                 "soundcloud.com" to "/" -> jsonResponse(
                     request, 200,
@@ -438,6 +494,7 @@ class TrackDownloadWorkerIntegrationTest {
                     "application/javascript",
                 )
                 "music.youtube.com" to "/youtubei/v1/search" -> jsonResponse(request, 200, "{}")
+                "lmusic.kz" to "/search" -> jsonResponse(request, 200, "<html></html>", "text/html")
                 else -> error("Unexpected network request: ${request.url}")
             }
         }.build())

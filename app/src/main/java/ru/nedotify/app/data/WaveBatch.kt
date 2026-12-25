@@ -1,15 +1,18 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class WaveBatch(
@@ -31,8 +34,8 @@ internal class WaveBatch(
     ): List<WaveCandidate> {
         if (limit <= 0) return emptyList()
         if (startWhenReady) {
-            val sources = startupSources.ifEmpty { listOf(listenBrainz, deezer) } + listOf(reserve)
-            return start(cachedAndLocal, sources, selection, limit)
+            val primarySources = startupSources.ifEmpty { listOf(listenBrainz, deezer) }
+            return start(cachedAndLocal, primarySources, reserve, selection, limit)
         }
         val effectiveConfig = config.adaptedFor(selection.settings.mode)
         val relaxFamiliarCooldown = selection.settings.mode == WaveMode.FAMILIAR
@@ -84,10 +87,23 @@ internal class WaveBatch(
                         available { confirm(candidate.track) }?.let { candidate.copy(route = it) }
                     } }.awaitAll().filterNotNull()
                 }
-                // Only a diverse set suffices; several renditions of one artist are not a runway.
-                val distinctArtists = (existing + resolved).filter { it.artistKey !in tooRecentArtists &&
-                    it.recordingId !in recent && it.recordingId !in skipped }.distinctBy { it.recordingId }
-                    .distinctBy { it.artistKey }.size
+                // Only a diverse set usable for the current pass suffices; several renditions of one artist or wrong-mode tracks are not a runway.
+                val mode = selection.settings.mode
+                fun countsForMode(candidate: WaveCandidate): Boolean = when {
+                    relaxGaps -> true
+                    !candidate.suitable(effectiveConfig) && !(relaxFamiliarCooldown && candidate.familiar) -> false
+                    mode == WaveMode.NEW -> !candidate.familiar
+                    mode == WaveMode.FAMILIAR -> candidate.familiar
+                    mode == WaveMode.ENERGY || mode == WaveMode.CALM || mode == WaveMode.MOOD -> {
+                        val signal = selection.trackSignals[candidate.track.id] ?: candidate.moodSignal
+                            ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
+                        WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, effectiveConfig) > 0.05
+                    }
+                    else -> true
+                }
+                val distinctArtists = (existing + resolved).filter {
+                    it.artistKey !in tooRecentArtists && it.recordingId !in recent && it.recordingId !in skipped && countsForMode(it)
+                }.distinctBy { it.recordingId }.distinctBy { it.artistKey }.size
                 if (distinctArtists >= limit - chosen.size) break
             }
             return existing + resolved
@@ -102,7 +118,12 @@ internal class WaveBatch(
         var allResolved = primary
         if (chosen.size < limit) {
             val reserveCandidates = available(reserve).orEmpty()
-            val extra = attachRoutes(reserveCandidates, remainingChecks)
+            val reserveBudget = if (sourceCandidates.any { it.track.id !in checked && it.route?.validUntilMs?.let { exp -> exp > now() } != true }) {
+                (remainingChecks + 1) / 2
+            } else {
+                remainingChecks
+            }
+            val extra = attachRoutes(reserveCandidates, reserveBudget)
             allResolved = primary + extra
             fill(allResolved)
             if (chosen.size < limit && remainingChecks > 0) {
@@ -124,31 +145,45 @@ internal class WaveBatch(
 
     private suspend fun start(
         cachedAndLocal: List<WaveCandidate>,
-        catalogs: List<suspend () -> List<WaveCandidate>>,
+        primarySources: List<suspend () -> List<WaveCandidate>>,
+        reserveSource: (suspend () -> List<WaveCandidate>)?,
         selection: WaveSelection,
         limit: Int,
     ): List<WaveCandidate> {
         val at = now()
         val effectiveConfig = config.adaptedFor(selection.settings.mode)
         val relaxFamiliarCooldown = selection.settings.mode == WaveMode.FAMILIAR
+        val readyLock = Any()
         val ready = cachedAndLocal.filter {
             !DeletedTracks.isDeleted(it.track.id) &&
                 it.route?.validUntilMs?.let { expiry -> expiry > at } == true
         }.toMutableList()
-        fun rank(allowFallback: Boolean = false) = ranking.next(mergeWaveEvidence(ready), selection, now(), limit, allowFallback = allowFallback)
+        fun snapshotReady(): List<WaveCandidate> = synchronized(readyLock) { ready.toList() }
+        fun rank(allowFallback: Boolean = false) =
+            ranking.next(mergeWaveEvidence(snapshotReady()), selection, now(), limit, allowFallback = allowFallback)
         fun matchesRequestedMode(chosen: List<WaveCandidate>): Boolean = when (selection.settings.mode) {
             WaveMode.FOR_YOU -> true
             WaveMode.FAMILIAR -> chosen.all { it.familiar }
             WaveMode.NEW -> chosen.none { it.familiar }
             WaveMode.ENERGY, WaveMode.CALM, WaveMode.MOOD -> chosen.all { candidate ->
-                val signal = selection.trackSignals[candidate.track.id]
+                val signal = selection.trackSignals[candidate.track.id] ?: candidate.moodSignal
                     ?: WaveTrackSignals.analyze(candidate.track, selection.playlistNamesByTrack[candidate.track.id].orEmpty())
                 WaveTrackSignals.scoreForSettings(candidate, selection.settings, signal, effectiveConfig) > 0.05
             }
         }
-        val hasOnlineCatalogs = catalogs.isNotEmpty()
+        val hasOnlineCatalogs = primarySources.isNotEmpty() || reserveSource != null
         val initial = rank()
         if (initial.size == limit && (!hasOnlineCatalogs || matchesRequestedMode(initial))) return initial
+
+        val startDeadlineMs = (config.onlineStartTimeoutMs - 1_200L).coerceAtLeast(1_500L)
+        val reserveDelayMs = minOf(2_500L, startDeadlineMs / 2)
+        val modeGraceMs = 2_200L
+        val strictSatisfied = AtomicBoolean(false)
+        val modeGraceArmed = AtomicBoolean(initial.size >= limit)
+        val modeGraceExpired = AtomicBoolean(false)
+        val modeGraceTrigger = CompletableDeferred<Unit>().apply {
+            if (initial.size >= limit) complete(Unit)
+        }
 
         val recent = selection.history + selection.queued
         val blocked = selection.blocked + selection.queued.map(WaveExposure::recordingId) +
@@ -160,15 +195,36 @@ internal class WaveBatch(
         val remaining = AtomicInteger(totalBudget)
         val localBudgetCap = if (hasOnlineCatalogs) minOf(4, (totalBudget / 3).coerceAtLeast(2)) else totalBudget
         val localRemaining = AtomicInteger(localBudgetCap)
-        val onlinePending = AtomicInteger(catalogs.size)
-        val onlineDone = kotlinx.coroutines.CompletableDeferred<Unit>().apply {
+        val primaryOnlinePending = AtomicInteger(primarySources.size)
+        val primaryOnlineDone = CompletableDeferred<Unit>().apply {
+            if (primarySources.isEmpty()) complete(Unit)
+        }
+        val onlinePending = AtomicInteger(primarySources.size + if (reserveSource != null) 1 else 0)
+        val onlineDone = CompletableDeferred<Unit>().apply {
             if (!hasOnlineCatalogs) complete(Unit)
         }
-        val sources = listOf<suspend () -> List<WaveCandidate>>({ cachedAndLocal }) + catalogs
-        val strictResult = channelFlow {
-            for ((index, load) in sources.withIndex()) launch {
-                val isLocalSource = index == 0
-                try {
+        val sourcesPending = AtomicInteger(1 + primarySources.size + if (reserveSource != null) 1 else 0)
+
+        val strictResult = withTimeoutOrNull(startDeadlineMs) {
+            channelFlow {
+                val graceJob = launch {
+                    modeGraceTrigger.await()
+                    delay(modeGraceMs)
+                    modeGraceExpired.set(true)
+                    send(emptyList())
+                }
+                fun markSourceFinished(isPrimaryOnline: Boolean, isOnline: Boolean) {
+                    if (isPrimaryOnline && primaryOnlinePending.decrementAndGet() <= 0) {
+                        primaryOnlineDone.complete(Unit)
+                    }
+                    if (isOnline && onlinePending.decrementAndGet() <= 0) {
+                        onlineDone.complete(Unit)
+                    }
+                    if (sourcesPending.decrementAndGet() <= 0) {
+                        graceJob.cancel()
+                    }
+                }
+                suspend fun runSource(isLocalSource: Boolean, load: suspend () -> List<WaveCandidate>) {
                     val pool = available(load).orEmpty().filter {
                         !DeletedTracks.isDeleted(it.track.id) &&
                             it.recordingId !in blocked &&
@@ -215,17 +271,48 @@ internal class WaveBatch(
                             }
                         }
                     }
-                } finally {
-                    if (!isLocalSource && onlinePending.decrementAndGet() <= 0) {
-                        onlineDone.complete(Unit)
+                }
+                launch {
+                    try {
+                        runSource(isLocalSource = true) { cachedAndLocal }
+                    } finally {
+                        markSourceFinished(isPrimaryOnline = false, isOnline = false)
                     }
                 }
+                for (load in primarySources) launch {
+                    try {
+                        runSource(isLocalSource = false, load = load)
+                    } finally {
+                        markSourceFinished(isPrimaryOnline = true, isOnline = true)
+                    }
+                }
+                if (reserveSource != null) launch {
+                    try {
+                        withTimeoutOrNull(reserveDelayMs) { primaryOnlineDone.await() }
+                        if (!strictSatisfied.get()) {
+                            runSource(isLocalSource = false, load = reserveSource)
+                        }
+                    } finally {
+                        markSourceFinished(isPrimaryOnline = false, isOnline = true)
+                    }
+                }
+            }.map { additions ->
+                if (additions.isNotEmpty()) {
+                    synchronized(readyLock) { ready += additions }
+                }
+                val chosen = rank()
+                if (chosen.size >= limit && !modeGraceArmed.getAndSet(true)) {
+                    modeGraceTrigger.complete(Unit)
+                }
+                if (chosen.size == limit && (!hasOnlineCatalogs || matchesRequestedMode(chosen))) {
+                    strictSatisfied.set(true)
+                }
+                chosen
+            }.firstOrNull { chosen ->
+                chosen.size == limit && (!hasOnlineCatalogs || matchesRequestedMode(chosen) || modeGraceExpired.get())
             }
-        }.map { additions ->
-            ready += additions
-            rank()
-        }.firstOrNull { chosen -> chosen.size == limit && (!hasOnlineCatalogs || matchesRequestedMode(chosen)) }
-        return strictResult ?: rank().takeIf { it.size == limit } ?: rank(allowFallback = true)
+        }
+        return strictResult?.takeIf { it.size == limit } ?: rank().takeIf { it.size == limit } ?: rank(allowFallback = true)
     }
 
     private fun orderProbes(

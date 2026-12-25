@@ -114,6 +114,40 @@ class DownloadWorkerContractTest {
         assertTrue("deferRetry must return false instead of silently swallowing unexpected 0-row updates",
             deferBody.contains("return@withContext false"))
     }
+
+    @Test fun `worker rethrows DeterministicAudioDefect from verifyVod and triggers pending export`() {
+        val worker = source("ru/nedotify/app/downloads/TrackDownloadWorker.kt")
+        val verifyCatch = worker.substringAfter("storage.verifyVod(").substringBefore("transferAsset(pack.url")
+        assertTrue(
+            "verifyVod catch block must rethrow DeterministicAudioDefect before InvalidDownloadedAudio",
+            verifyCatch.contains("error is DeterministicAudioDefect") &&
+                verifyCatch.indexOf("error is DeterministicAudioDefect") < verifyCatch.indexOf("InvalidDownloadedAudio("),
+        )
+        assertTrue(
+            "worker must trigger pending audio export after completion",
+            worker.contains("downloads.triggerPendingAudioExport(trackId)"),
+        )
+    }
+
+    @Test fun `Run 2 queue, worker, lock, and error channel invariants hold`() {
+        val worker = source("ru/nedotify/app/downloads/TrackDownloadWorker.kt")
+        val slotBody = worker.substringAfter("private suspend fun runSlotWorker()").substringBefore("private suspend fun executeTrack(")
+        assertFalse("runSlotWorker must not call setForeground before claiming a track", slotBody.contains("setForeground("))
+        assertTrue("runSlotWorker must check metered network", slotBody.contains("shouldDeferForMeteredNetwork("))
+        assertTrue("worker must reset progress when removing cache", worker.contains("dao.resetDownloadProgress("))
+        val retryBranch = worker.substringAfter("} else if (retry) {").substringBefore("} else {")
+        assertTrue("transient retries must always call deferTransientRetry", retryBranch.contains("downloads.deferTransientRetry("))
+        assertFalse("transient retries must not bypass deferral when slotMode is false", retryBranch.contains("if (slotMode)"))
+
+        val downloads = source("ru/nedotify/app/downloads/Downloads.kt")
+        assertTrue("Downloads must use workScheduleLocks", downloads.contains("workScheduleLocks"))
+        assertTrue("Downloads must re-check generation before enqueueUniqueWork", downloads.contains("dao.download(next.trackId)?.generation != next.generation"))
+        assertTrue("slot-originated defers must use REPLACE", downloads.contains("if (fromSlotWorker) ExistingWorkPolicy.REPLACE"))
+        assertTrue("Downloads.errors must be backed by Channel(BUFFERED)", downloads.contains("Channel<String>(Channel.BUFFERED)"))
+        assertFalse("legacy forTrack must be removed", downloads.contains("fun forTrack("))
+        assertFalse("legacy trackLock must be removed", downloads.contains("fun trackLock("))
+    }
+
     private fun source(path:String):String {
         var root=File("").absoluteFile
         while(root.parentFile!=null) {

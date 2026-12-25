@@ -4,6 +4,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import ru.nedotify.app.downloads.ProgressiveDownloadHttp
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,6 +33,25 @@ object MediaHttp {
     const val CONNECT_TIMEOUT_SECONDS = 12L
     const val READ_TIMEOUT_SECONDS = 20L
     const val MAX_REDIRECTS = 5
+    internal const val YOUTUBE_RANGE_BYTES = 512L * 1024
+
+    /** YouTube CDN requests need bounded byte ranges even during progressive playback. */
+    internal fun playbackClient(media: OkHttpClient): OkHttpClient {
+        val ranges = ProgressiveDownloadHttp(
+            validator = { null },
+            saveValidator = {},
+            requireRestart = {},
+            continuations = media,
+            rangeChunkBytes = YOUTUBE_RANGE_BYTES,
+            requireResumeValidator = false,
+        )
+        return media.newBuilder().apply {
+            interceptors().add(0, Interceptor { chain ->
+                if (MediaUrlPolicy.sourceFor(chain.request().url) == "youtube") ranges.intercept(chain)
+                else chain.proceed(chain.request())
+            })
+        }.build()
+    }
 
     /**
      * The media client.

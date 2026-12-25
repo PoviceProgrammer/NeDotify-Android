@@ -270,4 +270,64 @@ class CatalogMatcherRegressionTest {
         }
         assertTrue(blocked is CatalogImportBlocked)
     }
+
+    @Test fun high09SingleTrackPrepare403DoesNotBlockPlaylistImport() = runTest {
+        val blockedTrack = CatalogTrack("spotify", "t1", "Blocked Track", listOf("Artist"), durationMs = 180_000L)
+        val okTrack = CatalogTrack("spotify", "t2", "Playable Track", listOf("Artist"), durationMs = 180_000L)
+        val candidate1 = ytTrack("blk00000001", "Blocked Track", "Artist", 180_000L)
+        val candidate2 = ytTrack("ok000000002", "Playable Track", "Artist", 180_000L)
+
+        val directFailure = runCatching {
+            CatalogMatcher.resolve(
+                blockedTrack,
+                listOf { listOf(candidate1) },
+                prepare = { throw SourceFailure("Geo blocked", 403) },
+            )
+        }.exceptionOrNull()
+        assertTrue(directFailure is SourceFailure)
+        assertFalse("Track-level 403 from prepare() must not raise CatalogImportBlocked", directFailure is CatalogImportBlocked)
+        assertNull("Track-level 403 must not carry global httpCode into import controller", (directFailure as SourceFailure).httpCode)
+
+        val committed = mutableListOf<Track>()
+        val journal = object : CatalogImportJournal {
+            var saved: CatalogImportCheckpoint? = null
+            override fun read(): CatalogImportCheckpoint? = saved
+            override fun write(checkpoint: CatalogImportCheckpoint) { saved = checkpoint }
+            override fun clear() { saved = null }
+        }
+        val controller = CatalogImportController(
+            scope = backgroundScope,
+            journal = journal,
+            resolve = { item ->
+                CatalogMatcher.resolve(
+                    item,
+                    listOf { if (item.id == "t1") listOf(candidate1) else listOf(candidate2) },
+                    prepare = { if (it.id == candidate1.id) throw SourceFailure("Geo blocked", 403) },
+                )
+            },
+            commit = { _, track -> committed += track },
+        )
+        controller.start("spotify", "Test Playlist", listOf(blockedTrack, okTrack))
+        runCurrent()
+        assertEquals(listOf(candidate2.id), committed.map { it.id })
+        assertEquals(1, controller.state.value.unavailable)
+        assertEquals(2, controller.state.value.processed)
+        assertFalse(controller.state.value.paused)
+    }
+
+    @Test fun med08RemasteredSuffixesMatchOriginalAndBuildCleanQuery() = runTest {
+        val remastered = CatalogTrack("spotify", "r1", "Bohemian Rhapsody (Remastered 2011)", listOf("Queen"), durationMs = 354_000L)
+        val dashRemaster = CatalogTrack("spotify", "r2", "Bohemian Rhapsody - 2011 Remaster", listOf("Queen"), durationMs = 354_000L)
+        val original = ytTrack("fJ9rUzIMcZQ", "Bohemian Rhapsody", "Queen", 354_000L)
+
+        assertEquals(original, CatalogMatcher.match(remastered, listOf(original))?.track)
+        assertEquals(original, CatalogMatcher.match(dashRemaster, listOf(original))?.track)
+        assertEquals("Bohemian Rhapsody", CatalogMatcher.cleanMatchingTitle("Bohemian Rhapsody (Remastered 2011)"))
+        assertEquals("Bohemian Rhapsody", CatalogMatcher.cleanMatchingTitle("Bohemian Rhapsody - 2011 Remaster"))
+
+        var sentQuery = ""
+        val resolved = CatalogMatcher.resolve(remastered, listOf { q -> sentQuery = q; listOf(original) })
+        assertEquals(original.id, resolved.id)
+        assertEquals("Queen Bohemian Rhapsody", sentQuery)
+    }
 }

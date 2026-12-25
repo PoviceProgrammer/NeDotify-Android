@@ -47,10 +47,17 @@ internal class DownloadDeferredFailure(status: Int, retryAfter: String, val dead
     init { initCause(cause) }
 }
 
+internal const val MAX_RETRY_AFTER_MS = 10 * 60_000L
+
+internal fun capRetryDeadline(deadline: Long, now: Long): Long {
+    val ceiling = if (now <= Long.MAX_VALUE - MAX_RETRY_AFTER_MS) now + MAX_RETRY_AFTER_MS else Long.MAX_VALUE
+    return deadline.coerceAtMost(ceiling)
+}
+
 internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): Long? {
     val deferred = generateSequence(error) { it.cause }.take(12)
         .filterIsInstance<DownloadDeferredFailure>().firstOrNull()
-    if (deferred != null) return deferred.deadline.takeIf { it > now }
+    if (deferred != null) return deferred.deadline.takeIf { it > now }?.let { capRetryDeadline(it, now) }
     return mediaRetryAfter(error, status)?.let { retryAfterTime(it, now) }
 }
 
@@ -68,5 +75,5 @@ internal fun retryAfterTime(value: String, now: Long): Long? {
         runCatching { okhttp3.Headers.Builder().add("Retry-After", trimmed).build().getDate("Retry-After") }
             .getOrNull()?.time ?: return null
     }
-    return whenAllowed.takeIf { it > now }
+    return whenAllowed.takeIf { it > now }?.let { capRetryDeadline(it, now) }
 }

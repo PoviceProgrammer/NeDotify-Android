@@ -388,4 +388,274 @@ class WaveAuditReproTest {
             fallbackResult.size,
         )
     }
+
+    @Test
+    fun moodAndEnergyStartupSoftDeadlineReturnsConfirmedPlayableTracksWhenCatalogHangs() = runTest {
+        val localReady = WaveCandidate(
+            recordingId = 1L,
+            artistKey = "local-1",
+            track = Track("local:1", "Plain Song 1", "Local 1", source = "local"),
+            taste = 0.6,
+            affinity = 0.5,
+            route = local,
+        )
+        val onlineUnmatched = WaveCandidate(
+            recordingId = 2L,
+            artistKey = "online-2",
+            track = Track("online:2", "Plain Song 2", "Online 2", source = "soundcloud"),
+            taste = 0.6,
+            affinity = 0.7,
+            route = null,
+            relatedArtists = setOf("seed"),
+        )
+        var reserveCalled = false
+        val batch = WaveBatch(WaveRanking(config, Random(23)), config, { now }) { track ->
+            if (track.id == "online:2") local else null
+        }
+
+        val startedAt = testScheduler.currentTime
+        val energyResult = batch.refill(
+            cachedAndLocal = listOf(localReady),
+            listenBrainz = { emptyList() },
+            deezer = { emptyList() },
+            reserve = {
+                reserveCalled = true
+                delay(60_000L)
+                emptyList()
+            },
+            selection = WaveSelection(settings = WaveSettings(WaveMode.ENERGY)),
+            limit = 2,
+            startWhenReady = true,
+            startupSources = listOf(
+                {
+                    delay(50)
+                    listOf(onlineUnmatched)
+                },
+                {
+                    delay(60_000L)
+                    emptyList()
+                },
+            ),
+        )
+        val elapsedMs = testScheduler.currentTime - startedAt
+        assertEquals("Soft deadline must return already-confirmed playable tracks instead of losing them", 2, energyResult.size)
+        assertEquals(setOf(1L, 2L), energyResult.map { it.recordingId }.toSet())
+        assertTrue("ENERGY startup should finish at mode grace instead of hanging for full timeout (elapsed=${elapsedMs}ms)", elapsedMs < config.onlineStartTimeoutMs)
+        assertFalse("Reserve must not launch while primary sources are still within head-start delay", reserveCalled)
+
+        val moodStartAt = testScheduler.currentTime
+        val moodResult = batch.refill(
+            cachedAndLocal = listOf(localReady),
+            listenBrainz = { emptyList() },
+            deezer = { emptyList() },
+            reserve = { delay(60_000L); emptyList() },
+            selection = WaveSelection(settings = WaveSettings(WaveMode.MOOD, WaveMood.BRIGHT)),
+            limit = 2,
+            startWhenReady = true,
+            startupSources = listOf(
+                {
+                    delay(50)
+                    listOf(onlineUnmatched)
+                },
+                {
+                    delay(60_000L)
+                    emptyList()
+                },
+            ),
+        )
+        val moodElapsedMs = testScheduler.currentTime - moodStartAt
+        assertEquals(2, moodResult.size)
+        assertTrue("MOOD startup should finish before full onlineStartTimeoutMs (elapsed=${moodElapsedMs}ms)", moodElapsedMs < config.onlineStartTimeoutMs)
+    }
+
+    @Test
+    fun newModeRefillProbesOnlineUnheardCandidatesEvenWhenLocalHasManyFamiliarTracks() = runTest {
+        val familiarLocal = (1L..10L).map { id ->
+            WaveCandidate(
+                recordingId = id,
+                artistKey = "fam-$id",
+                track = Track("local:$id", "Familiar $id", "Fam $id", source = "local", favorite = true),
+                taste = 0.9,
+                affinity = 0.6,
+                route = local,
+                familiar = true,
+                returnReason = "В избранном",
+            )
+        }
+        val onlineUnheard = (101L..106L).map { id ->
+            WaveCandidate(
+                recordingId = id,
+                artistKey = "new-$id",
+                track = Track("online:$id", "Discovery $id", "New $id", source = "soundcloud"),
+                taste = 0.5,
+                affinity = 0.8,
+                route = null,
+                familiar = false,
+                relatedArtists = setOf("seed"),
+            )
+        }
+        val probed = mutableListOf<String>()
+        val batch = WaveBatch(WaveRanking(config, Random(31)), config, { now }) { track ->
+            probed += track.id
+            // First 3 probes fail; chunk 2 must still be probed instead of stopping early due to familiar local tracks.
+            if (probed.size <= 3) null else local
+        }
+
+        val result = batch.refill(
+            cachedAndLocal = familiarLocal,
+            listenBrainz = { onlineUnheard },
+            deezer = { emptyList() },
+            reserve = { emptyList() },
+            selection = WaveSelection(settings = WaveSettings(WaveMode.NEW)),
+            limit = 3,
+            startWhenReady = false,
+        )
+        assertEquals("Must continue probing past chunk 1 when existing tracks are familiar in NEW mode", 6, probed.size)
+        assertEquals(3, result.size)
+        assertTrue("NEW mode refill must return the newly confirmed unheard tracks", result.all { !it.familiar && it.track.id.startsWith("online:") })
+    }
+
+    @Test
+    fun waveReplacementPreservesValidTailSlotsWhenPoolCannotReplaceFullTail() {
+        fun item(id: Long, group: String) = WaveCandidate(
+            recordingId = id,
+            artistKey = "artist-$id",
+            track = Track("id:$id", "Track $id", "Artist $id", source = "local"),
+            taste = 0.7,
+            affinity = 0.8,
+            route = local,
+            relatedArtists = setOf(group),
+        )
+        val playing = item(1L, "red")
+        val tail = (2L..6L).map { item(it, "red") }
+        val likedCandidate = item(20L, "blue")
+        val cooldownMemory = WaveMemory(
+            tail.associate { it.recordingId to WaveRecall(heard = now - 3_600_000L, waveUntil = now + 48 * 3_600_000L) },
+        )
+        val likeEvent = WaveFeedback(99L, "artist-99", WaveEventKind.LIKE, now - 500L, 4_000L, "like", "s", setOf("blue"))
+        val state = WaveSelection(
+            history = listOf(item(98L, "red").exposure()),
+            queued = listOf(playing.exposure()),
+            feedback = listOf(likeEvent),
+            memory = cooldownMemory,
+        )
+        val slots = tail.map { WaveTailSlot(it.exposure(), fixed = false) }
+        val replaced = waveReplacement(
+            WaveRanking(config, Random(5)),
+            config,
+            state,
+            slots,
+            tail + likedCandidate,
+            now,
+        )
+        assertNotNull("LIKE replacement must keep slot 0 change instead of aborting when later slots cannot be replaced", replaced)
+        assertEquals(20L, replaced!![0]?.recordingId)
+        assertTrue("Unreplaced tail slots must be preserved as null placeholders", replaced.drop(1).all { it == null })
+        val committed = listOf(playing.recordingId) + tail.mapIndexed { i, old -> replaced[i]?.recordingId ?: old.recordingId }
+        assertEquals("Committed queue must stay duplicate-free", committed.size, committed.distinct().size)
+
+        // When the replacement for slot 0 already lived later in the tail, that later slot must fall back without duplicating.
+        val tailWithExistingBlue = listOf(item(2L, "red"), item(3L, "red"), likedCandidate, item(5L, "red"), item(6L, "red"))
+        val dupFreeSlots = tailWithExistingBlue.map { WaveTailSlot(it.exposure(), fixed = false) }
+        val dupFreeReplaced = waveReplacement(
+            WaveRanking(config, Random(5)),
+            config,
+            state,
+            dupFreeSlots,
+            tailWithExistingBlue,
+            now,
+        )
+        assertNotNull(dupFreeReplaced)
+        assertEquals(20L, dupFreeReplaced!![0]?.recordingId)
+        val dupFreeCommitted = listOf(playing.recordingId) + tailWithExistingBlue.mapIndexed { i, old ->
+            dupFreeReplaced[i]?.recordingId ?: old.recordingId
+        }
+        assertEquals("Queue must not duplicate recording moved into slot 0", dupFreeCommitted.size, dupFreeCommitted.distinct().size)
+    }
+
+    @Test
+    fun waveCatalogResolvesTopicFeaturedAndDiacriticArtistNames() = runBlocking {
+        val mbidPrimary = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        val mbidSim = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        val recMbid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        val mbQueries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val dzQueries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val nfdManeskin = "Ma\u030aneskin"
+
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            val urlString = url.toString()
+            val body = when {
+                "musicbrainz.org/ws/2/artist/" in urlString -> {
+                    mbQueries += url.queryParameter("query").orEmpty()
+                    """
+                    {
+                      "artists": [
+                        {"id": "$mbidPrimary", "name": "$nfdManeskin", "score": 100}
+                      ]
+                    }
+                    """.trimIndent()
+                }
+                "lb-radio/artist/$mbidPrimary" in urlString -> """
+                    {
+                      "$mbidSim": [
+                        {"recording_mbid": "$recMbid", "similar_artist_mbid": "$mbidSim"}
+                      ]
+                    }
+                """.trimIndent()
+                "metadata/recording/" in urlString -> """
+                    {
+                      "$recMbid": {
+                        "recording": {"name": "Diacritic Discovery", "length": 180000},
+                        "artist": {"name": "Similar Artist"}
+                      }
+                    }
+                """.trimIndent()
+                "api.deezer.com/search/artist" in urlString -> {
+                    dzQueries += url.queryParameter("q").orEmpty()
+                    """
+                    {
+                      "data": [
+                        {"id": 5005, "name": "$nfdManeskin", "nb_fan": 500000}
+                      ]
+                    }
+                    """.trimIndent()
+                }
+                "api.deezer.com/artist/5005/related" in urlString -> """
+                    {"data": [{"id": 6006, "name": "Related Artist"}]}
+                """.trimIndent()
+                "api.deezer.com/artist/6006/top" in urlString -> """
+                    {
+                      "data": [
+                        {
+                          "id": 7007,
+                          "title": "Related Song",
+                          "duration": 200,
+                          "artist": {"name": "Related Artist"},
+                          "album": {"title": "Album", "cover_medium": "https://e-cdns-images.dzcdn.net/images/cover/a/250x250.jpg"}
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                else -> "{}"
+            }
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody())
+                .build()
+        }.build()
+
+        val catalog = WaveCatalog(MusicNetwork(http = client, mediaHttp = client), config)
+        val rawSeed = "Måneskin feat. Iggy Pop - Topic"
+        val lbTracks = catalog.listenBrainz(rawSeed)
+        assertTrue("ListenBrainz must clean - Topic/feat. and match NFD diacritics", lbTracks.isNotEmpty())
+        assertEquals(listOf("artist:\"Måneskin\" OR alias:\"Måneskin\""), mbQueries)
+
+        val dzTracks = catalog.deezerRelated(rawSeed)
+        assertTrue("Deezer must clean - Topic/feat. and match NFD diacritics", dzTracks.isNotEmpty())
+        assertEquals(listOf("Måneskin"), dzQueries)
+    }
 }

@@ -38,7 +38,7 @@ internal object CatalogVersionTags {
     /** Every alternate-edition group catalog matching distinguishes. */
     val all = listOf(
         remix, live, acoustic, instrumental, karaoke, cover, spedUp, slowed,
-        listOf("remaster", "remastered"), nightcore, listOf("vip"),
+        nightcore, listOf("vip"),
         listOf("bootleg"), reverb, listOf("8d"), listOf("bass boosted"), listOf("mashup"),
         listOf("edit"), listOf("acapella", "a cappella", "acappella"),
         radioEdit,
@@ -61,6 +61,8 @@ object CatalogMatcher {
     private val releaseCredit = Regex("(?i)\\s+\\[NCS Release]\\s*$")
     private const val DECORATION = "(?:official(?:\\s+(?:audio|video|music video))?|lyrics?(?:\\s+video)?|visuali[sz]er|hd|hq|4k)"
     private val bracketedDecoration=Regex("(?i)\\s*[\\[(]$DECORATION(?:[\\s,|/]+$DECORATION)*[\\])]\\s*$")
+    private val remasterBracketed = Regex("(?i)\\s*[\\[(](?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?[\\])]\\s*$")
+    private val remasterTrailing = Regex("(?i)(?:\\s*[-–—|]\\s*|\\s+)(?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?\\s*$")
     private const val VIDEO_SUFFIX = "(?:official\\s+(?:audio|video|music video)|lyric\\s+video|visuali[sz]er)\\s*$"
     private val technicalSuffix=Regex("(?i)(?:\\s*[-|–—]\\s*|\\s+)$VIDEO_SUFFIX")
     private val explicitTechnicalSuffix=Regex("(?i)\\s*[-|–—]\\s*$VIDEO_SUFFIX")
@@ -85,17 +87,26 @@ object CatalogMatcher {
 
     internal fun cleanRecordingTitle(raw: String): String =
         withoutDecoration(releaseCredit.replace(raw, "")).trim()
+    internal fun cleanMatchingTitle(raw: String): String =
+        withoutDecoration(releaseCredit.replace(raw, ""), stripRemaster = true).trim()
     private val artistChannelSuffix = Regex("(?i:\\s+-\\s+topic|\\s+vevo)$|VEVO$")
     internal fun cleanArtistCredit(raw: String): String =
         artistChannelSuffix.replace(raw.trim(), "").trim().ifBlank { raw.trim() }
     private fun normalize(raw:String):String=Normalizer.normalize(raw,Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё','е')
         .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
-    private fun withoutDecoration(raw: String, suffix: Regex = technicalSuffix): String {
-        var value=raw
-        while(true) {
-            val next=suffix.replace(bracketedDecoration.replace(value,""),"")
-            if(next==value)return value
-            value=next
+    private fun withoutDecoration(raw: String, suffix: Regex = technicalSuffix, stripRemaster: Boolean = false): String {
+        fun stripIfNonBlank(input: String, pattern: Regex): String {
+            val replaced = pattern.replace(input, "")
+            return if (replaced.isBlank() && input.isNotBlank()) input else replaced
+        }
+        var value = raw
+        while (true) {
+            val afterBrackets = stripIfNonBlank(value, bracketedDecoration)
+            val afterRemasterBrackets = if (stripRemaster) stripIfNonBlank(afterBrackets, remasterBracketed) else afterBrackets
+            val afterSuffix = stripIfNonBlank(afterRemasterBrackets, suffix)
+            val next = if (stripRemaster) stripIfNonBlank(afterSuffix, remasterTrailing) else afterSuffix
+            if (next == value) return value
+            value = next
         }
     }
     private fun hasVersion(value: String, tags: List<String>): Boolean = CatalogVersionTags.has(value, tags)
@@ -186,13 +197,13 @@ object CatalogMatcher {
 
     private fun matches(metadata:CatalogTrack,candidates:List<Track>):Sequence<CatalogMatch> {
         val fullTitle = normalize(releaseCredit.replace(metadata.title, ""))
-        val undecoratedTitle = withoutDecoration(releaseCredit.replace(metadata.title, ""), explicitTechnicalSuffix)
+        val undecoratedTitle = withoutDecoration(releaseCredit.replace(metadata.title, ""), explicitTechnicalSuffix, stripRemaster = true)
         val normalizedUndecoratedTitle = normalize(undecoratedTitle)
         val artist = artistNames(if (metadata.provider == "youtube") metadata.artists.map(::cleanArtistCredit)
             else metadata.artists).sortedByDescending(String::length)
         return candidates.asSequence().filter {it.source in setOf("soundcloud","youtube","lmusic") && it.id=="${it.source}:${it.sourceId}"}.mapNotNull {track->
             val rawCandidate = releaseCredit.replace(track.title, "")
-            val undecoratedCandidate = withoutDecoration(rawCandidate)
+            val undecoratedCandidate = withoutDecoration(rawCandidate, stripRemaster = true)
             // YouTube commonly includes the artist in the title; never use the uploader alone as identity.
             val candidateArtists = artistNames(listOf(
                 if (track.source == "youtube") cleanArtistCredit(track.artist) else track.artist,
@@ -257,7 +268,8 @@ object CatalogMatcher {
     }
     suspend fun resolve(metadata:CatalogTrack,searchers:List<suspend (String)->List<Track>>,
         prepare:suspend (Track)->Unit = {}):Track {
-        val query="${metadata.artist} ${metadata.title}".take(200)
+        val cleanTitle = cleanMatchingTitle(metadata.title).ifBlank { metadata.title }
+        val query = "${metadata.artist} $cleanTitle".take(200)
         var available=false
         var classified:SourceFailure?=null
         var blocked:SourceFailure?=null
@@ -275,7 +287,7 @@ object CatalogMatcher {
                             coverUrl=metadata.coverUrl.ifBlank {matched.track.coverUrl})
                     } catch(cancelled:CancellationException){throw cancelled}
                     catch(error:SourceFailure) {
-                        if(error.httpCode in setOf(401,403,429) && blocked==null)blocked=error
+                        if(error.httpCode==429 && blocked==null)blocked=error
                         if(classified==null)classified=error
                         if(error.httpCode==429)break
                     }
@@ -297,6 +309,10 @@ object CatalogMatcher {
                 CatalogImportBlocked(it.message ?: "Источники воспроизведения недоступны. Повторите позже", it.httpCode)
             } ?: CatalogImportBlocked("Источники воспроизведения недоступны. Повторите позже")
         }
-        throw classified ?: SourceFailure("Не найдено достаточно точное совпадение. Найдите нужную версию вручную")
+        val failure = classified
+        if (failure != null && failure.httpCode in setOf(401, 403)) {
+            throw SourceFailure(failure.message.orEmpty()).also { it.initCause(failure) }
+        }
+        throw failure ?: SourceFailure("Не найдено достаточно точное совпадение. Найдите нужную версию вручную")
     }
 }

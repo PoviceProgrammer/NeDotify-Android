@@ -40,6 +40,19 @@ class PlaylistTextAndFileParserTest {
         assertTrue(preview.warning.orEmpty().contains("500"))
     }
 
+    @Test fun parsesExtInfWithAttributes() {
+        val raw = """
+            #EXTM3U
+            #EXTINF:180 tvg-id="42" group-title="Rock",Linkin Park - Numb
+            https://example.invalid/numb.mp3
+        """.trimIndent()
+        val preview = PlaylistTextAndFileParser.parse(raw)
+        assertEquals(1, preview.tracks.size)
+        assertEquals("Linkin Park", preview.tracks[0].artist)
+        assertEquals("Numb", preview.tracks[0].title)
+        assertEquals(180_000L, preview.tracks[0].durationMs)
+    }
+
     @Test fun rejectsEmptyOrOversizedPayloads() {
         assertThrows(SourceFailure::class.java) { PlaylistTextAndFileParser.parse("just random text without track separators") }
         val oversized = "A — B\n".repeat(PlaylistTextAndFileParser.MAX_BYTES / 4)

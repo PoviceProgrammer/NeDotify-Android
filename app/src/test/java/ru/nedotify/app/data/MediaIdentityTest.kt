@@ -61,6 +61,16 @@ class MediaIdentityTest {
         assertEquals(mediaCacheKey("track",soundCloudFirst),streamingCacheKey("track",soundCloudFirst))
         assertNotEquals(streamingCacheKey("track",soundCloudFirst),streamingCacheKey("other",soundCloudFirst))
     }
+    @Test fun `exp param is stripped and remaining query params are sorted for known hosts`() {
+        val first = "https://playback.media-streaming.soundcloud.cloud/abc/track.m3u8?z=2&exp=100&a=1&Signature=old"
+        val second = "https://playback.media-streaming.soundcloud.cloud/abc/track.m3u8?a=1&exp=999&z=2&Signature=new"
+        assertEquals(mediaIdentity(first), mediaIdentity(second))
+        assertTrue(mediaIdentity(first).endsWith("?a=1&z=2"))
+        val vkFirst = "https://cs1.vkuseraudio.net/p/audio.mp3?foo=2&bar=1&exp=111&extra=x"
+        val vkSecond = "https://cs1.vkuseraudio.net/p/audio.mp3?bar=1&foo=2&exp=222&extra=y"
+        assertEquals(mediaIdentity(vkFirst), mediaIdentity(vkSecond))
+        assertTrue(mediaIdentity(vkFirst).endsWith("?bar=1&foo=2"))
+    }
     @Test fun `the unnormalised identity is still readable for the packages of the old format`() {
         // The old format kept the signature: that is why a package of it is
         // only found under the URL of the attempt that downloaded it.

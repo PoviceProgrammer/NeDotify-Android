@@ -5,9 +5,18 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal enum class PlaylistPlatform(val label: String, val importEnabled: Boolean = true) {
     VK("VK Музыка"), SPOTIFY("Spotify"), YOUTUBE("YouTube Music"),
@@ -73,13 +82,14 @@ internal sealed interface PlaylistLink {
     data class YouTube(val id: String) : PlaylistLink
     data class YouTubeVideo(val id: String) : PlaylistLink
     data class Spotify(val id: String) : PlaylistLink
+    data class SpotifyShortLink(val url: HttpUrl) : PlaylistLink
     data class SoundCloud(val url: HttpUrl) : PlaylistLink
     data class Yandex(val path: String) : PlaylistLink
     data class Vk(val url: HttpUrl, val target: VkLinkTarget) : PlaylistLink
 
     val platform: PlaylistPlatform get() = when (this) {
         is YouTube, is YouTubeVideo -> PlaylistPlatform.YOUTUBE
-        is Spotify -> PlaylistPlatform.SPOTIFY
+        is Spotify, is SpotifyShortLink -> PlaylistPlatform.SPOTIFY
         is SoundCloud -> PlaylistPlatform.SOUNDCLOUD
         is Yandex -> PlaylistPlatform.YANDEX
         is Vk -> PlaylistPlatform.VK
@@ -87,11 +97,16 @@ internal sealed interface PlaylistLink {
 
     companion object {
         private val spotifyId = Regex("[A-Za-z0-9]{22}")
+        private val spotifyUser = Regex("[A-Za-z0-9._-]{1,128}")
+        private val spotifyLocaleSegment = Regex("intl-[a-zA-Z-]{2,12}")
+        private val spotifyShortHosts = setOf("spotify.link", "spoti.fi")
+        private val spotifyShortSegment = Regex("[A-Za-z0-9_-]{1,128}")
         private val youtubeId = Regex("[A-Za-z0-9_-]{2,128}")
         private val videoId = Regex("[A-Za-z0-9_-]{11}")
         private val youtubeHosts = setOf("youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com")
         private val soundCloudHosts = setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com")
         private val soundCloudSegment = Regex("[A-Za-z0-9_-]{1,200}")
+        private val soundCloudSetSegment = Regex("[A-Za-z0-9_:-]{1,200}")
         private val vkId = Regex("-?[0-9]{1,20}_[0-9]{1,20}(?:_[A-Za-z0-9_-]{1,80})?")
         private val vkHosts = setOf("vk.com", "m.vk.com", "www.vk.com", "vk.ru", "m.vk.ru", "www.vk.ru", "music.vk.com")
         private val vkShortSlug = Regex("[A-Za-z0-9_-]{1,64}")
@@ -105,6 +120,14 @@ internal sealed interface PlaylistLink {
             if (value.length > 1_000 || value.any(Char::isISOControl)) invalid()
             if (value.startsWith("spotify:playlist:")) {
                 return Spotify(value.removePrefix("spotify:playlist:").takeIf(spotifyId::matches) ?: invalid())
+            }
+            if (value.startsWith("spotify:user:")) {
+                val segments = value.split(':')
+                if (segments.size != 5 || segments[0] != "spotify" || segments[1] != "user" ||
+                    segments[3] != "playlist" || !spotifyUser.matches(segments[2]) || !spotifyId.matches(segments[4])) {
+                    invalid()
+                }
+                return Spotify(segments[4])
             }
             val url = value.toHttpUrlOrNull() ?: invalid()
             if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) invalid()
@@ -123,40 +146,66 @@ internal sealed interface PlaylistLink {
                 }
                 url.host in youtubeHosts && parts.singleOrNull() in setOf("watch", "playlist") ->
                     youtube(url, url.queryParameter("v").takeIf { parts.single() == "watch" })
+                url.host in youtubeHosts && parts.size == 2 && parts[0] == "shorts" && videoId.matches(parts[1]) ->
+                    YouTubeVideo(parts[1])
                 url.host == "youtu.be" && parts.singleOrNull()?.matches(videoId) == true ->
                     youtube(url, parts.single())
                 url.host == "open.spotify.com" -> {
-                    val path = if (parts.firstOrNull()?.matches(Regex("intl-[a-zA-Z-]{2,12}")) == true) parts.drop(1) else parts
-                    if (path.size != 2 || path[0] != "playlist" || !spotifyId.matches(path[1])) invalid()
-                    Spotify(path[1])
+                    val path = if (parts.firstOrNull()?.matches(spotifyLocaleSegment) == true) parts.drop(1) else parts
+                    when {
+                        path.size == 2 && path[0] == "playlist" && spotifyId.matches(path[1]) -> Spotify(path[1])
+                        path.size == 3 && path[0] == "embed" && path[1] == "playlist" && spotifyId.matches(path[2]) -> Spotify(path[2])
+                        path.size == 4 && path[0] == "user" && path[2] == "playlist" &&
+                            spotifyUser.matches(path[1]) && spotifyId.matches(path[3]) -> Spotify(path[3])
+                        else -> invalid()
+                    }
                 }
+                url.host in spotifyShortHosts && parts.size in 1..4 && parts.all(spotifyShortSegment::matches) ->
+                    SpotifyShortLink(url.newBuilder().query(null).fragment(null).build())
                 url.host == "on.soundcloud.com" && parts.isNotEmpty() && parts.all(soundCloudSegment::matches) ->
                     SoundCloud(url.newBuilder().query(null).fragment(null).build())
                 url.host in soundCloudHosts && parts.size == 3 && parts[1] == "sets" &&
-                    parts.all(soundCloudSegment::matches) ->
+                    soundCloudSegment.matches(parts[0]) && soundCloudSetSegment.matches(parts[2]) ->
                     SoundCloud(url.newBuilder().host("soundcloud.com").query(null).fragment(null).build())
                 else -> invalid()
             }
         }
 
         private fun parseVkLink(url: HttpUrl, parts: List<String>): Vk {
-            if (parts.size == 1 && parts[0].startsWith("audios")) {
+            val queryPlaylistId = extractVkQueryPlaylistId(url)
+            if (queryPlaylistId == null && parts.size == 1 && parts[0].startsWith("audios")) {
                 val owner = parts[0].removePrefix("audios").takeIf(vkOwnerId::matches) ?: invalid()
                 val canonical = url.newBuilder().encodedPath("/audios$owner").query(null).fragment(null).build()
                 return Vk(canonical, VkLinkTarget.ProfileAudios(owner, canonical))
             }
             var isAlbum = false
-            val rawId = when {
+            val baseAndPathHash = when {
                 parts.size == 3 && parts[0] == "music" && parts[1] in setOf("playlist", "album") -> {
                     isAlbum = parts[1] == "album"
-                    parts[2]
+                    parts[2] to null
+                }
+                parts.size == 4 && parts[0] == "music" && parts[1] in setOf("playlist", "album") -> {
+                    isAlbum = parts[1] == "album"
+                    val hash = parts[3].takeIf(vkAccessHash::matches) ?: invalid()
+                    parts[2] to hash
                 }
                 parts.size == 2 && parts[0] in setOf("playlist", "album") -> {
                     isAlbum = parts[0] == "album"
-                    parts[1]
+                    parts[1] to null
                 }
-                else -> extractVkQueryPlaylistId(url)
-            }?.takeIf(vkId::matches) ?: invalid()
+                parts.size == 3 && parts[0] in setOf("playlist", "album") -> {
+                    isAlbum = parts[0] == "album"
+                    val hash = parts[2].takeIf(vkAccessHash::matches) ?: invalid()
+                    parts[1] to hash
+                }
+                else -> queryPlaylistId?.let { it to null }
+            }
+            val (baseId, pathHash) = baseAndPathHash ?: invalid()
+            val queryHash = url.queryParameter("access_hash")?.takeIf(vkAccessHash::matches)
+            val extraHash = pathHash ?: queryHash
+            val baseSegments = baseId.split('_')
+            val rawId = (if (baseSegments.size == 2 && extraHash != null) "${baseId}_$extraHash" else baseId)
+                .takeIf(vkId::matches) ?: invalid()
             val segments = rawId.split('_', limit = 3)
             val ownerId = segments[0]
             val playlistId = segments[1]
@@ -182,7 +231,16 @@ internal sealed interface PlaylistLink {
         }
 
         private fun youtube(url: HttpUrl, video: String?): PlaylistLink {
-            url.queryParameter("list")?.let { return YouTube(it.takeIf(youtubeId::matches) ?: invalid()) }
+            val list = url.queryParameter("list")?.takeIf(String::isNotBlank)
+            if (list != null) {
+                if (list.startsWith("RD", ignoreCase = true)) {
+                    val candidate = video?.takeIf(videoId::matches)
+                        ?: list.removePrefix("RDAMVM").takeIf { list.startsWith("RDAMVM") && videoId.matches(it) }
+                        ?: invalid()
+                    return YouTubeVideo(candidate)
+                }
+                return YouTube(list.takeIf(youtubeId::matches) ?: invalid())
+            }
             return YouTubeVideo(video?.takeIf(videoId::matches) ?: invalid())
         }
 
@@ -203,6 +261,19 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
             }
             return deezerPreview(shared, onExtracted)
         }
+        deezerShortLinkUrl(shared)?.let { shortUrl ->
+            if (platform != null && platform != PlaylistPlatform.DEEZER) {
+                throw SourceFailure("Ссылка относится к платформе ${PlaylistPlatform.DEEZER.label}")
+            }
+            if (repository.preferences.appearance.first().offline) {
+                throw SourceFailure("Для проверки ссылки отключите офлайн-режим")
+            }
+            val resolved = resolveDeezerShortLink(shortUrl)
+            return deezerPreview(resolved, onExtracted)
+        }
+        if (platform == PlaylistPlatform.DEEZER && validExtraTrackId("deezer", shared)) {
+            return deezerPreview(shared, onExtracted)
+        }
         val link = PlaylistLink.parse(shared)
         if (!link.platform.importEnabled) throw SourceFailure("Импорт из этой платформы временно недоступен")
         if (platform != null && link.platform != platform) throw SourceFailure("Ссылка относится к платформе ${link.platform.label}")
@@ -217,6 +288,7 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
             is PlaylistLink.YouTubeVideo -> repository.youtube.singleVideoPlaylist(link.id)
             is PlaylistLink.SoundCloud -> repository.soundCloud.playlist(resolveSoundCloud(link).toString(), report)
             is PlaylistLink.Spotify -> spotify(link.id, report)
+            is PlaylistLink.SpotifyShortLink -> spotify(resolveSpotifyShortLink(link.url), report)
             is PlaylistLink.Yandex -> yandex(link.path, report)
             is PlaylistLink.Vk -> repository.vk.playlistPreview(link.target, report)
         }.also { report(it.tracks.size) }
@@ -251,6 +323,23 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
         throw SourceFailure("Слишком много перенаправлений SoundCloud")
     }
 
+    private suspend fun resolveDeezerShortLink(start: HttpUrl): String =
+        resolveDeezerShortLinkUrl(repository.network, start)
+
+    private suspend fun resolveSpotifyShortLink(url: HttpUrl): String =
+        resolveSpotifyShortLinkId(repository.network, url)
+
+    private val spotifyEmbedHttp by lazy {
+        repository.network.http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .build()
+    }
+
+    private suspend fun getSpotifyEmbed(id: String): String =
+        fetchSpotifyEmbedHtml(spotifyEmbedHttp, id)
+
     private suspend fun spotify(id: String, onExtracted: (Int) -> Unit): ParsedPlaylistPreview {
         repository.providers.initialize()
         if (repository.providers.status.value.spotifyConnected) {
@@ -272,7 +361,7 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
                 // The public endpoint can still be available if the account API is unreachable.
             }
         }
-        val html = try { repository.network.getWithoutRedirects("https://open.spotify.com/embed/playlist/$id", 4 * 1024 * 1024) }
+        val html = try { getSpotifyEmbed(id) }
         catch (error: SourceFailure) { throw spotifyFailure(error) }
         return parseSpotifyEmbed(html, onExtracted)
     }
@@ -317,6 +406,165 @@ internal class PlaylistLinkImporter(private val repository: LibraryRepository) {
     }
 }
 
+private val deezerShortSlug = Regex("[A-Za-z0-9_-]{1,128}")
+
+/** Accepts https://link.deezer.com/s/{slug} (strictly HTTPS on port 443, no credentials). */
+internal suspend fun resolveDeezerShortLinkUrl(network: MusicNetwork, start: HttpUrl): String {
+    var current = start
+    repeat(4) {
+        val location = network.redirectLocation(current)
+            ?: throw SourceFailure("Короткая ссылка Deezer недоступна")
+        val next = current.resolve(location)
+            ?: throw SourceFailure("Короткая ссылка Deezer не ведёт на плейлист")
+        if (!next.isHttps || next.port != 443 || next.username.isNotEmpty() || next.password.isNotEmpty()) {
+            throw SourceFailure("Короткая ссылка Deezer не ведёт на доступный плейлист. Скопируйте полную ссылку.")
+        }
+        if (next.host in setOf("deezer.com", "www.deezer.com")) {
+            if (deezerPlaylistIdFromUrl(next.toString()) != null) return next.toString()
+            throw SourceFailure("Короткая ссылка Deezer не ведёт на плейлист")
+        }
+        if (next.host != "link.deezer.com") {
+            throw SourceFailure("Короткая ссылка Deezer не ведёт на доступный плейлист. Скопируйте полную ссылку.")
+        }
+        current = next
+    }
+    throw SourceFailure("Слишком много перенаправлений Deezer")
+}
+
+internal suspend fun resolveSpotifyShortLinkId(network: MusicNetwork, url: HttpUrl): String {
+    var current = url
+    repeat(4) {
+        val location = network.redirectLocation(current)
+            ?: throw SourceFailure("Короткая ссылка Spotify недоступна")
+        val next = current.resolve(location)
+            ?: throw SourceFailure("Короткая ссылка Spotify не ведёт на плейлист")
+        if (!next.isHttps || next.port != 443 || next.username.isNotEmpty() || next.password.isNotEmpty()) {
+            throw SourceFailure("Короткая ссылка Spotify не ведёт на доступный плейлист. Скопируйте полную ссылку.")
+        }
+        if (next.host == "open.spotify.com") {
+            val parsed = try {
+                PlaylistLink.parse(next.toString()) as? PlaylistLink.Spotify
+            } catch (_: SourceFailure) {
+                null
+            }
+            if (parsed != null) return parsed.id
+            throw SourceFailure("Короткая ссылка Spotify не ведёт на плейлист")
+        } else if (next.host in setOf("spotify.link", "spoti.fi")) {
+            current = next
+        } else {
+            throw SourceFailure("Короткая ссылка Spotify не ведёт на доступный плейлист. Скопируйте полную ссылку.")
+        }
+    }
+    throw SourceFailure("Слишком много перенаправлений Spotify")
+}
+
+private val spotifyEmbedPlaylistId = Regex("[A-Za-z0-9]{22}")
+private val spotifyEmbedLocaleSegment = Regex("intl-[a-zA-Z-]{2,12}")
+
+private sealed interface SpotifyEmbedStep {
+    data class Body(val html: String) : SpotifyEmbedStep
+    data class Redirect(val url: HttpUrl) : SpotifyEmbedStep
+}
+
+private fun isAllowedSpotifyEmbedUrl(url: HttpUrl): Boolean {
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+    if (url.host != "open.spotify.com") return false
+    val parts = url.pathSegments.filter(String::isNotEmpty)
+    val path = if (parts.firstOrNull()?.matches(spotifyEmbedLocaleSegment) == true) parts.drop(1) else parts
+    return path.size == 3 && path[0] == "embed" && path[1] == "playlist" && path[2].matches(spotifyEmbedPlaylistId)
+}
+
+internal suspend fun fetchSpotifyEmbedHtml(http: OkHttpClient, id: String): String {
+    if (!spotifyEmbedPlaylistId.matches(id)) throw SourceFailure("Неверная ссылка плейлиста Spotify")
+    val embedHttp = if (!http.followRedirects && !http.followSslRedirects && http.cookieJar === CookieJar.NO_COOKIES) {
+        http
+    } else {
+        http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .build()
+    }
+    var current = "https://open.spotify.com/embed/playlist/$id".toHttpUrlOrNull()
+        ?: throw SourceFailure("Неверная ссылка плейлиста Spotify")
+    val maxBytes = 4 * 1024 * 1024
+    repeat(4) { hop ->
+        val request = Request.Builder()
+            .url(current)
+            .header("User-Agent", MediaUrlPolicy.USER_AGENT)
+            .build()
+        val step = suspendCancellableCoroutine<SpotifyEmbedStep> { continuation ->
+            val call = embedHttp.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            if (e is SourceFailure) e else SourceConnectionFailure("Spotify недоступен. Проверьте подключение и повторите", e)
+                        )
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { res ->
+                            if (res.isRedirect) {
+                                val location = res.header("Location")
+                                    ?: throw SourceFailure("Источник ответил HTTP ${res.code}", res.code, res.retryAfterHeader())
+                                if (hop >= 3) {
+                                    throw SourceFailure("Источник ответил HTTP ${res.code}", res.code, res.retryAfterHeader())
+                                }
+                                val next = current.resolve(location)
+                                    ?: throw SourceFailure("Источник ответил HTTP ${res.code}", res.code, res.retryAfterHeader())
+                                if (!isAllowedSpotifyEmbedUrl(next)) {
+                                    throw SourceFailure("Источник ответил HTTP ${res.code}", res.code, res.retryAfterHeader())
+                                }
+                                SpotifyEmbedStep.Redirect(next)
+                            } else {
+                                if (!res.isSuccessful) {
+                                    throw SourceFailure("Источник ответил HTTP ${res.code}", res.code, res.retryAfterHeader())
+                                }
+                                val body = res.body ?: throw SourceFailure("Источник вернул пустой ответ")
+                                if (body.contentLength() > maxBytes) throw SourceFailure("Ответ источника слишком большой")
+                                val bytes = java.io.ByteArrayOutputStream()
+                                body.byteStream().use { input ->
+                                    val buffer = ByteArray(8192)
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        if (bytes.size().toLong() + count > maxBytes) throw SourceFailure("Ответ источника слишком большой")
+                                        bytes.write(buffer, 0, count)
+                                    }
+                                }
+                                SpotifyEmbedStep.Body(bytes.toString(Charsets.UTF_8.name()))
+                            }
+                        }
+                    }
+                    if (continuation.isActive) result.fold(continuation::resume, continuation::resumeWithException)
+                }
+            })
+        }
+        when (step) {
+            is SpotifyEmbedStep.Body -> return step.html
+            is SpotifyEmbedStep.Redirect -> current = step.url
+        }
+    }
+    throw SourceFailure("Не удалось открыть публичный плейлист. Подключите Spotify в Настройках.")
+}
+
+internal fun isDeezerShortLink(raw: String): Boolean = deezerShortLinkUrl(raw) != null
+
+private fun deezerShortLinkUrl(raw: String): HttpUrl? {
+    val value = raw.trim()
+    if (value.length > 1_000 || value.any(Char::isISOControl)) return null
+    val url = value.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    if (url.host != "link.deezer.com") return null
+    val parts = url.pathSegments.filter(String::isNotEmpty)
+    if (parts.size != 2 || parts[0] != "s" || !deezerShortSlug.matches(parts[1])) return null
+    return url.newBuilder().query(null).fragment(null).build()
+}
+
 /** Accepts https://www.deezer.com/playlist/{id} (optional locale segment, query/fragment ignored). */
 internal fun deezerPlaylistIdFromUrl(raw: String): String? {
     val value = raw.trim()
@@ -351,13 +599,13 @@ internal fun parseVkPlaylist(html: String, onExtracted: (Int) -> Unit = {}): Par
 internal fun parseVkTrackList(text: String, customTitle: String = "", defaultTitle: String = "Плейлист VK Музыки"): ParsedPlaylistPreview =
     PlaylistTextAndFileParser.parse(text, customTitle, defaultTitle)
 
-private fun spotifyFailure(error: SourceFailure): SourceFailure = SourceFailure(
+internal fun spotifyFailure(error: SourceFailure): SourceFailure = SourceFailure(
     when (error.httpCode) {
         404 -> "Плейлист Spotify не найден или удалён"
         401, 403 -> "Плейлист приватный или недоступен без входа в Spotify. Подключите Spotify в Настройках."
         429 -> "Spotify временно ограничил запросы. Попробуйте позже."
         else -> "Не удалось открыть публичный плейлист. Подключите Spotify в Настройках."
-    }, error.httpCode,
+    }, error.httpCode, error.retryAfter,
 )
 
 private val spotifyScript = Regex("""<script\b(?=[^>]*\bid=["']__NEXT_DATA__["'])[^>]*>(.*?)</script>""",
@@ -386,9 +634,10 @@ internal fun parseSpotifyEmbed(html: String, onExtracted: (Int) -> Unit = {}): P
     val total = listOf("totalCount", "trackCount", "total").maxOf { entity.optInt(it) }.takeIf { it > 0 }
         ?: entity.optJSONObject("tracks")?.optInt("total")?.takeIf { it > 0 }
     val owner = entity.optJSONObject("owner")
-    val cover = entity.optJSONArray("images")?.objects()?.firstOrNull()?.optText("url").orEmpty().takeIf {
-        it.toHttpUrlOrNull()?.isHttps == true
-    }.orEmpty()
+    val cover = listOfNotNull(
+        entity.optJSONArray("images")?.objects()?.firstOrNull()?.optText("url"),
+        entity.optJSONObject("coverArt")?.optJSONArray("sources")?.objects()?.firstOrNull()?.optText("url"),
+    ).firstOrNull { it.toHttpUrlOrNull()?.isHttps == true }.orEmpty()
     return playlistPreview("spotify", entity.optText("name").ifBlank { entity.optText("title") }, tracks, total, spotifyPublic = true,
         coverUrl = cover, author = owner?.optText("display_name")?.ifBlank { owner.optText("name") }.orEmpty())
 }

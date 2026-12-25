@@ -30,13 +30,26 @@ class DownloadCancellationTest {
         runCurrent();cancelled.cancelAndJoin()
         reads.acquire("a").close();existing.close()
     }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun `withRemoval times out on stuck reader and releases removal fence`() = kotlinx.coroutines.test.runTest {
+        val reads = OfflineReadLeases()
+        val stuck = reads.acquire("a")
+        val error = runCatching { reads.withRemoval("a", timeoutMs = 1_000L) { fail("must not delete") } }.exceptionOrNull()
+        assertTrue("Expected OfflineReadLeaseTimeoutException, got $error", error is OfflineReadLeaseTimeoutException)
+        stuck.close()
+        // Removal flag must be cleared so both new readers and retries succeed.
+        reads.acquire("a").close()
+        var deleted = false
+        reads.withRemoval("a", timeoutMs = 1_000L) { deleted = true }
+        assertTrue(deleted)
+    }
     @Test fun waitingForOneTrackCannotBlockCommandsForAnotherTrack()=kotlinx.coroutines.test.runTest {
         val locks=DownloadCommandLocks()
         val entered=CompletableDeferred<Unit>();val release=CompletableDeferred<Unit>()
-        val removing=async {locks.forTrack("a").withLock {entered.complete(Unit);release.await()}}
+        val removing=async {locks.withLock("a") {entered.complete(Unit);release.await()}}
         entered.await()
-        val sameTrack=async {locks.forTrack("a").withLock {}}
-        val otherTrack=async {locks.forTrack("b").withLock {"paused"}}
+        val sameTrack=async {locks.withLock("a") {}}
+        val otherTrack=async {locks.withLock("b") {"paused"}}
         assertEquals("paused",otherTrack.await());assertFalse(sameTrack.isCompleted)
         release.complete(Unit);removing.await();sameTrack.await()
     }

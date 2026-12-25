@@ -129,7 +129,7 @@ class DiscoveryEngine internal constructor(
         loadCandidates = { now -> repository.dao.allDiscoveryCandidates(now) },
         loadBoundedCandidates = { now -> repository.dao.discoveryCandidates(now) },
         isOffline = { repository.preferences.appearance.first().offline },
-        gateway = RepositoryDiscoveryGateway(repository),
+        gateway = RepositoryDiscoveryGateway(repository, repository.searchProviderBudget),
         favoriteArtists = { repository.preferences.favoriteArtists.first() },
         shelfCache = HomeShelfCache(java.io.File(repository.context.cacheDir, "home-recommendations-v1.json")),
         hasTaste = { repository.dao.observeHomeTasteAvailable().first() },

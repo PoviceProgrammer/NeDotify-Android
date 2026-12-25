@@ -1,10 +1,17 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.nedotify.app.downloads.InvalidDownloadedAudio
 import ru.nedotify.app.downloads.DownloadOriginCooldown
+import ru.nedotify.app.downloads.MeteredNetworkDeferredException
+import ru.nedotify.app.downloads.canTrySameRecordingFormat
 import ru.nedotify.app.downloads.downloadRetry
 import ru.nedotify.app.downloads.mediaResponseStatus
 
@@ -33,6 +40,8 @@ internal class StreamResolutionCoordinator(
     private val downloadCooldown: DownloadOriginCooldown = DownloadOriginCooldown(),
     private val invalidateVkDownloadStream: (String) -> Unit = {},
     private val refreshSoundCloudRendition: (suspend (Track, SoundCloudRendition, String) -> ResolvedStream)? = null,
+    private val resolveYouTubeCandidates: (suspend (track: Track, quality: String, excludedIdentities: Set<String>) -> List<ResolvedStream>)? = null,
+    private val isNetworkConnected: () -> Boolean = { true },
 ) {
     suspend fun resolveRemote(
         track: Track,
@@ -52,6 +61,10 @@ internal class StreamResolutionCoordinator(
             throw SourceFailure("Аккаунт изменился. Повторите воспроизведение")
         }
         val result = onlineSource(isOffline) {
+            if (track.source == "youtube") {
+                return@onlineSource resolveYouTubePlayback(track, quality, budgetMillis, deadlineMessage,
+                    rememberFallback, failedSource, allowedAudioSources, acceptStream, preferredCandidates, onVerifiedFallback)
+            }
             val cascade = cascadeFactory(budgetMillis)
             cascade.resolve(
                 playbackResolutionAttempts(
@@ -73,6 +86,85 @@ internal class StreamResolutionCoordinator(
         return result
     }
 
+    private data class PlaybackCandidate(val stream: ResolvedStream, val recording: Track?)
+
+    /** The original gets a bounded head start in selection; every provider starts its work immediately. */
+    private suspend fun resolveYouTubePlayback(
+        track: Track,
+        quality: String,
+        budget: Long,
+        message: String,
+        rememberFallback: Boolean,
+        failedSource: String?,
+        allowedAudioSources: Set<String>?,
+        acceptStream: (suspend (ResolvedStream) -> Boolean)?,
+        preferredCandidates: List<Track>,
+        onVerifiedFallback: (Track) -> Unit,
+    ): ResolvedStream = coroutineScope {
+        val admitted = ResolutionIdentity.admittedInOrder(track, preferredCandidates)
+        val sources = DownloadAndPlaybackPolicy.orderedSources("youtube")
+            .filter { allowedAudioSources == null || it in allowedAudioSources }
+        val allJobs = sources.associateWith { source ->
+            async {
+                try {
+                    var recording: Track? = null
+                    val stream = if (source == "youtube") {
+                        resolveWith(track, source, quality, message, budget)
+                    } else {
+                        resolveMatchedRecording(track, source, quality, message, budget,
+                            rememberFallback = false, preferredCandidates = admitted.filter { it.source == source },
+                            onVerifiedFallback = { recording = it })
+                    }
+                    val accepted = stream?.takeIf { acceptStream == null || acceptStream(it) }
+                    Result.success(accepted?.let { PlaybackCandidate(it, recording) })
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Result.failure<PlaybackCandidate?>(failure)
+                }
+            }
+        }
+        val jobs = allJobs.toMutableMap()
+        var firstFailure: Throwable? = null
+        fun candidate(result: Result<PlaybackCandidate?>): PlaybackCandidate? {
+            result.exceptionOrNull()?.let { if (firstFailure == null) firstFailure = it }
+            return result.getOrNull()
+        }
+        suspend fun firstAvailable(): PlaybackCandidate? {
+            // A provider that failed during playback is held in reserve during recovery.
+            val retry = failedSource?.let(jobs::remove)
+            while (jobs.isNotEmpty()) {
+                val (source, result) = select<Pair<String, Result<PlaybackCandidate?>>> {
+                    jobs.forEach { (source, task) -> task.onAwait { source to it } }
+                }
+                jobs.remove(source)
+                candidate(result)?.let { return it }
+            }
+            return retry?.await()?.let(::candidate)
+        }
+        try {
+            val originalTask = jobs["youtube"]
+            val original = if (failedSource == null && originalTask != null) {
+                val result = withTimeoutOrNull(minOf(budget, YOUTUBE_PARALLEL_PLAYBACK_BUDGET_MS)) {
+                    originalTask.await()
+                }
+                result?.let {
+                    jobs.remove("youtube")
+                    candidate(it)
+                }
+            } else null
+            val chosen = original ?: firstAvailable()
+                ?: throw (firstFailure ?: SourceFailure("Подходящая версия трека не найдена в аудиоисточниках"))
+            chosen.recording?.let {
+                if (rememberFallback) rememberRecording(track, it) else onVerifiedFallback(it)
+            }
+            chosen.stream
+        } finally {
+            // Cancel even a reserved retry when another provider has won.
+            allJobs.values.forEach { it.cancel() }
+        }
+    }
+
     fun playbackResolutionAttempts(
         track: Track,
         quality: String,
@@ -86,6 +178,9 @@ internal class StreamResolutionCoordinator(
     ): List<suspend (Long) -> ResolvedStream?> {
         val route = DownloadAndPlaybackPolicy.route(track.source, DownloadAndPlaybackPolicy.Scenario.PLAYBACK, track.sourceId)
         val directSource = route.directSource
+        if (directSource == null && route.fallbackSources.isEmpty()) {
+            throw SourceFailure("Для этого источника воспроизведение недоступно")
+        }
         val admitted = ResolutionIdentity.admittedInOrder(
             track, preferredCandidates.filter { it.source in SearchPlaybackHints.audioSources },
         )
@@ -95,7 +190,7 @@ internal class StreamResolutionCoordinator(
         return buildList {
             for ((index, source) in sources.withIndex()) add { left ->
                 val attemptBudget = when {
-                    source == "youtube" && (source == directSource || index < sources.lastIndex) ->
+                    source == "youtube" && index < sources.lastIndex ->
                         minOf((left / 2).coerceAtLeast(1), YOUTUBE_PLAYBACK_BUDGET_MS)
                     source == directSource && source == "vk" -> minOf(left, VK_PLAYBACK_BUDGET_MS)
                     source == directSource && source == "yandex" -> minOf(left, YANDEX_PLAYBACK_BUDGET_MS)
@@ -231,7 +326,7 @@ internal class StreamResolutionCoordinator(
                 if (firstError == null) firstError = failure
                 continue
             }
-            val candidates = ResolutionIdentity.admittedInOrder(track, found.filterNot { it.id in seen }).take(3)
+            val candidates = ResolutionIdentity.admittedInOrder(track, found.filter { it.source == source && it.id !in seen }).take(3)
             for ((index, candidate) in candidates.withIndex()) {
                 seen += candidate.id
                 val attemptBudget = slice.remaining() / (candidates.size - index)
@@ -260,6 +355,8 @@ internal class StreamResolutionCoordinator(
         rememberFallback: Boolean,
         hasTransferProgress: () -> Boolean = { false },
         qualityOverride: String? = null,
+        beforeTransfer: suspend () -> Unit = {},
+        cleanupFailedFormat: suspend (ResolvedStream) -> Unit = {},
         transfer: suspend (ResolvedStream) -> Unit,
     ): ResolvedStream {
         if (!canDownloadTrack(track)) throw SourceFailure("Для этого трека загрузка недоступна")
@@ -271,6 +368,12 @@ internal class StreamResolutionCoordinator(
             canTryNext, downloadCooldown, now)
 
         var lastTransferStatus: Int? = null
+        var lastTransferError: Exception? = null
+        val failedYouTubeIdentities = mutableSetOf<String>()
+
+        fun isMeteredError(error: Throwable): Boolean =
+            generateSequence<Throwable>(error) { it.cause }.take(12).any { it is MeteredNetworkDeferredException }
+
         suspend fun invalidateRejectedStream(origin: String) {
             when (origin) {
                 "youtube" -> invalidateStream(key)
@@ -278,9 +381,16 @@ internal class StreamResolutionCoordinator(
             }
         }
 
-        suspend fun offer(origin: String, stream: ResolvedStream, warmYouTube: Boolean = false): Boolean {
+        suspend fun offer(
+            origin: String,
+            stream: ResolvedStream,
+            warmYouTube: Boolean = false,
+            allowSameRecordingIoFallback: Boolean = false,
+        ): Boolean {
             lastTransferStatus = null
+            lastTransferError = null
             if (stream.expiresAt != 0L && stream.expiresAt <= now() + EXPIRY_MARGIN_MS) {
+                lastTransferStatus = 401
                 invalidateRejectedStream(origin)
                 resolution.recordFailure(origin, MediaAccessFailure(401))
                 return false
@@ -290,15 +400,24 @@ internal class StreamResolutionCoordinator(
             if (scope != null && yandexScope() != scope) {
                 throw SourceFailure("Аккаунт изменился. Повторите воспроизведение")
             }
+            beforeTransfer()
             return resolution.transfer(origin, stream, acceptFailure = { error ->
-                canTryNext(error) || warmYouTube && !hasTransferProgress() &&
+                canTryNext(error) ||
+                    (allowSameRecordingIoFallback &&
+                        canTrySameRecordingFormat(error, hasTransferProgress(), isNetworkConnected())) ||
+                    track.source == "youtube" && origin == "youtube" &&
+                    downloadRetry(error, 0, mediaResponseStatus(error)) ||
+                    warmYouTube && !hasTransferProgress() &&
                     mediaResponseStatus(error) == null && downloadRetry(error, 0, null)
             }) { candidate ->
                 try {
                     transfer(candidate)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (metered: MeteredNetworkDeferredException) {
+                    throw metered
                 } catch (error: Exception) {
+                    lastTransferError = error
                     lastTransferStatus = mediaResponseStatus(error)
                     if (isCacheInvalidatingError(error) || warmYouTube && !hasTransferProgress() &&
                         lastTransferStatus != 429 && downloadRetry(error, 0, lastTransferStatus)) {
@@ -315,24 +434,239 @@ internal class StreamResolutionCoordinator(
             origin: String,
             stream: ResolvedStream,
             warmYouTube: Boolean = false,
+            refreshBeforeProgress: Boolean = false,
+            allowSameRecordingIoFallback: Boolean = false,
             refresh: suspend () -> ResolvedStream?,
         ): ResolvedStream? {
             var failure: Exception? = null
             try {
-                if (offer(origin, stream, warmYouTube)) return stream
+                if (offer(origin, stream, warmYouTube, allowSameRecordingIoFallback)) return stream
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (mediaResponseStatus(error) !in setOf(401, 403) || !hasTransferProgress()) throw error
+                if (isMeteredError(error)) throw error
+                if (mediaResponseStatus(error) !in setOf(401, 403) ||
+                    (!refreshBeforeProgress && !hasTransferProgress())) throw error
                 failure = error
             }
-            if (lastTransferStatus in setOf(401, 403) && hasTransferProgress()) {
+            if (lastTransferStatus in setOf(401, 403) && (refreshBeforeProgress || hasTransferProgress())) {
                 val refreshed = refresh()
-                if (refreshed != null && offer(origin, refreshed)) return refreshed
+                if (refreshed != null && offer(origin, refreshed, allowSameRecordingIoFallback = allowSameRecordingIoFallback)) {
+                    return refreshed
+                }
             }
             if (resolution.isDelayed(origin)) return null
             failure?.let { throw it }
             return null
+        }
+
+        suspend fun resolveYouTubeList(
+            recording: Track,
+            limit: Long,
+            expectedDurationMs: Long,
+            excluded: Set<String>,
+        ): List<ResolvedStream>? {
+            val candidatesFn = resolveYouTubeCandidates
+            if (candidatesFn == null) {
+                val single = resolution.resolve("youtube", limit) {
+                    resolveWith(recording, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, limit, expectedDurationMs)
+                } ?: return null
+                return listOf(single)
+            }
+            return resolution.resolve("youtube", limit) {
+                val effectiveTrack = if (expectedDurationMs > 0 && recording.durationMs <= 0) {
+                    recording.copy(durationMs = expectedDurationMs)
+                } else recording
+                candidatesFn(effectiveTrack, quality, excluded).also { streams ->
+                    streams.forEach { MediaUrlPolicy.requireAccepted("youtube", it.url) }
+                }
+            }
+        }
+
+        suspend fun tryYouTubeCandidates(
+            recording: Track,
+            initialCandidates: List<ResolvedStream>,
+            expectedDurationMs: Long,
+            excluded: MutableSet<String>,
+            reserveForLater: Long,
+            prioritizeIdentity: String? = null,
+            alreadyRefreshed: Boolean = false,
+            initialAttempted: Int = 0,
+            initialIoSwitches: Int = 0,
+        ): ResolvedStream? {
+            val orderedInitial = if (prioritizeIdentity != null) {
+                initialCandidates.sortedBy { if (mediaIdentity(it.url) == prioritizeIdentity) 0 else 1 }
+            } else initialCandidates
+            val queue = ArrayDeque(orderedInitial.filterNot { mediaIdentity(it.url) in excluded })
+            var didRefresh = alreadyRefreshed
+            var ioSwitches = initialIoSwitches
+            var attempted = initialAttempted
+            var lastIoFailure: Exception? = null
+            var hadCrossRecordingFailure = false
+            val seenAttempted = mutableSetOf<String>()
+
+            while (queue.isNotEmpty() && attempted < MAX_YOUTUBE_FORMAT_ATTEMPTS) {
+                if (resolution.isDelayed("youtube")) return null
+                val candidate = queue.removeFirst()
+                val identity = mediaIdentity(candidate.url)
+                if (identity in excluded || !seenAttempted.add(identity)) continue
+                attempted++
+                val hasMoreInQueue = queue.any { mediaIdentity(it.url) !in excluded && mediaIdentity(it.url) !in seenAttempted }
+                val canSwitchOnIo = hasMoreInQueue && ioSwitches < MAX_SAME_RECORDING_IO_FALLBACKS && isNetworkConnected()
+
+                val transferred = try {
+                    offer("youtube", candidate, allowSameRecordingIoFallback = canSwitchOnIo)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (isMeteredError(error)) throw error
+                    if (mediaResponseStatus(error) !in setOf(401, 403)) throw error
+                    false
+                }
+                if (transferred) return candidate
+                if (resolution.isDelayed("youtube")) return null
+
+                val status = lastTransferStatus
+                val error = lastTransferError
+                val progressed = hasTransferProgress()
+                val pureIoFailure = error != null && status == null && canTrySameRecordingFormat(error, progressed, isNetworkConnected())
+
+                if (status in setOf(401, 403)) {
+                    // Preserve partial bytes only for a single same-format refresh.
+                    if (progressed && !didRefresh) {
+                        didRefresh = true
+                        val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
+                        val refreshed = resolveYouTubeList(recording, retryLimit, expectedDurationMs, excluded).orEmpty()
+                        val sameRefreshed = refreshed.firstOrNull { mediaIdentity(it.url) == identity }
+                        if (sameRefreshed != null) {
+                            val resumeHasMore = refreshed.any {
+                                val id = mediaIdentity(it.url)
+                                id != identity && id !in excluded
+                            } || queue.any { mediaIdentity(it.url) !in excluded }
+                            val resumed = try {
+                                offer("youtube", sameRefreshed, allowSameRecordingIoFallback = resumeHasMore && ioSwitches < MAX_SAME_RECORDING_IO_FALLBACKS && isNetworkConnected())
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                if (isMeteredError(error)) throw error
+                                if (mediaResponseStatus(error) !in setOf(401, 403)) throw error
+                                false
+                            }
+                            if (resumed) return sameRefreshed
+                            if (resolution.isDelayed("youtube")) return null
+                        }
+                        excluded += identity
+                        val remainingFromRefresh = refreshed.filterNot {
+                            val id = mediaIdentity(it.url)
+                            id in excluded || id in seenAttempted
+                        }
+                        remainingFromRefresh.forEach { queue.addLast(it) }
+                        val switchingToAnother = queue.isNotEmpty()
+                        val resumeStatus = lastTransferStatus
+                        val resumeError = lastTransferError
+                        if (switchingToAnother || resumeStatus in setOf(401, 403, 404, 410)) {
+                            cleanupFailedFormat(candidate)
+                        }
+                        if (resumeStatus == null && resumeError != null) {
+                            lastIoFailure = resumeError
+                        } else if (resumeStatus != null) {
+                            hadCrossRecordingFailure = true
+                        }
+                        continue
+                    }
+                    if (!hasMoreInQueue && !didRefresh && orderedInitial.size == 1 && !progressed) {
+                        didRefresh = true
+                        val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
+                        val refreshed = resolveYouTubeList(recording, retryLimit, expectedDurationMs, emptySet()).orEmpty()
+                        val sameRefreshed = refreshed.firstOrNull { mediaIdentity(it.url) == identity }
+                        if (sameRefreshed != null) {
+                            val ok = offer("youtube", sameRefreshed)
+                            if (ok) return sameRefreshed
+                            if (resolution.isDelayed("youtube")) return null
+                        }
+                        excluded += identity
+                        cleanupFailedFormat(candidate)
+                        refreshed.filterNot {
+                            val id = mediaIdentity(it.url)
+                            id in excluded || id in seenAttempted
+                        }.forEach { queue.addLast(it) }
+                        hadCrossRecordingFailure = true
+                        continue
+                    }
+                    excluded += identity
+                    if (hasMoreInQueue || error != null) cleanupFailedFormat(candidate)
+                    hadCrossRecordingFailure = true
+                } else if (pureIoFailure && hasMoreInQueue) {
+                    ioSwitches++
+                    lastIoFailure = error
+                    excluded += identity
+                    cleanupFailedFormat(candidate)
+                } else {
+                    excluded += identity
+                    if (!progressed) cleanupFailedFormat(candidate)
+                    if (error != null && status == null && !progressed &&
+                        (!isNetworkConnected() || canTrySameRecordingFormat(error, false, isNetworkConnected()))
+                    ) {
+                        lastIoFailure = error
+                    } else {
+                        hadCrossRecordingFailure = true
+                    }
+                }
+            }
+
+            if (queue.isEmpty() && !didRefresh && attempted < MAX_YOUTUBE_FORMAT_ATTEMPTS &&
+                !resolution.isDelayed("youtube") && isNetworkConnected() &&
+                resolveYouTubeCandidates != null && excluded.isNotEmpty() && !hadCrossRecordingFailure
+            ) {
+                val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
+                val extra = resolveYouTubeList(recording, retryLimit, expectedDurationMs, excluded).orEmpty()
+                if (extra.isNotEmpty()) {
+                    return tryYouTubeCandidates(
+                        recording = recording,
+                        initialCandidates = extra,
+                        expectedDurationMs = expectedDurationMs,
+                        excluded = excluded,
+                        reserveForLater = reserveForLater,
+                        alreadyRefreshed = true,
+                        initialAttempted = attempted,
+                        initialIoSwitches = ioSwitches,
+                    )
+                }
+            }
+
+            if (lastIoFailure != null && !hadCrossRecordingFailure && !resolution.isDelayed("youtube")) {
+                throw lastIoFailure
+            }
+            return null
+        }
+
+        suspend fun tryYouTubeRecording(
+            recording: Track,
+            budgetLimit: Long,
+            expectedDurationMs: Long = 0L,
+            reserveForLater: Long = 0L,
+            excluded: MutableSet<String> = failedYouTubeIdentities,
+        ): ResolvedStream? {
+            if (resolveYouTubeCandidates == null) {
+                val stream = resolution.resolve("youtube", budgetLimit) {
+                    resolveWith(recording, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, budgetLimit, expectedDurationMs)
+                } ?: return null
+                return offerRefreshing("youtube", stream, refreshBeforeProgress = track.source == "youtube") {
+                    val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
+                    resolution.resolve("youtube", retryLimit) {
+                        resolveWith(recording, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, retryLimit, expectedDurationMs)
+                    }
+                }
+            }
+            val initial = resolveYouTubeList(recording, budgetLimit, expectedDurationMs, excluded) ?: return null
+            if (initial.isEmpty()) return null
+            return tryYouTubeCandidates(
+                recording = recording,
+                initialCandidates = initial,
+                expectedDurationMs = expectedDurationMs,
+                excluded = excluded,
+                reserveForLater = reserveForLater,
+            )
         }
 
         suspend fun trySoundCloud(
@@ -346,17 +680,35 @@ internal class StreamResolutionCoordinator(
             val renditions = resolution.resolve("soundcloud", minOf(effectiveMetadataLimit, resolution.remaining(reserve))) {
                 resolveSoundCloudRenditions(recording, quality)
             } ?: return null
+            var ioFormatSwitches = 0
+            var lastUnrecoveredIoFailure: Exception? = null
+            var hadCrossRecordingEligibleFailure = false
             for ((index, rendition) in renditions.withIndex()) {
                 val limit = resolution.remaining(reserve) / (renditions.size - index)
                 val resolveLimit = if (soundCloudNeedsClientId()) SOUNDCLOUD_COLD_REQUEST_BUDGET_MS else SOUNDCLOUD_RENDITION_BUDGET_MS
                 val stream = resolution.resolve("soundcloud", minOf(resolveLimit, limit)) {
                     resolveSoundCloudRendition(rendition)
                 } ?: continue
-                offerRefreshing("soundcloud", stream) {
+                val hasNextRendition = index < renditions.lastIndex
+                val allowIoSwitch = hasNextRendition && ioFormatSwitches < MAX_SAME_RECORDING_IO_FALLBACKS && isNetworkConnected()
+                val accepted = offerRefreshing("soundcloud", stream, allowSameRecordingIoFallback = allowIoSwitch) {
                     resolution.resolve("soundcloud", minOf(SOUNDCLOUD_RENDITION_BUDGET_MS, resolution.remaining(reserve))) {
                         refreshSoundCloudRendition?.invoke(recording, rendition, quality) ?: resolveSoundCloudRendition(rendition)
                     }
-                }?.let { return it }
+                }
+                if (accepted != null) return accepted
+                if (resolution.isDelayed("soundcloud")) return null
+                val error = lastTransferError
+                val status = lastTransferStatus
+                if (error != null && status == null && canTrySameRecordingFormat(error, hasTransferProgress(), isNetworkConnected())) {
+                    ioFormatSwitches++
+                    lastUnrecoveredIoFailure = error
+                } else {
+                    hadCrossRecordingEligibleFailure = true
+                }
+            }
+            if (lastUnrecoveredIoFailure != null && !hadCrossRecordingEligibleFailure && !resolution.isDelayed("soundcloud")) {
+                throw lastUnrecoveredIoFailure
             }
             return null
         }
@@ -387,21 +739,97 @@ internal class StreamResolutionCoordinator(
             return null
         }
 
+        var refreshedCachedYouTube = false
         suspend fun tryCachedYouTube(): ResolvedStream? {
             val cached = freshStream(key)?.takeIf { MediaUrlPolicy.accepts("youtube", it.url) } ?: return null
-            return offerRefreshing("youtube", cached, warmYouTube = true) {
-                if (track.source != "youtube") null
-                else {
-                    val limit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
-                    resolution.resolve("youtube", limit) {
-                        resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, limit)
+            val cachedIdentity = mediaIdentity(cached.url)
+            var missingMapping = false
+            return try {
+                if (resolveYouTubeCandidates == null) {
+                    offerRefreshing("youtube", cached, warmYouTube = true) {
+                        val target = if (track.source == "youtube") {
+                            track
+                        } else {
+                            val previous = providerMappings(track.id).firstOrNull { it.source == "youtube" }?.candidate()
+                            ResolutionIdentity.admitted(track, listOfNotNull(previous))
+                        }
+                        if (target == null) {
+                            missingMapping = true
+                            null
+                        } else {
+                            refreshedCachedYouTube = true
+                            val limit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
+                            resolution.resolve("youtube", limit) {
+                                resolveWith(target, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, limit,
+                                    if (track.source == "youtube") 0L else track.durationMs)
+                            }
+                        }
                     }
+                } else {
+                    var failure: Exception? = null
+                    val succeeded = try {
+                        offer("youtube", cached, warmYouTube = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (isMeteredError(error)) throw error
+                        if (mediaResponseStatus(error) !in setOf(401, 403)) throw error
+                        failure = error
+                        false
+                    }
+                    if (succeeded) return cached
+                    if (lastTransferStatus in setOf(401, 403)) {
+                        val target = if (track.source == "youtube") {
+                            track
+                        } else {
+                            val previous = providerMappings(track.id).firstOrNull { it.source == "youtube" }?.candidate()
+                            ResolutionIdentity.admitted(track, listOfNotNull(previous))
+                        }
+                        if (target == null) {
+                            missingMapping = true
+                            if (failure != null) throw failure
+                            return null
+                        }
+                        refreshedCachedYouTube = true
+                        val expectedDuration = if (track.source == "youtube") 0L else track.durationMs
+                        val limit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
+                        val refreshedList = resolveYouTubeList(target, limit, expectedDuration, failedYouTubeIdentities).orEmpty()
+                        if (refreshedList.isNotEmpty()) {
+                            return tryYouTubeCandidates(
+                                recording = target,
+                                initialCandidates = refreshedList,
+                                expectedDurationMs = expectedDuration,
+                                excluded = failedYouTubeIdentities,
+                                reserveForLater = 0L,
+                                prioritizeIdentity = if (hasTransferProgress()) cachedIdentity else null,
+                                alreadyRefreshed = true,
+                            )
+                        }
+                    }
+                    if (resolution.isDelayed("youtube")) return null
+                    failure?.let { throw it }
+                    null
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (isMeteredError(error)) throw error
+                if (missingMapping && mediaResponseStatus(error) in setOf(401, 403)) null else throw error
             }
         }
 
-        suspend fun tryMatchedSource(source: String, reserveForLater: Long): ResolvedStream? {
+        suspend fun tryMatchedSource(source: String, reserveForLater: Long,
+            prefetchedSearch: Deferred<Result<List<Track>>>? = null): ResolvedStream? {
             suspend fun tryRecording(recording: Track, limit: Long): ResolvedStream? {
+                if (source == "youtube") {
+                    return tryYouTubeRecording(
+                        recording = recording,
+                        budgetLimit = limit,
+                        expectedDurationMs = track.durationMs,
+                        reserveForLater = reserveForLater,
+                        excluded = mutableSetOf(),
+                    )
+                }
                 val stream = resolution.resolve(source, limit) {
                     resolveWith(recording, source, quality, DOWNLOAD_DEADLINE_MESSAGE, limit, track.durationMs)
                 } ?: return null
@@ -419,10 +847,16 @@ internal class StreamResolutionCoordinator(
                 seen += remembered.id
                 val rejectedBefore = resolution.rejectedTransfers
                 val matchedStream = if (source == "soundcloud") {
+                    val scCold = soundCloudNeedsClientId()
+                    val rememberedBudget = if (scCold) {
+                        maxOf(REMEMBERED_DOWNLOAD_BUDGET_MS, SOUNDCLOUD_COLD_REQUEST_BUDGET_MS + SOUNDCLOUD_RENDITION_BUDGET_MS)
+                    } else {
+                        REMEMBERED_DOWNLOAD_BUDGET_MS
+                    }
                     trySoundCloud(
                         remembered,
-                        reserve = maxOf(reserveForLater, resolution.remaining() - REMEMBERED_DOWNLOAD_BUDGET_MS),
-                        metadataLimit = SOUNDCLOUD_RENDITION_BUDGET_MS,
+                        reserve = maxOf(reserveForLater, resolution.remaining() - rememberedBudget),
+                        metadataLimit = if (scCold) SOUNDCLOUD_COLD_REQUEST_BUDGET_MS else SOUNDCLOUD_RENDITION_BUDGET_MS,
                     )
                 } else {
                     val limit = minOf(REMEMBERED_DOWNLOAD_BUDGET_MS, resolution.remaining(reserveForLater))
@@ -436,15 +870,18 @@ internal class StreamResolutionCoordinator(
             val queries = if (source == "soundcloud") recordingQueries(track).take(2) else recordingQueries(track).take(1)
             for ((index, query) in queries.withIndex()) {
                 val queryReserve = reserveForLater + if (index < queries.lastIndex) {
-                    SOUNDCLOUD_TITLE_SEARCH_BUDGET_MS + SOUNDCLOUD_RENDITION_BUDGET_MS
+                    val titleReserve = SOUNDCLOUD_TITLE_SEARCH_BUDGET_MS + SOUNDCLOUD_RENDITION_BUDGET_MS
+                    if (prefetchedSearch == null) titleReserve
+                    else minOf(titleReserve, resolution.remaining(reserveForLater) / 2)
                 } else 0L
                 val searchLimit = if (source == "soundcloud") {
                     if (index == 0) SOUNDCLOUD_COLD_REQUEST_BUDGET_MS else SOUNDCLOUD_TITLE_SEARCH_BUDGET_MS
                 } else FALLBACK_SEARCH_BUDGET_MS
                 val found = resolution.resolve(source, minOf(searchLimit, resolution.remaining(queryReserve))) {
-                    searchTracks(source, query)
+                    if (index == 0 && prefetchedSearch != null) prefetchedSearch.await().getOrThrow()
+                    else searchTracks(source, query)
                 } ?: continue
-                val candidates = ResolutionIdentity.admittedInOrder(track, found.filterNot { it.id in seen }).take(3)
+                val candidates = ResolutionIdentity.admittedInOrder(track, found.filter { it.source == source && it.id !in seen }).take(3)
                 for ((candidateIndex, candidate) in candidates.withIndex()) {
                     seen += candidate.id
                     val fairShare = resolution.remaining(queryReserve) / (candidates.size - candidateIndex)
@@ -472,25 +909,17 @@ internal class StreamResolutionCoordinator(
 
         when {
             track.source == "youtube" -> {
-                val hasRememberedSoundCloud = providerMappings(track.id).any { it.source == "soundcloud" }
-                // AUD-008: When no SoundCloud mapping exists, reuse warm YouTube StreamCache before cold SC scraping.
-                if (!hasRememberedSoundCloud) {
-                    checkWarmYouTubeOnce()?.let { return it }
-                }
-                tryMatchedSource("soundcloud", reserveForLater = YOUTUBE_DOWNLOAD_BUDGET_MS)?.let { return it }
                 checkWarmYouTubeOnce()?.let { return it }
-                // AUD-001: Active YouTube fallback when SoundCloud fails or misses.
-                val ytLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
-                resolution.resolve("youtube", ytLimit) {
-                    resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, ytLimit)
-                }?.let { stream ->
-                    offerRefreshing("youtube", stream) {
-                        val retryLimit = minOf(YOUTUBE_DOWNLOAD_BUDGET_MS, resolution.remaining())
-                        resolution.resolve("youtube", retryLimit) {
-                            resolveWith(track, "youtube", quality, DOWNLOAD_DEADLINE_MESSAGE, retryLimit)
-                        }
-                    }?.let { return it }
+                if (!refreshedCachedYouTube) {
+                    val ytLimit = minOf(RESOLUTION_BUDGET_MS, resolution.remaining())
+                    tryYouTubeRecording(track, ytLimit, excluded = failedYouTubeIdentities)?.let { return it }
                 }
+                val fallbacks = route.fallbackSources.filterNot(resolution::isDelayed)
+                for ((index, source) in fallbacks.withIndex()) {
+                    val reserve = if (index < fallbacks.lastIndex) FALLBACK_SEARCH_BUDGET_MS else 0L
+                    tryMatchedSource(source, reserveForLater = reserve)?.let { return it }
+                }
+                resolution.fail()
             }
             route.directSource != null -> {
                 val direct = route.directSource
@@ -503,7 +932,15 @@ internal class StreamResolutionCoordinator(
                         val limit = minOf(VK_DOWNLOAD_BUDGET_MS, resolution.remaining())
                         resolution.resolve("vk", limit) {
                             resolveWith(track, "vk", quality, DOWNLOAD_DEADLINE_MESSAGE, limit)
-                        }?.let { if (offer("vk", it)) return it }
+                        }?.let { stream ->
+                            offerRefreshing("vk", stream, refreshBeforeProgress = true) {
+                                invalidateVkDownloadStream(track.id)
+                                val retryLimit = minOf(VK_DOWNLOAD_BUDGET_MS, resolution.remaining())
+                                resolution.resolve("vk", retryLimit) {
+                                    resolveWith(track, "vk", quality, DOWNLOAD_DEADLINE_MESSAGE, retryLimit)
+                                }
+                            }?.let { return it }
+                        }
                     }
                     else -> {
                         val limit = resolution.remaining()
@@ -574,6 +1011,7 @@ internal class StreamResolutionCoordinator(
     companion object {
         const val RESOLUTION_BUDGET_MS = 15_000L
         const val YOUTUBE_PLAYBACK_BUDGET_MS = 5_000L
+        const val YOUTUBE_PARALLEL_PLAYBACK_BUDGET_MS = 8_000L
         const val YOUTUBE_DOWNLOAD_BUDGET_MS = 8_000L
         const val VK_PLAYBACK_BUDGET_MS = 5_000L
         const val VK_DOWNLOAD_BUDGET_MS = 12_000L
@@ -586,6 +1024,8 @@ internal class StreamResolutionCoordinator(
         const val SOUNDCLOUD_RENDITION_BUDGET_MS = 4_000L
         const val REMEMBERED_DOWNLOAD_BUDGET_MS = 4_500L
         const val EXPIRY_MARGIN_MS = 5_000L
+        const val MAX_YOUTUBE_FORMAT_ATTEMPTS = 4
+        const val MAX_SAME_RECORDING_IO_FALLBACKS = 2
         const val FALLBACK_SEARCH_BUDGET_MS = 6_000L
         const val RESOLUTION_DEADLINE_MESSAGE = "Источник не ответил вовремя. Повторите попытку"
         const val DOWNLOAD_DEADLINE_MESSAGE = "Источник не ответил вовремя. Повторите загрузку"

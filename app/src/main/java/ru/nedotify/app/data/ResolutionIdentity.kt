@@ -41,7 +41,8 @@ object ResolutionIdentity {
      * just failed, and the search would repeat the same failure.
      */
     fun fallbackSources(track: Track): List<String> =
-        listOf("youtube", "soundcloud").filter { it != track.source }
+        if (track.source == "youtube") DownloadAndPlaybackPolicy.fallbackSources("youtube")
+        else listOf("youtube", "soundcloud").filter { it != track.source }
 
     /**
      * The candidate that may serve [track], or `null`.

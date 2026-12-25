@@ -51,6 +51,11 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     contentInsets: PaddingValues = PaddingValues(0.dp), downloads: DownloadsViewModel? = null,
     onOpenPlayerSettings: (() -> Unit)? = null) {
     val now by playback.playback.collectAsStateWithLifecycle()
+    val waveActive by playback.waveActive.collectAsStateWithLifecycle()
+    val waveSettings by playback.waveSettings.collectAsStateWithLifecycle()
+    val waveStatus by playback.waveStatus.collectAsStateWithLifecycle()
+    val waveStatusMessage by playback.waveStatusMessage.collectAsStateWithLifecycle()
+    var waveSettingsSheetOpen by rememberSaveable { mutableStateOf(false) }
     val matchedCurrent by remember(library, now.id) {
         library.trackIndex.map { it[now.id] }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(null)
@@ -137,6 +142,20 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     if (showAudioTools && handleBack && tab == 0) {
         PlayerAudioToolsDialog(settings, lyricsModel, now.id, onDismiss = { showAudioTools = false })
     }
+    if (waveSettingsSheetOpen && handleBack) {
+        WaveSettingsBottomSheet(
+            waveSettings = waveSettings,
+            hasPersonalizationData = true,
+            isColdStart = false,
+            offline = LocalOffline.current,
+            onDismiss = { waveSettingsSheetOpen = false },
+            onSelectMode = { mode -> playback.setWaveSettings(waveSettings.copy(mode = mode)) },
+            onSelectMood = { mood -> playback.setWaveSettings(WaveSettings(WaveMode.MOOD, mood)) },
+            onResetWaveSettings = playback::resetWaveSettings,
+            onOpenYourSound = null,
+            onOpenBlocked = null,
+        )
+    }
     val tabState=rememberSaveableStateHolder()
     val motion = rememberLiquidBackTransition(tab, 0, handleBack, "player-section", onBack = { onTab(0) })
     motion.LiquidSwap(tab, Modifier.fillMaxSize(), direction = { from, to -> to.compareTo(from) },
@@ -157,7 +176,13 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     customization = customization,
                     contentInsets = contentInsets,
                     onSelectQueueIndex = playback::queueIndex,
-                    onOpenPlayerSettings = onOpenPlayerSettings)
+                    onOpenPlayerSettings = onOpenPlayerSettings,
+                    waveActive = waveActive,
+                    waveSettings = waveSettings,
+                    waveStatus = waveStatus,
+                    waveStatusMessage = waveStatusMessage,
+                    onOpenWaveSettings = { waveSettingsSheetOpen = true },
+                    onRetryWave = playback::retryWave)
                 }
             } else if(page==2) {
                 PlayerLyricsTab(playback, lyricsModel, settings, now, contentInsets,
@@ -165,7 +190,8 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     externalDialogOpen = artistDialog || choosePlaylist,
                     trackActions = trackActions, onTab = onTab, onClose = onClose)
             } else {
-                PlayerQueueTab(playback, library, now, handleBack && tab == page, contentInsets, onTab, onClose)
+                PlayerQueueTab(playback, library, now, handleBack && tab == page, contentInsets, onTab, onClose,
+                    onOpenWaveSettings = { waveSettingsSheetOpen = true })
             }
         }
     }
@@ -217,6 +243,7 @@ private fun PlayerLyricsTab(
         trackActions = trackActions)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerQueueTab(
     playback: PlaybackConnection,
@@ -226,6 +253,7 @@ private fun PlayerQueueTab(
     contentInsets: PaddingValues,
     onTab: (Int) -> Unit,
     onClose: () -> Unit,
+    onOpenWaveSettings: () -> Unit = {},
 ) {
     val trackIndex by library.trackIndex.collectAsStateWithLifecycle()
     val waveActive by playback.waveActive.collectAsStateWithLifecycle()
@@ -242,13 +270,39 @@ private fun PlayerQueueTab(
                 Text(if (waveActive) "Моя волна" else "Очередь", style = heading,
                     autoSize = sonethHeadingAutoSize(heading.fontSize, 16.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (waveActive) {
-                    val modeCaption = if (waveSettings.mode == WaveMode.MOOD) {
-                        "${waveSettings.mode.title} · ${waveSettings.mood.title}"
-                    } else {
-                        waveSettings.mode.title
+                    val modeCaption = waveModeCaption(waveSettings)
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .testTag("queue-wave-mode-pill")
+                            .heightIn(min = 32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Настроить «Мою волну»",
+                                onClick = onOpenWaveSettings,
+                            )
+                            .semantics { contentDescription = "Режим волны: $modeCaption" }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = modeCaption,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        AnimatedIcon(
+                            imageVector = LiquidIcons.Chevron,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Text(modeCaption, style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             PlayerIconButton({onTab(2)},enabled=now.id.isNotBlank()) {
@@ -277,23 +331,49 @@ private fun PlayerQueueTab(
                 WaveStatus.EXHAUSTED -> waveStatusMessage ?: "Нет доступных треков для продолжения волны"
                 else -> if (now.playWhenReady) "Подбираем следующие треки…" else "Следующие треки подготовятся при продолжении"
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).testTag("wave-queue-status"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+            if (isError) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).testTag("wave-queue-status"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        bannerText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    ) {
+                        if (!waveSettings.isDefault) {
+                            TextButton(onClick = playback::resetWaveSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Сбросить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        TextButton(onClick = playback::retryWave, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Повторить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
-                Text(
-                    bannerText,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (isError || (!isBusy && atQueueEnd)) {
-                    TextButton(onClick = playback::retryWave, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Повторить")
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).testTag("wave-queue-status"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    }
+                    Text(
+                        bannerText,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!isBusy && atQueueEnd) {
+                        TextButton(onClick = playback::retryWave, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Повторить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

@@ -166,7 +166,7 @@ internal fun CacheStorageContent(
                     ProfileDivider(16.dp)
                     AppearanceToggleRow(
                         title = "Скачивать только по Wi-Fi",
-                        subtitle = "Не тратить мобильный трафик на фоновые загрузки",
+                        subtitle = "Только безлимитная сеть: загрузки приостанавливаются в мобильной и тарифицируемой сети",
                         checked = wifiOnlyDownloads,
                         onCheckedChange = onWifiOnlyChange,
                     )

@@ -13,6 +13,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.nedotify.app.downloads.DeterministicAudioDefect
+import ru.nedotify.app.downloads.StreamVerdict
+import ru.nedotify.app.downloads.streamVerdictMessage
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -24,7 +27,10 @@ open class SourceFailure(message: String, val httpCode: Int? = null, val retryAf
 internal class YouTubeGuestAudioUnavailable : SourceFailure("YouTube не предоставил доступное аудио")
 internal const val DOWNLOAD_AUDIO_UNAVAILABLE = "Для этой записи нет доступного аудио для скачивания"
 private const val MAX_MP3_METADATA_SKIP_BYTES = 1024L * 1024
+private const val MAX_HLS_LINE_BYTES = 8L * 1024
+private const val MAX_HLS_MANIFEST_BYTES = 128L * 1024
 private val mp3ContentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
+private val hlsMapUriPattern = Regex("""URI="([^"]+)"""")
 /**
  * The app's two HTTP clients.
  *
@@ -38,6 +44,7 @@ private val mp3ContentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(12,TimeUnit.SECONDS)
         .readTimeout(20,TimeUnit.SECONDS).callTimeout(30,TimeUnit.SECONDS).build(),
     val mediaHttp:OkHttpClient=MediaHttp.client(http)) {
+    internal val playbackHttp: OkHttpClient by lazy { MediaHttp.playbackClient(mediaHttp) }
     private val noRedirects by lazy {http.newBuilder().followRedirects(false).followSslRedirects(false).build()}
     private suspend fun <T> readResponse(request: Request, client: OkHttpClient, read: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
@@ -126,20 +133,29 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
     }
 
     private val musicBrainzLock = kotlinx.coroutines.sync.Mutex()
+    private var musicBrainzInitialized = false
     private var musicBrainzNext = 0L
 
     internal suspend fun waveCatalogResponse(url: String): WaveCatalogResponse {
         if (url.toHttpUrlOrNull()?.host == "musicbrainz.org")
             return musicBrainzLock.withLock {
-                delay((musicBrainzNext - System.nanoTime() / 1_000_000L).coerceAtLeast(0))
-                musicBrainzNext = System.nanoTime() / 1_000_000L + 1_100
+                if (musicBrainzInitialized) {
+                    val waitNs = musicBrainzNext - System.nanoTime()
+                    if (waitNs > 0L) delay(waitNs / 1_000_000L + 1L)
+                }
+                musicBrainzInitialized = true
+                musicBrainzNext = System.nanoTime() + 1_100_000_000L
                 try {
                     readWaveCatalogResponse(url)
                 } catch (failure: SourceFailure) {
                     if (failure.requestsDelay()) {
                         val now = System.currentTimeMillis()
                         val until = failure.retryAfter?.let { ru.nedotify.app.downloads.retryAfterTime(it, now) } ?: now + 5_000
-                        musicBrainzNext = maxOf(musicBrainzNext, System.nanoTime() / 1_000_000L + (until - now).coerceAtLeast(0))
+                        val backoffNs = (until - now).coerceIn(0L, 86_400_000L) * 1_000_000L
+                        val retryTarget = System.nanoTime() + backoffNs
+                        if (retryTarget - musicBrainzNext > 0L) {
+                            musicBrainzNext = retryTarget
+                        }
                     }
                     throw failure
                 }
@@ -162,32 +178,115 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
     /** Checks the first media request shape and reads at most a playlist or a few audio bytes. */
     internal suspend fun confirmWaveAudio(stream: ResolvedStream, source: String): Boolean {
         var target = stream.url.toHttpUrlOrNull() ?: return false
-        repeat(3) {
+        var expectEncryptedSegment = false
+        repeat(3) { hop ->
             MediaUrlPolicy.requireAccepted(source, target.toString())
-            val request = Request.Builder().url(target).tag(MediaSourceTag::class.java, MediaSourceTag(source)).build()
+            val isManifest = target.encodedPath.endsWith(".m3u8", ignoreCase = true) ||
+                (hop == 0 && stream.mimeType.equals("application/x-mpegURL", ignoreCase = true))
+            val request = Request.Builder().url(target).tag(MediaSourceTag::class.java, MediaSourceTag(source))
+                .apply {
+                    if (!isManifest) {
+                        header("Range", "bytes=0-4095")
+                        header("Accept-Encoding", "identity")
+                    }
+                }.build()
+            var tailCheck: Pair<HttpUrl, Long>? = null
             val result = readResponse(request, mediaHttp) { response ->
                 val body = response.body?.source() ?: return@readResponse false to null
                 val contentType = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
-                if (!body.request(8)) return@readResponse false to null
-                if (body.peek().readUtf8(7) == "#EXTM3U") {
-                    var next: String? = null
-                    repeat(64) {
-                        if (next == null) {
-                            val line = body.readUtf8LineStrict(4_096).trim()
-                            if (line.isNotEmpty() && !line.startsWith("#")) next = line
+                if (body.request(7) && body.peek().readUtf8(7) == "#EXTM3U") {
+                    var hasAes128 = false
+                    var mapUri: String? = null
+                    var firstSegment: String? = null
+                    var lines = 0
+                    var totalBytes = 0L
+                    while (lines < 256 && totalBytes < MAX_HLS_MANIFEST_BYTES) {
+                        val maxLine = minOf(MAX_HLS_LINE_BYTES, MAX_HLS_MANIFEST_BYTES - totalBytes)
+                        val newline = body.indexOf('\n'.code.toByte(), 0L, maxLine)
+                        val rawLine: String
+                        var eof = false
+                        if (newline >= 0L) {
+                            rawLine = body.readUtf8(newline).removeSuffix("\r")
+                            body.skip(1L)
+                            totalBytes += newline + 1L
+                        } else if (body.request(maxLine)) {
+                            if (maxLine == MAX_HLS_LINE_BYTES) return@readResponse false to null
+                            break
+                        } else {
+                            if (body.exhausted()) break
+                            rawLine = body.readUtf8().removeSuffix("\r")
+                            eof = true
                         }
+                        lines++
+                        val line = rawLine.trim()
+                        if (line.isNotEmpty()) {
+                            if (line.startsWith("#EXT-X-KEY", ignoreCase = true) && line.contains("METHOD=AES-128", ignoreCase = true)) {
+                                hasAes128 = true
+                            } else if (mapUri == null && line.startsWith("#EXT-X-MAP:", ignoreCase = true)) {
+                                mapUri = hlsMapUriPattern.find(line)?.groupValues?.get(1)?.takeIf(String::isNotBlank)
+                            } else if (firstSegment == null && !line.startsWith("#")) {
+                                firstSegment = line
+                            }
+                        }
+                        if (eof) break
                     }
+                    val next = mapUri ?: firstSegment
+                    expectEncryptedSegment = mapUri == null && hasAes128
                     return@readResponse false to next?.let(response.request.url::resolve)
                 }
+                if (expectEncryptedSegment) {
+                    if (contentType.startsWith("text/") ||
+                        contentType in setOf("application/json", "application/xml", "application/xhtml+xml", "application/javascript")
+                    ) {
+                        return@readResponse false to null
+                    }
+                    return@readResponse body.request(1) to null
+                }
+                if (!body.request(8)) return@readResponse false to null
                 val prefix = body.readByteArray(8)
                 val signature = prefix.decodeToString()
-                val audio = contentType.startsWith("audio/") || "ftyp" in signature ||
+                val boxType = String(prefix, 4, 4, Charsets.ISO_8859_1)
+                val audio = contentType.startsWith("audio/") ||
+                    boxType in setOf("ftyp", "styp", "moof", "sidx") ||
                     signature.startsWith("ID3") || signature.startsWith("OggS") ||
                     signature.startsWith("fLaC") || prefix[0] == 0x47.toByte() ||
-                    (prefix[0] == 0xff.toByte() && prefix[1].toInt() and 0xe0 == 0xe0)
+                    (prefix[0] == 0xff.toByte() && prefix[1].toInt() and 0xe0 == 0xe0) ||
+                    (prefix[0] == 0x1a.toByte() && prefix[1] == 0x45.toByte() &&
+                        prefix[2] == 0xdf.toByte() && prefix[3] == 0xa3.toByte())
+                if (audio && source == "youtube" && !isManifest && response.code == 206) {
+                    val totalBytes = mp3ProbeLength(response, 0L)
+                    if (totalBytes != null && totalBytes > 4096L) {
+                        tailCheck = response.request.url to totalBytes
+                    }
+                }
                 audio to null
             }
-            if (result.first) return true
+            if (result.first) {
+                val tail = tailCheck ?: return true
+                val (tailUrl, totalBytes) = tail
+                MediaUrlPolicy.requireAccepted(source, tailUrl.toString())
+                val tailStart = maxOf(4096L, totalBytes - 4096L)
+                val tailEnd = totalBytes - 1L
+                val profile = YouTubeClientProfile.forMediaUrl(target)
+                val tailTag = if (profile != null) {
+                    MediaSourceTag(
+                        source = source,
+                        userAgent = profile.userAgent,
+                        referer = profile.mediaReferer,
+                        stripReferer = profile.mediaReferer == null,
+                    )
+                } else {
+                    MediaSourceTag(source)
+                }
+                val tailRequest = Request.Builder().url(tailUrl)
+                    .tag(MediaSourceTag::class.java, tailTag)
+                    .header("Range", "bytes=$tailStart-$tailEnd")
+                    .header("Accept-Encoding", "identity")
+                    .build()
+                return readResponse(tailRequest, mediaHttp) { response ->
+                    response.code == 206 && response.body?.source()?.request(1) == true
+                }
+            }
             target = result.second ?: return false
         }
         return false
@@ -210,51 +309,72 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
     internal suspend fun probeYandexMp3Duration(url: String): Long? = probeMp3Duration(url, "yandex")
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    internal suspend fun probeMp3Duration(url: String, origin: String): Long? {
+    internal suspend fun probeMp3Duration(url: String, origin: String): Long? =
+        probeMp3DurationDetailed(url, origin).durationMs
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal suspend fun probeMp3DurationDetailed(url: String, origin: String): Mp3DurationProbe {
         fun request(start: Long) = Request.Builder().url(url)
             .tag(MediaSourceTag::class.java, MediaSourceTag(origin))
             .header("Range", "bytes=$start-${start + MP3_DURATION_PROBE_BYTES - 1}")
             .header("Accept-Encoding", "identity").build()
 
+        val emptyProbe = Mp3DurationProbe(durationMs = null, hasSeekHeader = false)
         var audioOffset = 0L
         var initialLength = 0L
-        val duration = readResponse(request(0), mediaHttp) { response ->
-            val body = response.body ?: return@readResponse null
-            initialLength = mp3ProbeLength(response, 0) ?: return@readResponse null
+        val probe = readResponse(request(0), mediaHttp) { response ->
+            val body = response.body ?: return@readResponse emptyProbe
+            initialLength = mp3ProbeLength(response, 0) ?: return@readResponse emptyProbe
+            val unknownLength = initialLength == 0L
             val input = body.source()
             val tagLength = if (input.request(ID3_HEADER_BYTES.toLong())) {
                 leadingId3TagLength(input.peek().readByteArray(ID3_HEADER_BYTES.toLong()))
             } else 0L
-            if (tagLength >= initialLength) return@readResponse null
+            if (!unknownLength && tagLength >= initialLength) return@readResponse emptyProbe
             if (response.code == 200 && tagLength in 1..MAX_MP3_METADATA_SKIP_BYTES) {
-                input.skip(tagLength)
-                return@readResponse mp3StreamDurationMs(input.inputStream(), initialLength - tagLength)
+                try {
+                    input.skip(tagLength)
+                } catch (_: IOException) {
+                    return@readResponse emptyProbe
+                }
+                val remainingLength = if (unknownLength) -1L else initialLength - tagLength
+                return@readResponse mp3StreamDurationProbe(input.inputStream(), remainingLength)
             }
-            if (tagLength > MP3_DURATION_PROBE_BYTES - 8_192) {
+            if (unknownLength && tagLength > MAX_MP3_METADATA_SKIP_BYTES) {
+                return@readResponse emptyProbe
+            }
+            if (!unknownLength && tagLength > MP3_DURATION_PROBE_BYTES - 8_192) {
                 audioOffset = tagLength
-                return@readResponse null
+                return@readResponse emptyProbe
             }
-            mp3StreamDurationMs(input.inputStream(), initialLength)
+            mp3StreamDurationProbe(input.inputStream(), if (unknownLength) -1L else initialLength)
         }
-        if (audioOffset == 0L) return duration
+        if (audioOffset == 0L) return probe
         return readResponse(request(audioOffset), mediaHttp) { response ->
-            val body = response.body ?: return@readResponse null
+            val body = response.body ?: return@readResponse emptyProbe
             if (response.code != 206 || mp3ProbeLength(response, audioOffset) != initialLength)
-                return@readResponse null
-            mp3StreamDurationMs(body.byteStream(), initialLength - audioOffset)
+                return@readResponse emptyProbe
+            mp3StreamDurationProbe(body.byteStream(), initialLength - audioOffset)
         }
     }
 
-    private fun mp3ProbeLength(response: Response, start: Long): Long? {
+    internal fun mp3ProbeLength(response: Response, start: Long): Long? {
         val encoding = response.header("Content-Encoding")
         if (encoding != null && !encoding.equals("identity", ignoreCase = true)) return null
-        if (response.code == 200 && start == 0L) return response.body?.contentLength()?.takeIf { it > 0 }
+        if (response.code == 200 && start == 0L) {
+            val length = response.body?.contentLength() ?: return null
+            return when {
+                length > 0L -> length
+                length == -1L -> 0L
+                else -> null
+            }
+        }
         if (response.code != 206) return null
         val range = mp3ContentRange.matchEntire(response.header("Content-Range").orEmpty()) ?: return null
         val first = range.groupValues[1].toLongOrNull() ?: return null
         val last = range.groupValues[2].toLongOrNull() ?: return null
         val total = range.groupValues[3].toLongOrNull() ?: return null
-        return total.takeIf { first == start && last in start until start + MP3_DURATION_PROBE_BYTES && last < total }
+        return total.takeIf { first == start && last >= start && last < total }
     }
 
     suspend fun get(url:String,headers:Map<String,String> = emptyMap(),maxBytes:Int=2*1024*1024):String=request(Request.Builder().url(url)
@@ -277,10 +397,11 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
             }
         })
     }
-    suspend fun post(url:String,json:JSONObject):JSONObject=withContext(Dispatchers.IO) {
+    suspend fun post(url: String, json: JSONObject, headers: Map<String, String> = emptyMap()): JSONObject = withContext(Dispatchers.IO) {
         // One agent for the whole provider session: the metadata call and the
         // media call must not look like two different clients.
-        sourceObject(request(Request.Builder().url(url).header("User-Agent",MediaUrlPolicy.USER_AGENT)
+        sourceObject(request(Request.Builder().url(url).header("User-Agent", MediaUrlPolicy.USER_AGENT)
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
             .post(json.toString().toRequestBody("application/json".toMediaType())).build()))
     }
 }
@@ -293,7 +414,7 @@ private const val SOUNDCLOUD_SCRAPE_TIMEOUT_MS = 12_000L
 private const val SOUNDCLOUD_MAX_SCRIPT_BYTES = 8 * 1024 * 1024
 private val soundCloudClientIdPattern = Regex("[A-Za-z0-9]{32}")
 private val soundCloudScriptPattern = Regex("https://[A-Za-z0-9.-]+\\.sndcdn\\.com/assets/[^\"' ]+\\.js")
-private val soundCloudClientIdExtract = Regex("client_id[:=]\\s*\"([A-Za-z0-9]{32})\"")
+private val soundCloudClientIdExtract = Regex("""client_id\s*[:=]\s*["']?([A-Za-z0-9]{32})["']?""")
 
 class SoundCloudClient(
     private val network: MusicNetwork,
@@ -429,29 +550,31 @@ class SoundCloudClient(
 
     private suspend fun scrapeId(): String {
         val html = network.get("https://soundcloud.com/")
-        val scripts = soundCloudScriptPattern.findAll(html).map { it.value }.toList().takeLast(3).reversed()
+        val scripts = soundCloudScriptPattern.findAll(html).map { it.value }.toList().takeLast(10).reversed()
         var lastFailure: SourceFailure? = null
+        var lastIo: IOException? = null
         for (url in scripts) {
             try {
                 val match = network.findInStream(url, SOUNDCLOUD_MAX_SCRIPT_BYTES, soundCloudClientIdExtract)
                 if (match != null) return match.groupValues[1]
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: SourceFailure) {
-                lastFailure = failure
+            } catch (failure: IOException) {
+                if (failure is SourceFailure) lastFailure = failure else lastIo = failure
             }
         }
         lastFailure?.let { throw it }
+        lastIo?.let { throw SourceConnectionFailure("Не удалось связаться с SoundCloud. Проверьте подключение и повторите", it) }
         throw SourceFailure("SoundCloud изменил API. Попробуйте другой источник или локальный файл")
     }
 
-    private suspend fun <T> withClientIdRetry(block: suspend (String) -> T): T {
+    private suspend fun <T> withClientIdRetry(invalidateOn403: Boolean = false, block: suspend (String) -> T): T {
         repeat(2) { attempt ->
             val requestedId = id()
             try {
                 return block(requestedId)
             } catch (error: SourceFailure) {
-                if (attempt == 0 && error.httpCode in setOf(401, 403)) {
+                if (attempt == 0 && (error.httpCode == 401 || (invalidateOn403 && error.httpCode == 403))) {
                     invalidateClientId(requestedId)
                 } else {
                     throw error
@@ -465,7 +588,7 @@ class SoundCloudClient(
         apiJson(path, params) as? JSONObject ?: throw SourceFailure("SoundCloud не вернул объект JSON")
 
     private suspend fun apiJson(path: String, params: Map<String, String> = emptyMap()): Any =
-        withClientIdRetry { requestedId ->
+        withClientIdRetry(invalidateOn403 = true) { requestedId ->
             val url = ("https://api-v2.soundcloud.com/" + path).toHttpUrl().newBuilder()
                 .addQueryParameter("client_id", requestedId)
             params.forEach { (key, value) -> url.addQueryParameter(key, value) }
@@ -693,8 +816,9 @@ class SoundCloudClient(
             if (next.isEmpty()) break
             val url = soundCloudEndpoint(next)
             val parameter = listOf("cursor", "offset").firstNotNullOfOrNull { name -> url.queryParameter(name)?.let { name to it } }
-            if (url.encodedPath != "/$path" || parameter == null || !seen.add(parameter) || seen.size > 30)
+            if (url.encodedPath != "/$path" || parameter == null || !seen.add(parameter))
                 throw SourceFailure("SoundCloud не вернул продолжение списка")
+            if (seen.size > 30) break
             pagination = mapOf(parameter)
         } while (true)
         return result
@@ -739,12 +863,17 @@ class SoundCloudClient(
     private suspend fun playlistTracks(release: JSONObject, id: String, count: Int?, title: String, artwork: String,
         limit: Int = Int.MAX_VALUE, onExtracted: (Int) -> Unit = {}, retainUnavailable: Boolean = false): PlaylistTracks {
         val embedded = release.optJSONArray("tracks")?.objects()
-        val rows = (if (embedded == null || minOf(count ?: 0, limit) > embedded.size)
-            collectionAt("playlists/$id/tracks", limit) else embedded).take(limit)
+        val rows = embedded.orEmpty().take(limit)
         val missing = rows.filterNot { it.has("streamable") }.map { it.optText("id") }
             .filter { CatalogKey("soundcloud", it).isValid(CatalogKind.ALBUM) }.distinct()
         val resolved = missing.chunked(50).flatMap { ids ->
-            collection(apiJson("tracks", mapOf("ids" to ids.joinToString(","))))
+            try {
+                collection(apiJson("tracks", mapOf("ids" to ids.joinToString(","))))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
         }.associateBy { it.optText("id") }
         val seen = hashSetOf<String>()
         var unavailable = 0
@@ -810,13 +939,19 @@ class SoundCloudClient(
         tracks
     }
     internal suspend fun renditions(track: Track, quality: String, preferHls: Boolean = false): List<SoundCloudRendition> {
-        val data = api("tracks/${track.sourceId}")
+        val requestedId = track.sourceId.trim()
+        val data = api("tracks/$requestedId")
+        val returnedId = data.optText("id").trim()
+        if (returnedId.isNotEmpty() && returnedId != requestedId) {
+            throw DeterministicAudioDefect("SoundCloud вернул метаданные другой записи")
+        }
         soundCloudPolicyFailure(data)?.let { throw SourceFailure(it) }
         if (!data.optBoolean("streamable", true)) {
             throw SourceFailure("SoundCloud отключил стриминг для этой записи")
         }
         val transcodings = data.optJSONObject("media")?.optJSONArray("transcodings")?.objects().orEmpty()
-        val renditions = soundCloudRenditionCandidates(transcodings, quality, preferHls)
+        val trackAuthorization = data.optText("track_authorization").takeIf(String::isNotBlank)
+        val renditions = soundCloudRenditionCandidates(transcodings, quality, preferHls, trackAuthorization)
         if (renditions.isEmpty()) throw SourceFailure(soundCloudFormatFailure(transcodings))
         return renditions
     }
@@ -824,7 +959,14 @@ class SoundCloudClient(
     internal suspend fun resolve(rendition: SoundCloudRendition): ResolvedStream {
         val baseEndpoint = soundCloudEndpoint(rendition.endpoint)
         return withClientIdRetry { requestedId ->
-            val endpoint = baseEndpoint.newBuilder().setQueryParameter("client_id", requestedId).build()
+            val endpoint = baseEndpoint.newBuilder()
+                .setQueryParameter("client_id", requestedId)
+                .apply {
+                    if (!rendition.trackAuthorization.isNullOrBlank()) {
+                        setQueryParameter("track_authorization", rendition.trackAuthorization)
+                    }
+                }
+                .build()
             val url = sourceObject(network.getWithoutRedirects(endpoint.toString())).optText("url")
             MediaUrlPolicy.requireAccepted("soundcloud", url)
             ResolvedStream(url, rendition.mimeType, streamExpiry(url))
@@ -863,6 +1005,7 @@ internal data class SoundCloudRendition(
     val protocol: String = if (mimeType.equals(SOUND_CLOUD_HLS, true)) "hls" else "progressive",
     val quality: String = "sq",
     val preset: String = "",
+    val trackAuthorization: String? = null,
 ) {
     internal fun matches(other: SoundCloudRendition): Boolean =
         endpoint == other.endpoint ||
@@ -897,10 +1040,29 @@ private fun soundCloudFormats(items: List<JSONObject>, protocol: String, quality
         it.optJSONObject("format")?.optText("protocol").equals(protocol, ignoreCase = true) && soundCloudFullAudio(it)
     }.sortedBy { soundCloudQualityMismatch(it, quality) }
 
+private fun soundCloudPresetRank(preset: String, quality: String): Int {
+    val normalized = preset.lowercase(Locale.ROOT)
+    val rank = when {
+        "aac_256" in normalized -> 0
+        "aac_160" in normalized -> 1
+        "mp3" in normalized -> 2
+        "opus" in normalized -> 3
+        else -> 4
+    }
+    return if (quality == "dataSaver") when {
+        "opus" in normalized -> 0
+        "mp3" in normalized -> 1
+        "aac_160" in normalized -> 2
+        "aac_256" in normalized -> 3
+        else -> 4
+    } else rank
+}
+
 private fun soundCloudRenditionCandidates(
     items: List<JSONObject>,
     quality: String,
     preferHls: Boolean,
+    trackAuthorization: String? = null,
 ): List<SoundCloudRendition> {
     val ordered = items.filter { soundCloudFullAudio(it) && it.optText("url").isNotBlank() }
         .sortedWith(
@@ -910,6 +1072,7 @@ private fun soundCloudRenditionCandidates(
                     val protocol = it.optJSONObject("format")?.optText("protocol").orEmpty().lowercase(Locale.ROOT)
                     if (preferHls) (if (protocol == "hls") 0 else 1) else (if (protocol == "progressive") 0 else 1)
                 },
+                { soundCloudPresetRank(it.optText("preset"), quality) },
             )
         )
     val perProtocol = mutableMapOf<String, Int>()
@@ -927,6 +1090,7 @@ private fun soundCloudRenditionCandidates(
             protocol = protocol,
             quality = item.optText("quality", "sq").lowercase(Locale.ROOT).ifBlank { "sq" },
             preset = item.optText("preset").lowercase(Locale.ROOT),
+            trackAuthorization = trackAuthorization,
         )
     }
     return result
@@ -979,17 +1143,35 @@ class InnerTubeClient(private val network:MusicNetwork) {
     private val lock=Mutex()
     private val searchCache=LinkedHashMap<String,SearchCacheEntry>(20,.75f,true)
     private val mediaResolver = YouTubeMediaResolver(network)
-    private fun webContext() = JSONObject().put("client", JSONObject().put("clientName", "WEB_REMIX")
-        .put("clientVersion", "1.20261014.01.00").put("hl", "ru").put("gl", "US"))
+    private fun webContext(visitorData: String? = null) = JSONObject().put(
+        "client",
+        JSONObject()
+            .put("clientName", "WEB_REMIX")
+            .put("clientVersion", "1.20261014.01.00")
+            .put("hl", "ru")
+            .put("gl", "US")
+            .apply { if (!visitorData.isNullOrBlank()) put("visitorData", visitorData) },
+    )
 
     private suspend fun musicRequest(endpoint: String, body: JSONObject, continuation: String? = null): JSONObject {
-        val url = "https://music.youtube.com/youtubei/v1/$endpoint".toHttpUrl().newBuilder()
-            .addQueryParameter("prettyPrint", "false")
-        if (continuation != null) {
-            url.addQueryParameter("ctoken", continuation)
-            url.addQueryParameter("continuation", continuation)
+        val url = "https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false"
+        val visitorData = mediaResolver.currentVisitorData()
+        val payload = if (continuation != null) {
+            JSONObject()
+                .put("context", webContext(visitorData))
+                .put("continuation", continuation)
+        } else {
+            body.put("context", webContext(visitorData))
         }
-        return network.post(url.build().toString(), body.put("context", webContext())).also { response ->
+        val headers = buildMap {
+            put("User-Agent", YouTubeClientProfile.WEB_REMIX.userAgent)
+            put("X-YouTube-Client-Name", "67")
+            put("X-YouTube-Client-Version", "1.20261014.01.00")
+            put("Origin", "https://music.youtube.com")
+            put("Referer", "https://music.youtube.com/")
+            if (!visitorData.isNullOrBlank()) put("X-Goog-Visitor-Id", visitorData)
+        }
+        return network.post(url, payload, headers).also { response ->
             mediaResolver.recordVisitorData(response)
         }
     }
@@ -1114,7 +1296,7 @@ class InnerTubeClient(private val network:MusicNetwork) {
     }
 
     internal suspend fun playlist(id: String, onExtracted: (Int) -> Unit = {}): ParsedPlaylistPreview {
-        val body = JSONObject().put("browseId", "VL$id")
+        val body = JSONObject().put("browseId", "VL${id.removePrefix("VL")}")
         val (title, count, first, cover, author) = YouTubeCatalog.playlist(musicRequest("browse", body))
         val limit = CatalogImportController.MAX_ITEMS
         val extracted = hashSetOf<String>()
@@ -1132,7 +1314,7 @@ class InnerTubeClient(private val network:MusicNetwork) {
         val seen = mutableSetOf<String>()
         var next = first.next
         while (next != null && rows.size < limit) {
-            if (!seen.add(next) || seen.size > 30) throw SourceFailure("YouTube Music не вернул продолжение списка")
+            if (!seen.add(next) || seen.size > 30) break
             val page = load(next)
             rows += page.rows
             next = page.next
@@ -1223,16 +1405,25 @@ class InnerTubeClient(private val network:MusicNetwork) {
             throw error
         }
         val title = details.optText("title").ifBlank { throw SourceFailure("YouTube не вернул название видео") }
-        val durationMs = mediaResolver.resolveVideoDurationMs(id)
+        val meta = mediaResolver.resolveVideoMetadata(id)
+        if (meta.isLiveOrUpcoming) throw SourceFailure(streamVerdictMessage(StreamVerdict.Live))
+        val cover = details.optText("thumbnail_url").takeIf { it.startsWith("https://") }
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
         val track = CatalogTrack("youtube", id, title,
             listOf(RiffTrackIdentity.stripYoutubeTopic(details.optText("author_name")).ifBlank { "Неизвестный исполнитель" }),
-            durationMs = durationMs,
-            coverUrl = details.optText("thumbnail_url"), pageUrl = "https://music.youtube.com/watch?v=$id")
+            durationMs = meta.durationMs,
+            coverUrl = cover, pageUrl = "https://music.youtube.com/watch?v=$id")
         return playlistPreview("youtube", title, listOf(track))
     }
 
     suspend fun resolve(track:Track,quality:String="high"):ResolvedStream =
         mediaResolver.resolve(track, quality)
+
+    internal suspend fun resolveCandidates(
+        track: Track,
+        quality: String = "high",
+        excludedIdentities: Set<String> = emptySet(),
+    ): List<ResolvedStream> = mediaResolver.resolveCandidates(track, quality, excludedIdentities)
 }
 
 internal fun youtubeArtist(runs:List<JSONObject>):String = YouTubeCatalog.artistFromRuns(runs)

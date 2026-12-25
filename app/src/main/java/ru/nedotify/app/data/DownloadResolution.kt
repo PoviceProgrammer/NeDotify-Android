@@ -3,6 +3,8 @@ package ru.nedotify.app.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import ru.nedotify.app.downloads.MeteredNetworkDeferredException
+import ru.nedotify.app.downloads.isMeteredDeferredError
 import ru.nedotify.app.downloads.mediaOriginRequestsDelay
 import ru.nedotify.app.downloads.mediaResponseStatus
 import ru.nedotify.app.downloads.mediaRetryAfter
@@ -41,7 +43,10 @@ internal class DownloadResolution(
             withinBudget(available, deadlineMessage, load)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (metered: MeteredNetworkDeferredException) {
+            throw metered
         } catch (error: Exception) {
+            if (isMeteredDeferredError(error)) throw error
             recordFailure(origin, error)
             null
         } finally {
@@ -55,7 +60,7 @@ internal class DownloadResolution(
         if (mediaOriginRequestsDelay(error, status)) {
             val time = now()
             val deadline = mediaRetryAfter(error, status)?.let { retryAfterTime(it, time) } ?: time + 30_000L
-            noteDelay(cooldown.defer(origin, deadline), error)
+            noteDelay(cooldown.defer(origin, deadline, time), error)
             delayedOrigins += origin
         } else if (retryableFailure == null && downloadRetry(error, 0, status)) {
             retryableFailure = error
@@ -71,8 +76,9 @@ internal class DownloadResolution(
 
     fun isDelayed(origin: String): Boolean {
         if (origin in delayedOrigins) return true
-        val deadline = cooldown.until(origin)
-        if (deadline <= now()) return false
+        val time = now()
+        val deadline = cooldown.until(origin, time)
+        if (deadline <= time) return false
         noteDelay(deadline, SourceFailure("Источник временно ограничил загрузку", 429))
         delayedOrigins += origin
         return true
@@ -90,8 +96,13 @@ internal class DownloadResolution(
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (metered: MeteredNetworkDeferredException) {
+            throw metered
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
+            if (isMeteredDeferredError(error)) {
+                throw error
+            }
             if (mediaOriginRequestsDelay(error)) {
                 recordFailure(origin, error)
                 return false

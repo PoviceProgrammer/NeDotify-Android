@@ -1,6 +1,5 @@
 package ru.nedotify.app.downloads
 
-import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -39,41 +38,112 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
+internal const val AUDIO_EXPORTS_CACHE_DIR = "audio-exports"
+internal const val TRACK_PUBLICATION_PREFIX = "track:"
+internal const val PENDING_EXPORT_PREFIX = "pending:"
+
+internal suspend fun publishAudioExportAtomically(
+    trackId: String,
+    operationId: UUID?,
+    readOperationUri: (UUID) -> String?,
+    writeOperationUri: (UUID, String) -> Unit,
+    readTrackUri: (String) -> String?,
+    writeTrackUri: (String, String) -> Unit,
+    isPending: (String) -> Boolean?,
+    insertPending: () -> String,
+    writeToUri: suspend (String) -> Unit,
+    markPublished: (String) -> Boolean,
+    deleteUri: (String) -> Unit,
+    renameBestEffort: (String) -> Unit = {},
+): String {
+    val recorded = operationId?.let(readOperationUri)
+    val recordedPending = recorded?.let(isPending)
+    if (recorded != null && recordedPending == false) return recorded
+    val previousTrackUri = readTrackUri(trackId)
+    val targetUri = if (recorded != null && recordedPending == true) recorded else insertPending()
+    var published = false
+    try {
+        if (operationId != null) {
+            writeOperationUri(operationId, targetUri)
+        }
+        writeToUri(targetUri)
+        currentCoroutineContext().ensureActive()
+        if (!markPublished(targetUri)) throw IOException("Не удалось опубликовать аудиофайл")
+        published = true
+        writeTrackUri(trackId, targetUri)
+        if (previousTrackUri != null && previousTrackUri != targetUri) {
+            runCatching { deleteUri(previousTrackUri) }
+            runCatching { renameBestEffort(targetUri) }
+        }
+        return targetUri
+    } finally {
+        if (!published) {
+            runCatching { deleteUri(targetUri) }
+        }
+    }
+}
+
 @UnstableApi
 internal class AudioFileExporter(private val context: Context) {
     private val journal get() = context.getSharedPreferences("audio-export-publications", Context.MODE_PRIVATE)
 
+    fun markPendingExport(trackId: String) {
+        journal.edit(commit = true) { putBoolean(PENDING_EXPORT_PREFIX + trackId, true) }
+    }
+
+    fun clearPendingExport(trackId: String): Boolean {
+        val key = PENDING_EXPORT_PREFIX + trackId
+        val existed = journal.contains(key)
+        journal.edit(commit = true) { remove(key) }
+        return existed
+    }
+
+    fun isPendingExport(trackId: String): Boolean =
+        journal.getBoolean(PENDING_EXPORT_PREFIX + trackId, false)
+
+    fun pendingExportTrackIds(): Set<String> =
+        journal.all.entries
+            .filter { (key, value) -> key.startsWith(PENDING_EXPORT_PREFIX) && value == true }
+            .mapTo(linkedSetOf()) { (key, _) -> key.removePrefix(PENDING_EXPORT_PREFIX) }
+
     suspend fun reapPublications(isFinished: suspend (UUID) -> Boolean) {
+        val exportDir = File(context.cacheDir, AUDIO_EXPORTS_CACHE_DIR)
         for ((key, value) in journal.all) {
-            val entry = value as? String ?: continue
-            val operationId = runCatching { UUID.fromString(entry.substringBefore('|')) }.getOrNull() ?: continue
-            if (isFinished(operationId)) {
-                val uri = entry.substringAfter('|').toUri()
-                if (pending(uri) == true) context.contentResolver.delete(uri, null, null)
-                File(context.cacheDir, "audio-export-$operationId.m4a").delete()
+            try {
+                if (key.startsWith(TRACK_PUBLICATION_PREFIX) || key.startsWith(PENDING_EXPORT_PREFIX)) continue
+                val entry = value as? String ?: continue
+                val operationId = runCatching { UUID.fromString(entry.substringBefore('|')) }.getOrNull() ?: continue
+                if (isFinished(operationId)) {
+                    val uri = entry.substringAfter('|').toUri()
+                    if (pending(uri) == true) context.contentResolver.delete(uri, null, null)
+                    File(exportDir, "audio-export-$operationId.m4a").delete()
+                    File(context.cacheDir, "audio-export-$operationId.m4a").delete()
+                    journal.edit { remove(key) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 journal.edit { remove(key) }
             }
         }
-        for (file in context.cacheDir.listFiles().orEmpty()) {
-            val name = file.name
-            if (!name.startsWith("audio-export-") || !name.endsWith(".m4a")) continue
-            val operationId = runCatching { UUID.fromString(name.removePrefix("audio-export-").removeSuffix(".m4a")) }
-                .getOrNull() ?: continue
-            if (isFinished(operationId)) file.delete()
+        for (dir in listOf(exportDir, context.cacheDir)) {
+            for (file in dir.listFiles().orEmpty()) {
+                val name = file.name
+                if (!name.startsWith("audio-export-") || !name.endsWith(".m4a")) continue
+                val operationId = runCatching { UUID.fromString(name.removePrefix("audio-export-").removeSuffix(".m4a")) }
+                    .getOrNull() ?: continue
+                if (isFinished(operationId)) file.delete()
+            }
         }
     }
 
     suspend fun export(track: Track, asset: OfflineAsset, storage: DownloadStorage, offline: Boolean,
         operationId: UUID? = null) = withContext(Dispatchers.IO) {
-            val recorded = operationId?.let { id ->
-                (journal.getString(id.toString(), null) ?: journal.getString(track.id, null))
-                    ?.takeIf { it.startsWith("$id|") }
-                    ?.substringAfter('|')?.toUri()
-            }
-            val isPending = recorded?.let(::pending)
-            if (isPending == false) return@withContext checkNotNull(recorded)
-            val output = if (operationId == null) File.createTempFile("audio-export-", ".m4a", context.cacheDir)
-                else File(context.cacheDir, "audio-export-$operationId.m4a")
+            val recorded = operationId?.let(::readOperationUri)?.toUri()
+            if (recorded != null && pending(recorded) == false) return@withContext recorded
+            val exportDir = File(context.cacheDir, AUDIO_EXPORTS_CACHE_DIR).apply { mkdirs() }
+            val output = if (operationId == null) File.createTempFile("audio-export-", ".m4a", exportDir)
+                else File(exportDir, "audio-export-$operationId.m4a")
             try {
                 val source = DefaultMediaSourceFactory(storage.factory(asset.id, online = false))
                 val input = MediaItem.Builder().setUri(asset.uri).setMimeType(asset.mime.ifBlank { null }).build()
@@ -84,16 +154,20 @@ internal class AudioFileExporter(private val context: Context) {
                     ?: throw SourceFailure("Не удалось подготовить аудиофайл за отведённое время")
                 if (output.length() == 0L) throw SourceFailure("Не удалось подготовить аудиофайл")
                 writeAudioFileTags(output, track.title, track.artist, track.album, cover(track.coverUrl, offline))
-                publish(output, audioExportName(track.artist, track.title), operationId,
-                    recorded.takeIf { isPending == true })
+                publish(output, track.id, audioExportName(track.artist, track.title), operationId)
             } finally {
                 output.delete()
             }
         }
 
+    private fun readOperationUri(id: UUID): String? =
+        journal.getString(id.toString(), null)
+            ?.takeIf { it.startsWith("$id|") }
+            ?.substringAfter('|')
+
     private suspend fun canRemuxAac(input: MediaItem, source: DefaultMediaSourceFactory, assetMime: String): Boolean {
         if (assetMime.equals(MimeTypes.AUDIO_AAC, ignoreCase = true)) return true
-        return runCatching {
+        return try {
             MetadataRetriever.Builder(context, input).setMediaSourceFactory(source).build().use { retriever ->
                 val groups = retriever.retrieveTrackGroups().awaitResult()
                 val audioFormats = (0 until groups.length)
@@ -102,7 +176,11 @@ internal class AudioFileExporter(private val context: Context) {
                     .flatMap { group -> (0 until group.length).map(group::getFormat) }
                 audioFormats.isNotEmpty() && audioFormats.all { it.sampleMimeType == MimeTypes.AUDIO_AAC }
             }
-        }.getOrDefault(false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private suspend fun transcode(
@@ -178,18 +256,7 @@ internal class AudioFileExporter(private val context: Context) {
         }
     }
 
-    private fun findExistingPublication(name: String): Uri? {
-        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val relative = "${Environment.DIRECTORY_MUSIC}/NeDotify"
-        val projection = arrayOf(MediaStore.Audio.Media._ID)
-        val selection = "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND ${MediaStore.Audio.Media.RELATIVE_PATH} IN (?, ?)"
-        val args = arrayOf(name, relative, "$relative/")
-        return context.contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
-            if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
-        }
-    }
-
-    private suspend fun publish(file: File, name: String, operationId: UUID?, existing: Uri?): Uri {
+    private suspend fun publish(file: File, trackId: String, name: String, operationId: UUID?): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, name)
@@ -198,62 +265,47 @@ internal class AudioFileExporter(private val context: Context) {
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val reused = if (existing == null) findExistingPublication(name) else null
-        var uri = existing ?: reused ?: resolver.insert(collection, values) ?: throw IOException("Не удалось создать аудиофайл")
-        var createdOrPending = existing != null || reused == null
-        var published = false
-        var wroteStream = false
-        try {
-            if (reused != null && existing == null) {
-                try {
-                    val markPending = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 1) }
-                    if (resolver.update(uri, markPending, null, null) != 1) {
-                        throw SecurityException("Cannot update existing MediaStore item")
-                    }
-                } catch (_: SecurityException) {
-                    uri = resolver.insert(collection, values) ?: throw IOException("Не удалось создать аудиофайл")
-                    createdOrPending = true
-                }
-            }
-            if (operationId != null) {
+        return publishAudioExportAtomically(
+            trackId = trackId,
+            operationId = operationId,
+            readOperationUri = ::readOperationUri,
+            writeOperationUri = { id, uriText ->
                 val editor = journal.edit()
-                editor.putString(operationId.toString(), "$operationId|$uri")
+                editor.putString(id.toString(), "$id|$uriText")
                 if (!editor.commit()) throw IOException("Не удалось сохранить состояние экспорта")
-            }
-            val stream = try {
-                resolver.openOutputStream(uri, "wt")
-            } catch (denied: SecurityException) {
-                if (createdOrPending) throw denied
-                uri = resolver.insert(collection, values) ?: throw IOException("Не удалось создать аудиофайл")
-                createdOrPending = true
-                if (operationId != null) {
-                    val editor = journal.edit()
-                    editor.putString(operationId.toString(), "$operationId|$uri")
-                    if (!editor.commit()) throw IOException("Не удалось сохранить состояние экспорта")
-                }
-                resolver.openOutputStream(uri, "wt")
-            } ?: throw IOException("Не удалось открыть аудиофайл")
-            wroteStream = true
-            stream.use { destination ->
-                file.inputStream().use { source ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val size = source.read(buffer)
-                        if (size < 0) break
-                        destination.write(buffer, 0, size)
+            },
+            readTrackUri = { id -> journal.getString(TRACK_PUBLICATION_PREFIX + id, null) },
+            writeTrackUri = { id, uriText ->
+                journal.edit().putString(TRACK_PUBLICATION_PREFIX + id, uriText).commit()
+            },
+            isPending = { uriText -> pending(uriText.toUri()) },
+            insertPending = {
+                (resolver.insert(collection, values) ?: throw IOException("Не удалось создать аудиофайл")).toString()
+            },
+            writeToUri = { uriText ->
+                val stream = resolver.openOutputStream(uriText.toUri(), "wt")
+                    ?: throw IOException("Не удалось открыть аудиофайл")
+                stream.use { destination ->
+                    file.inputStream().use { source ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val size = source.read(buffer)
+                            if (size < 0) break
+                            destination.write(buffer, 0, size)
+                        }
                     }
                 }
-            }
-            currentCoroutineContext().ensureActive()
-            val ready = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
-            if (resolver.update(uri, ready, null, null) != 1) throw IOException("Не удалось опубликовать аудиофайл")
-            published = true
-            return uri
-        } finally {
-            if (!published && (createdOrPending || wroteStream)) {
-                runCatching { resolver.delete(uri, null, null) }
-            }
-        }
+            },
+            markPublished = { uriText ->
+                val ready = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
+                resolver.update(uriText.toUri(), ready, null, null) == 1
+            },
+            deleteUri = { uriText -> resolver.delete(uriText.toUri(), null, null) },
+            renameBestEffort = { uriText ->
+                val rename = ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, name) }
+                resolver.update(uriText.toUri(), rename, null, null)
+            },
+        ).toUri()
     }
 }

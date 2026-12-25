@@ -126,27 +126,69 @@ class PlaylistLinkImporterTest {
     }
 
     @Test fun youtubeBrowseUsesPlaylistIdAndContinuation() = runBlocking {
-        val requestPaths = mutableListOf<String?>()
+        val requestContinuations = mutableListOf<String?>()
         fun item(id: String, title: String) = """{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"$id"},
             "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$title"}]}}},
             {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}}]}}"""
         val client = InnerTubeClient(network { request ->
             assertEquals("/youtubei/v1/browse", request.url.encodedPath)
-            assertEquals("VLPL12345", JSONObject(Buffer().apply { request.body?.writeTo(this) }.readUtf8()).getString("browseId"))
-            val continuation = request.url.queryParameter("continuation")
-            requestPaths += continuation
-            if (continuation == null) """
+            assertNull(request.url.queryParameter("continuation"))
+            assertNull(request.url.queryParameter("ctoken"))
+            assertEquals("67", request.header("X-YouTube-Client-Name"))
+            assertEquals("https://music.youtube.com", request.header("Origin"))
+            val body = JSONObject(Buffer().apply { request.body?.writeTo(this) }.readUtf8())
+            val continuation = body.optString("continuation").ifBlank { null }
+            requestContinuations += continuation
+            if (continuation == null) {
+                assertEquals("VLPL12345", body.getString("browseId"))
+                """
                 {"header":{"musicDetailHeaderRenderer":{"title":{"runs":[{"text":"Your playlist"}]}}},
                  "contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
                  {"musicPlaylistShelfRenderer":{"contents":[${item("video000001", "First")}],"continuations":[{"nextContinuationData":{"continuation":"page-2"}}]}}
                  ]}}}}]}}}
-            """.trimIndent()
-            else """{"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[${item("video000002", "Second")}]}}}"""
+                """.trimIndent()
+            } else {
+                assertFalse("Continuation request must omit browseId", body.has("browseId"))
+                """{"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[${item("video000002", "Second")}]}}}"""
+            }
         })
-        val result = client.playlist("PL12345")
-        assertEquals(listOf(null, "page-2"), requestPaths)
+        val result = client.playlist("VLPL12345")
+        assertEquals(listOf(null, "page-2"), requestContinuations)
         assertEquals("Your playlist", result.title)
         assertEquals(listOf("First", "Second"), result.tracks.map { it.directPlaylistTrack().title })
+    }
+
+    @Test fun youtubeShortsEmptyListRdMixAndSoundCloudDiscoverSetsParseCleanly() {
+        val id = "Flb1BEM4f60"
+        assertEquals(PlaylistLink.YouTubeVideo(id), PlaylistLink.parse("https://www.youtube.com/shorts/$id?feature=share"))
+        assertEquals(PlaylistLink.YouTubeVideo(id), PlaylistLink.parse("https://www.youtube.com/watch?v=$id&list="))
+        assertEquals(PlaylistLink.YouTubeVideo(id), PlaylistLink.parse("https://music.youtube.com/watch?v=$id&list=RDAMVM$id"))
+        assertEquals(PlaylistLink.YouTubeVideo(id), PlaylistLink.parse("https://music.youtube.com/playlist?list=RDAMVM$id"))
+        val scDiscover = PlaylistLink.parse("https://soundcloud.com/discover/sets/personalized-tracks::user:12345") as PlaylistLink.SoundCloud
+        assertEquals("/discover/sets/personalized-tracks::user:12345", scDiscover.url.encodedPath)
+    }
+
+    @Test fun youtubeSingleVideoPlaylistValidatesHttpsThumbnailAndRejectsLive() = runBlocking {
+        val id = "Flb1BEM4f60"
+        val httpThumbClient = InnerTubeClient(network { request ->
+            when (request.url.encodedPath) {
+                "/oembed" -> """{"title":"Clip","author_name":"Artist","thumbnail_url":"http://insecure.example/thumb.jpg"}"""
+                "/youtubei/v1/player" -> """{"videoDetails":{"lengthSeconds":"180","isLive":false}}"""
+                else -> "{}"
+            }
+        })
+        val preview = httpThumbClient.singleVideoPlaylist(id)
+        assertEquals("https://i.ytimg.com/vi/$id/hqdefault.jpg", preview.tracks.single().coverUrl)
+
+        val liveClient = InnerTubeClient(network { request ->
+            when (request.url.encodedPath) {
+                "/oembed" -> """{"title":"Live Stream","author_name":"Artist"}"""
+                "/youtubei/v1/player" -> """{"videoDetails":{"lengthSeconds":"0","isLive":true}}"""
+                else -> "{}"
+            }
+        })
+        val error = runCatching { liveClient.singleVideoPlaylist(id) }.exceptionOrNull()
+        assertTrue(error is SourceFailure)
     }
 
     @Test fun soundCloudResolvesAndEnrichesTracksById() = runBlocking {

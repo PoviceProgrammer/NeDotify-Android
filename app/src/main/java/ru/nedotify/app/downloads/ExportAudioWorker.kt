@@ -1,17 +1,24 @@
 package ru.nedotify.app.downloads
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import ru.nedotify.app.MainActivity
 import ru.nedotify.app.NeDotifyApp
+import ru.nedotify.app.R
 import ru.nedotify.app.data.SourceFailure
 
 @UnstableApi
@@ -30,15 +37,18 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result {
         val trackId = inputData.getString("trackId") ?: return Result.failure()
         val dao = app.repository.dao
+        val exporter = AudioFileExporter(applicationContext)
         val waiting = setOf("queued", "preparing", "downloading")
-        // Stay subscribed through the queue and its delayed retries. Release the job before
-        // WorkManager's execution deadline if the download is still waiting.
-        val finishedWaiting = withTimeoutOrNull(8 * 60_000L) {
-            dao.observeDownload(trackId).first { it?.state !in waiting }
-            true
-        } ?: false
-        val download = dao.download(trackId)
+        var download = dao.download(trackId)
         val title = dao.track(trackId)?.title ?: "Сохранение аудиофайла"
+        if (download?.state in waiting) {
+            withContext(Dispatchers.IO) {
+                exporter.markPendingExport(trackId)
+                app.downloads.syncPendingExports()
+            }
+            download = dao.download(trackId)
+            if (download?.state in waiting) return Result.success()
+        }
         suspend fun finish(message: String, success: Boolean): Result {
             currentCoroutineContext().ensureActive()
             if (dao.download(trackId)?.state.let { it == null || it == "removing" || it == "remove_failed" })
@@ -48,34 +58,69 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
             val output = workDataOf("message" to message.take(1_000))
             return if (success) Result.success(output) else Result.failure(output)
         }
-        if (!finishedWaiting || download?.state in waiting) {
-            return if (runAttemptCount < MAX_WAIT_ATTEMPTS) Result.retry()
-            else finish("Загрузка не завершилась вовремя. Повторите сохранение в разделе «Загрузки»", success = false)
-        }
         return when (download?.state) {
-            null, "removing", "remove_failed" -> Result.success()
-            "complete" -> app.downloads.exportSlot.withPermit {
-                try {
-                    setProgress(workDataOf("exporting" to true))
-                    app.downloads.exportAudioFile(trackId, id)
-                    finish("Аудиофайл сохранён в Music/NeDotify", success = true)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    val userMessage = when {
-                        isDiskFull(error) -> DISK_FULL_MESSAGE
-                        error is SourceFailure -> error.message?.takeIf(String::isNotBlank)?.take(240)
-                        else -> null
+            null, "removing", "remove_failed" -> {
+                withContext(Dispatchers.IO) {
+                    exporter.clearPendingExport(trackId)
+                    app.downloads.syncPendingExports()
+                }
+                Result.success()
+            }
+            "complete" -> {
+                withContext(Dispatchers.IO) {
+                    exporter.clearPendingExport(trackId)
+                    app.downloads.syncPendingExports()
+                }
+                app.downloads.exportSlot.withPermit {
+                    try {
+                        tryDownloadForeground { setForeground(notification(title)) }
+                        setProgress(workDataOf("exporting" to true))
+                        app.downloads.exportAudioFile(trackId, id)
+                        finish("Аудиофайл сохранён в Music/NeDotify", success = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val userMessage = when {
+                            isDiskFull(error) -> DISK_FULL_MESSAGE
+                            error is FreeSpaceUnknownException -> error.message?.takeIf(String::isNotBlank)?.take(240)
+                            error is SourceFailure -> error.message?.takeIf(String::isNotBlank)?.take(240)
+                            else -> null
+                        }
+                        finish(userMessage ?: "Не удалось сохранить аудиофайл", success = false)
                     }
-                    finish(userMessage ?: "Не удалось сохранить аудиофайл", success = false)
                 }
             }
-            else -> finish(download.error.takeIf(String::isNotBlank)
-                ?: "Загрузка не завершена. Продолжите скачивание в разделе загрузок", success = false)
+            else -> {
+                withContext(Dispatchers.IO) {
+                    exporter.clearPendingExport(trackId)
+                    app.downloads.syncPendingExports()
+                }
+                finish(
+                    download.error.takeIf(String::isNotBlank)
+                        ?: "Загрузка не завершена. Продолжите скачивание в разделе загрузок",
+                    success = false,
+                )
+            }
         }
     }
 
-    companion object {
-        private const val MAX_WAIT_ATTEMPTS = 6
+    private fun notification(title: String): ForegroundInfo {
+        val open = PendingIntent.getActivity(
+            applicationContext,
+            0,
+            Intent(applicationContext, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(applicationContext, "music-audio-exports")
+            .setSmallIcon(R.drawable.ic_nedotify)
+            .setContentTitle("Сохранение аудиофайла")
+            .setContentText(title)
+            .setContentIntent(open)
+            .setProgress(100, 0, true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        val notificationId = (id.hashCode() and 0x3fffffff) + 50_000
+        return ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 }

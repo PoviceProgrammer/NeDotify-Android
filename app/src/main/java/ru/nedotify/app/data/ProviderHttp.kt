@@ -54,7 +54,7 @@ class ProviderHttp(http:OkHttpClient) {
                 // client rejects a forbidden host and an expired signature
                 // with a `SourceFailure`, and the message must survive.
                 if(continuation.isActive)continuation.resumeWithException(
-                    if(e is SourceFailure)e else SourceConnectionFailure("Сервис недоступен. Проверьте подключение и повторите", e))
+                    if(e is SourceFailure || ru.nedotify.app.downloads.isMeteredDeferredError(e))e else SourceConnectionFailure("Сервис недоступен. Проверьте подключение и повторите", e))
             }
             override fun onResponse(call:Call,response:Response) {
                 val result=runCatching {response.use {value->
@@ -70,7 +70,7 @@ class ProviderHttp(http:OkHttpClient) {
                 if(continuation.isActive)result.fold(continuation::resume) { error ->
                     continuation.resumeWithException(when (error) {
                         is SourceFailure -> error
-                        is IOException -> SourceConnectionFailure("Не удалось прочитать ответ сервиса", error)
+                        is IOException -> if (ru.nedotify.app.downloads.isMeteredDeferredError(error)) error else SourceConnectionFailure("Не удалось прочитать ответ сервиса", error)
                         else -> error
                     })
                 }

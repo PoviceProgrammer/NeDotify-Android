@@ -22,20 +22,21 @@ import java.util.Locale
  *    different recording can never be served from another track's bytes.
  */
 private val authQueryKeys = setOf(
-    "expires", "expire", "policy", "signature", "key-pair-id", "sig", "lsig", "spc", "sparams", "lsparams",
+    "expires", "expire", "exp", "policy", "signature", "key-pair-id", "sig", "lsig", "spc", "sparams", "lsparams",
     "extra", "hash", "s", "token", "hdnts", "hmac", "verify", "md5", "token_hash"
 )
 
 /** Stable resource identity query parameters retained for googlevideo.com URLs. */
 private val googleVideoIdentityKeys = setOf(
-    "id", "itag", "mime", "lmt", "clen", "source", "sq", "range"
+    "id", "itag", "mime", "lmt", "clen", "source", "sq", "range", "xtags"
 )
 
 /** The hosts whose authentication parameters are dropped from the identity. */
 private val signedQueryHosts = listOf("sndcdn.com", "*.sndcdn.com", "scdn.co", "*.scdn.co",
     "soundcloud.cloud", "*.soundcloud.cloud", "media-streaming.soundcloud.cloud",
     "*.media-streaming.soundcloud.cloud", "googlevideo.com", "*.googlevideo.com",
-    "vkuseraudio.net", "*.vkuseraudio.net")
+    "vkuseraudio.net", "*.vkuseraudio.net", "vkuseraudio.com", "*.vkuseraudio.com",
+    "vk-cdn.net", "*.vk-cdn.net", "userapi.com", "*.userapi.com", "mycdn.me", "*.mycdn.me")
 
 /** The Yandex CDN signs the *path*: `/get-mp3/<signature>/<timestamp>/<file>`. */
 private val signedPath = Regex("^(/get-mp3/)([^/]+)/(\\d+)(/.*)?$")
@@ -68,6 +69,7 @@ fun mediaIdentity(url: String, normaliseSignedPath: Boolean = true): String {
             .joinToString("&")
         known -> rawParams
             .filterNot { it.substringBefore('=').lowercase(Locale.ROOT) in authQueryKeys }
+            .sortedWith(compareBy({ it.substringBefore('=').lowercase(Locale.ROOT) }, { it }))
             .joinToString("&")
         else -> uri.rawQuery.orEmpty()
     }

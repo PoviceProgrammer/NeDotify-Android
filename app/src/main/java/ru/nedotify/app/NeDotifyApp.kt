@@ -28,7 +28,12 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
      */
     val mediaDatabase by lazy {StandaloneDatabaseProvider(this)}
     val downloads by lazy {Downloads(this,repository,ioScope,mediaDatabase)}
-    private val bootstrap by lazy {ioScope.async {repository;downloads;Unit}}
+    private val bootstrap by lazy {
+        ioScope.async {
+            WaveMetadataCache.installDiskCache(File(cacheDir, "wave-metadata-cache.json"), ioScope)
+            repository; downloads; Unit
+        }
+    }
     /** UI/service callers suspend instead of contending for synchronized lazy locks on Main. */
     suspend fun awaitUiBootstrap() {bootstrap.await()}
     override fun onCreate() {
@@ -83,7 +88,7 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
         val database=Room.databaseBuilder(this,LibraryDatabase::class.java,"nedotify-android.db")
             .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4,
                 LibraryDatabase.MIGRATION_4_5,LibraryDatabase.MIGRATION_5_6,LibraryDatabase.MIGRATION_6_7,
-                LibraryDatabase.MIGRATION_7_8).build()
+                LibraryDatabase.MIGRATION_7_8, LibraryDatabase.MIGRATION_8_9).build()
         LibraryRepository(this,database.library(),Preferences(this),MusicNetwork())
     }
 }

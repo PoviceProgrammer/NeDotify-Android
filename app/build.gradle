@@ -10,7 +10,7 @@ android {
         applicationId = 'ru.nedotify.app'
         minSdk = 31
         targetSdk = 37
-        versionCode = 30201
+        versionCode = 30202
         versionName = '3.2.1'
         testInstrumentationRunner = providers.gradleProperty('waveDeviceTests').isPresent()
             ? 'ru.nedotify.app.testing.WaveRestartTestRunner'

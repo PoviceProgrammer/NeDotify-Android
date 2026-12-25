@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
 
 internal enum class HomeRelation { RADIO, RELEASE_OR_CREDIT, ARTIST_RADIO, ARTIST }
 
@@ -67,7 +68,10 @@ internal suspend fun collectHomeCandidates(
 }
 
 /** Deezer rows carry native catalog IDs. The existing playback resolver matches audio on play. */
-internal class HomeDeezerCatalog(private val network: MusicNetwork) {
+internal class HomeDeezerCatalog(
+    private val network: MusicNetwork,
+    private val budget: SearchProviderBudget = SearchProviderBudget(),
+) {
     private val catalogId = Regex("[1-9][0-9]{0,19}")
     suspend fun popular() = tracks("https://api.deezer.com/chart/0/tracks?limit=50")
 
@@ -81,7 +85,7 @@ internal class HomeDeezerCatalog(private val network: MusicNetwork) {
 
     suspend fun releaseAndCredits(id: String): List<Track> {
         if (!catalogId.matches(id)) return emptyList()
-        val entry = sourceObject(network.get("https://api.deezer.com/track/$id", maxBytes = 256 * 1024))
+        val entry = deezerJson("https://api.deezer.com/track/$id", maxBytes = 256 * 1024)
         if (entry.optText("id") != id) return emptyList()
         val bpm = entry.optDouble("bpm").takeIf { it.isFinite() && it in 30.0..260.0 }
         val gain = entry.optDouble("gain").takeIf { it.isFinite() }
@@ -117,6 +121,13 @@ internal class HomeDeezerCatalog(private val network: MusicNetwork) {
     }
 
     private suspend fun tracks(url: String) = rows(url).mapNotNull(::deezerTrack).distinctBy { it.id }
-    private suspend fun rows(url: String) = sourceObject(network.get(url, maxBytes = 512 * 1024))
+    private suspend fun rows(url: String) = deezerJson(url, maxBytes = 512 * 1024)
         .optJSONArray("data")?.objects().orEmpty()
+
+    private suspend fun deezerJson(url: String, maxBytes: Int = 512 * 1024): JSONObject =
+        budget.request("deezer", timeoutMs = 6_000L, background = true) {
+            val root = sourceObject(network.get(url, maxBytes = maxBytes))
+            root.optJSONObject("error")?.let { throw deezerFailureFor(it) }
+            root
+        }
 }

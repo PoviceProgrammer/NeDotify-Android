@@ -59,7 +59,7 @@ class CatalogPlaybackFallbackTest {
                 repository.preparePlayback(listOf(itunesSkyHigh), itunesSkyHigh.id)
                 val stream = repository.resolve(itunesSkyHigh)
                 assertEquals("https://cf-media.sndcdn.com/fixture.mp3", stream.url)
-                assertEquals(1, hangingCalls.get())
+                assertTrue(hangingCalls.get() in 1..2)
             }
         } finally {
             releaseYouTube.countDown()
@@ -85,7 +85,7 @@ class CatalogPlaybackFallbackTest {
         }
     }
 
-    @Test fun slowYouTubeProbeLeavesTimeForSoundCloudAndDoesNotReportSearchFailure() = runBlocking {
+    @Test fun slowYouTubeProbePreservesTheUnverifiedYouTubeResult() = runBlocking {
         for (soundCloudAvailable in listOf(true, false)) {
             val releaseYouTube = CountDownLatch(1)
             val youtubeCalls = AtomicInteger()
@@ -100,7 +100,7 @@ class CatalogPlaybackFallbackTest {
                     assertEquals("youtube:TW9d8vYrVFQ", hit.track.id)
                     assertEquals(!soundCloudAvailable, hit.temporaryUnverified)
                     assertFalse(SearchBatch.Unavailable in batches)
-                    assertEquals(1, youtubeCalls.get())
+                    assertTrue(youtubeCalls.get() in 1..2)
                 }
             } finally {
                 releaseYouTube.countDown()
@@ -223,7 +223,9 @@ class CatalogPlaybackFallbackTest {
                         "sectionListRenderer":{"contents":[$shelf]}}}}]}}}"""
                 }
             }
-            "music.youtube.com" to "/youtubei/v1/player" -> {
+            "music.youtube.com" to "/youtubei/v1/visitor_id" -> """{"responseContext":{"visitorData":"fixtureVisitor"}}"""
+            "music.youtube.com" to "/youtubei/v1/player",
+            "www.youtube.com" to "/youtubei/v1/player" -> {
                 youtubeCalls.incrementAndGet()
                 releaseYouTube?.await(20, TimeUnit.SECONDS)
                 if (youTubeAvailable)

@@ -22,7 +22,7 @@ internal object PlaylistTextAndFileParser {
     private val exactClock = Regex("""^\s*(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\s*$""")
     private val spacedSeparator = Regex("""\s+[—–-]\s+""")
     private val dashSeparator = Regex("""\s*[—–]\s*""")
-    private val extInfPattern = Regex("""^#EXTINF:(-?\d+(?:\.\d+)?)\s*,(.*)$""")
+    private val extInfPattern = Regex("""^#EXTINF:(-?\d+(?:\.\d+)?)(?:\s+[^,]*)?,(.*)$""")
 
     private data class ParsedItem(val artist: String, val title: String, val durationMs: Long)
 

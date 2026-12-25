@@ -70,6 +70,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     ))
     internal val playlistLink = _playlistLink.asStateFlow()
     private var playlistLinkCheck: Job? = null
+    private var playlistLinkCheckGeneration = 0L
     internal val transferPlaylists = repository.dao.playlists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val _transferOptions = MutableStateFlow(PlaylistTransferOptions(
@@ -188,6 +189,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         val reading = current.copy(checking = true, preview = null, error = null, extracted = 0)
         _playlistLink.value = reading
         playlistLinkCheck?.cancel()
+        val generation = ++playlistLinkCheckGeneration
         playlistLinkCheck = viewModelScope.launch {
             try {
                 val (fileName, preview) = withContext(Dispatchers.IO) {
@@ -210,6 +212,10 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                     preview = null,
                     error = (failure as? SourceFailure)?.message ?: "Не удалось прочитать файл плейлиста",
                 )
+            } finally {
+                if (playlistLinkCheckGeneration == generation) {
+                    _playlistLink.update { if (it.checking) it.copy(checking = false) else it }
+                }
             }
         }
     }
@@ -237,6 +243,8 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         if (current.platform?.importEnabled != true || current.link.isBlank() || current.checking || current.submitting || current.submitted) return
         val checking = current.copy(checking = true, preview = null, error = null, extracted = 0)
         _playlistLink.value = checking
+        playlistLinkCheck?.cancel()
+        val generation = ++playlistLinkCheckGeneration
         playlistLinkCheck = viewModelScope.launch {
             try {
                 val preview = withTimeoutOrNull(45_000) {
@@ -255,6 +263,10 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
             } catch (failure: Exception) {
                 ensureActive()
                 _playlistLink.value = current.copy(preview = null, error = (failure as? SourceFailure)?.message ?: "Не удалось проверить ссылку")
+            } finally {
+                if (playlistLinkCheckGeneration == generation) {
+                    _playlistLink.update { if (it.checking) it.copy(checking = false) else it }
+                }
             }
         }
     }

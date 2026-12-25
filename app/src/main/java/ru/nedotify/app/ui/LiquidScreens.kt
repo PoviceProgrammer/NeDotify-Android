@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -18,7 +19,11 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -47,8 +53,12 @@ import ru.nedotify.app.data.WaveMood
 import ru.nedotify.app.data.WaveSettings
 import ru.nedotify.app.data.WaveStatus
 import ru.nedotify.app.ui.style.controls.*
+import ru.nedotify.app.ui.style.BrandedSurfaceLevel
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.brandedContourColor
+import ru.nedotify.app.ui.style.brandedSurface
+import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /** Pure screen inputs. Artwork always belongs to the represented track/playlist. */
@@ -135,14 +145,174 @@ private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
 
 private val HomeTrackCoverSize = DpSize(152.dp, 152.dp)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     val gutter = DesignTokens.Spacing.lg.dp
     val featuredId = state.currentTrack?.id ?: state.hero?.id
     val recent = remember(state.continueTracks, featuredId) { state.continueTracks.filterNot { it.id == featuredId } }
+    val wavePrimaryAction = actions.toggleWave ?: actions.startWave
+    val waveBlockedByError = state.waveStatus == WaveStatus.TEMPORARY_ERROR || state.waveStatus == WaveStatus.EXHAUSTED
+    val isWavePreparing = state.waveStarting || state.waveStatus == WaveStatus.PREPARING
+    val now = state.currentTrack
+    val waveIsPlayingOrBuffering = state.waveActive && !waveBlockedByError &&
+        now != null && (now.playing || (now.buffering && now.playWhenReady))
+    var waveSettingsSheetOpen by rememberSaveable { mutableStateOf(false) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 24.dp + chromeBottomPadding())) {
-        actions.startWave?.let { start -> item(key = "my-wave") { WaveStartButton(start, state.waveStarting) } }
+        wavePrimaryAction?.let { primaryAction ->
+            item(key = "my-wave") {
+                val palette = MaterialTheme.colorScheme
+                val shape = RoundedCornerShape(DesignTokens.Radius.small.dp)
+                val primaryEnabled = !isWavePreparing
+                val caption = when {
+                    isWavePreparing -> "Запускаем…"
+                    state.waveStatus == WaveStatus.TEMPORARY_ERROR -> "Ошибка подбора"
+                    state.waveStatus == WaveStatus.EXHAUSTED -> "Нет доступных треков"
+                    state.waveStatus == WaveStatus.REPLENISHING -> "Формируем рекомендации…"
+                    waveIsPlayingOrBuffering && now != null && now.title.isNotBlank() ->
+                        "${waveModeCaption(state.waveSettings)} · ${now.title}"
+                    state.waveActive && state.waveStatus == WaveStatus.PAUSED ->
+                        "На паузе · ${waveModeCaption(state.waveSettings)}"
+                    else -> waveModeCaption(state.waveSettings)
+                }
+                val actionLabel = when {
+                    isWavePreparing -> "Запускаем «Мою волну»"
+                    waveIsPlayingOrBuffering -> "Пауза «Моя волна»"
+                    else -> "Включить «Мою волну»"
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .clip(shape)
+                                .background(palette.primary)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = rememberBrandedIndication(),
+                                    enabled = primaryEnabled,
+                                    role = Role.Button,
+                                    onClickLabel = actionLabel,
+                                    onClick = primaryAction,
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (isWavePreparing) {
+                                CircularProgressIndicator(Modifier.size(20.dp), color = palette.onPrimary, strokeWidth = 2.dp)
+                            } else {
+                                AnimatedIcon(
+                                    when {
+                                        waveIsPlayingOrBuffering -> AppIcons.Pause
+                                        state.waveActive -> AppIcons.Play
+                                        else -> AppIcons.Wave
+                                    },
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = palette.onPrimary,
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    "Моя волна",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.onPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    caption,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.onPrimary.copy(alpha = 0.86f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        BrandedIconButton(
+                            onClick = { waveSettingsSheetOpen = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .heightIn(min = 48.dp)
+                                .clip(shape)
+                                .background(palette.surfaceContainerHigh.copy(alpha = 0.72f))
+                                .border(1.dp, brandedContourColor(), shape)
+                                .testTag("my-wave-settings-button"),
+                            contentDescription = "Настройки волны",
+                        ) {
+                            AnimatedIcon(LiquidIcons.LyricsSettings, null, Modifier.size(20.dp), tint = palette.onSurface)
+                        }
+                    }
+                    if (waveBlockedByError) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .brandedSurface(
+                                    BrandedSurfaceLevel.Matte,
+                                    12.dp,
+                                    contour = true,
+                                    backgroundColor = palette.surfaceContainerLow,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("my-wave-recovery-row"),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = state.waveStatusMessage?.takeIf { it.isNotBlank() }
+                                    ?: if (state.waveStatus == WaveStatus.EXHAUSTED) {
+                                        "Нет доступных рекомендаций под текущие настройки"
+                                    } else {
+                                        "Временная ошибка подбора треков"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val canReset = !state.waveSettings.isDefault &&
+                                (actions.resetWaveSettings != null || actions.setWaveSettings != null)
+                            val retryAction = actions.retryWave ?: actions.startWave
+                            if (canReset || retryAction != null) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                                ) {
+                                    if (canReset) {
+                                        BrandedTextButton(
+                                            onClick = {
+                                                actions.resetWaveSettings?.invoke()
+                                                    ?: actions.setWaveSettings?.invoke(WaveSettings())
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("my-wave-reset-button"),
+                                        ) {
+                                            Text("Сбросить")
+                                        }
+                                    }
+                                    if (retryAction != null) {
+                                        BrandedTextButton(
+                                            onClick = retryAction,
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("my-wave-retry-button"),
+                                        ) {
+                                            Text("Повторить")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (featuredId != null) item(key = "hero") {
             LiquidSectionHeading("Продолжить слушать")
             LiquidHomeHero(state, actions, cover)
@@ -186,6 +356,45 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
             }
         }
         homeDiscovery(state, actions, cover)
+    }
+    if (waveSettingsSheetOpen) {
+        WaveSettingsBottomSheet(
+            waveSettings = state.waveSettings,
+            hasPersonalizationData = state.hasPersonalizationData,
+            isColdStart = state.isColdStart,
+            offline = state.offline,
+            onDismiss = { waveSettingsSheetOpen = false },
+            onSelectMode = { mode ->
+                actions.setWaveSettings?.invoke(state.waveSettings.copy(mode = mode))
+                    ?: actions.setWaveMode?.invoke(mode)
+            },
+            onSelectMood = { mood ->
+                val atomic = actions.setWaveSettings
+                if (atomic != null) {
+                    atomic(WaveSettings(WaveMode.MOOD, mood))
+                } else {
+                    actions.setWaveMood?.invoke(mood)
+                    if (state.waveSettings.mode != WaveMode.MOOD) {
+                        actions.setWaveMode?.invoke(WaveMode.MOOD)
+                    }
+                }
+            },
+            onResetWaveSettings = actions.resetWaveSettings ?: actions.setWaveSettings?.let { set ->
+                { set(WaveSettings()) }
+            },
+            onOpenYourSound = actions.openWaveTuning?.let { open ->
+                {
+                    waveSettingsSheetOpen = false
+                    open()
+                }
+            },
+            onOpenBlocked = actions.openWaveBlocked?.let { open ->
+                {
+                    waveSettingsSheetOpen = false
+                    open()
+                }
+            },
+        )
     }
 }
 

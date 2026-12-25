@@ -27,6 +27,7 @@ internal object CommonSourceUtils {
             "deezer" -> "Deezer"
             "lmusic" -> "LMusic"
             "hitmos" -> "Hitmos"
+            "musicbrainz" -> "MusicBrainz"
             else -> source
         }
     }

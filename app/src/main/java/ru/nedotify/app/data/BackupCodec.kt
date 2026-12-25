@@ -417,6 +417,7 @@ object BackupCodec {
                 "soundcloud" -> if (!soundCloudId.matches(track.sourceId) || track.id != "soundcloud:${track.sourceId}") fail("неверный идентификатор SoundCloud")
                 "yandex" -> if (!yandexTrackIdPattern.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
                 "vk" -> if (!vkAudioIdPattern.matches(track.sourceId) || track.id != "vk:${track.sourceId}") fail("неверный идентификатор VK Музыки")
+                "musicbrainz" -> if (!uuid.matches(track.sourceId) || track.id != "musicbrainz:${track.sourceId}") fail("неверный идентификатор MusicBrainz")
                 "deezer", "spotify", "lmusic" ->
                     if (!validExtraTrackId(track.source, track.sourceId) || track.id != "${track.source}:${track.sourceId}")
                         fail("неверный идентификатор источника")

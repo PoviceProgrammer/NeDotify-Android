@@ -27,6 +27,7 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
     number: Int? = null, active: Boolean = false, playing: Boolean = false, onFavorite: (() -> Unit)? = null) {
     val item=row.download;val track=row.track
     val exporting by model.exporting.collectAsStateWithLifecycle()
+    val activeExports by model.activeExportIds.collectAsStateWithLifecycle()
     val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
     var confirmRemove by remember {mutableStateOf(false)}
     var now by remember(item.trackId, item.retryNotBefore) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -99,14 +100,32 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 if(item.state!="removing")BrandedIconButton({confirmRemove=true},contentDescription=if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку"){AnimatedIcon(AppIcons.Delete,null)}
             }
             LiquidReveal(track.id in waitingForExport || item.state == "complete") {
-                LiquidSwap(track.id in waitingForExport, label = "download-export", motion = { _, _ -> LiquidTransition.Fade }) { waiting ->
-                    if (waiting) BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
-                        Text("Отменить сохранение аудиофайла")
-                    } else BrandedTextButton(onClick = { model.exportDownload(track.id) }, enabled = exporting == null && item.state == "complete") {
-                        AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (exporting == track.id) "Сохраняем M4A…" else "Сохранить аудиофайл (M4A)")
-                    }
+                when {
+                    item.state != "complete" && track.id in waitingForExport ->
+                        BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
+                            Text("Отменить сохранение аудиофайла")
+                        }
+                    item.state == "complete" && (track.id in activeExports || exporting == track.id) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Сохраняем M4A…",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
+                                Text("Отменить")
+                            }
+                        }
+                    else ->
+                        BrandedTextButton(
+                            onClick = { model.exportDownload(track.id) },
+                            enabled = exporting == null && activeExports.isEmpty() && item.state == "complete",
+                        ) {
+                            AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Сохранить аудиофайл (M4A)")
+                        }
                 }
             }
             LiquidReveal(item.state=="downloading") {

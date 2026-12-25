@@ -292,8 +292,13 @@ class VkPlaylistClientTest {
             val forbidden = assertThrows(SourceFailure::class.java) { runBlocking { client.resolve(track) } }
             assertEquals(403, forbidden.httpCode)
 
-            val catalogError = assertThrows(SourceFailure::class.java) { runBlocking { client.playableOrNull(catalog) } }
-            assertEquals(403, catalogError.httpCode)
+            // HIGH-09: track-level 403 in playableOrNull returns null so CatalogMatcher can fall back,
+            // while 429 rate limits still propagate to pause the import.
+            assertNull(client.playableOrNull(catalog))
+
+            mode = "429_reload"
+            val catalogRateLimited = assertThrows(SourceFailure::class.java) { runBlocking { client.playableOrNull(catalog) } }
+            assertEquals(429, catalogRateLimited.httpCode)
         }
     }
 

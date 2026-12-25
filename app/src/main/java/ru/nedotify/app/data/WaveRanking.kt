@@ -605,8 +605,13 @@ internal class WaveRanking(private val config: WaveRankingConfig, private val ra
                         hardEligible(it, relaxCooldown = true)
                 }
                 if (tier3.isEmpty()) null else {
-                    val nonAdjacent = if (lastArtist.isNullOrBlank()) tier3
-                    else tier3.filter { it.artistKey != lastArtist }.ifEmpty { tier3 }
+                    val modePreferred = when (mode) {
+                        WaveMode.NEW -> tier3.filterNot { it.familiar }.ifEmpty { tier3 }
+                        WaveMode.FAMILIAR -> tier3.filter { it.familiar }.ifEmpty { tier3 }
+                        else -> tier3
+                    }
+                    val nonAdjacent = if (lastArtist.isNullOrBlank()) modePreferred
+                    else modePreferred.filter { it.artistKey != lastArtist }.ifEmpty { modePreferred }
                     val oldest = nonAdjacent.minWithOrNull(
                         compareBy<WaveCandidate> { ordered.indexOfLast { past -> past.recordingId == it.recordingId } }
                             .thenBy { selection.memory.records[it.recordingId]?.heard ?: it.lastPlayed }

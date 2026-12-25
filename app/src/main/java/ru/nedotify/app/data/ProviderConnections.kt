@@ -313,7 +313,7 @@ class ProviderConnections(
         lock.withLock {
             // The pending login must still be there: a logout or a new login wins.
             if(pending.match(awaiting.state)==null)throw changed()
-            store.write("spotify_token",received.json());token=received;spotifyGeneration++
+            store.write("spotify_token",received.json());token=received;spotifyGeneration++;spotifyRevision++
             // The login is consumed only now: the token has been stored.
             dropPending(awaiting.state);publish()
         }
@@ -338,7 +338,7 @@ class ProviderConnections(
                 lastFmKey=null
                 _status.value=_status.value.copy(lastFmRevision=_status.value.lastFmRevision+1)
             }
-            "spotify"->lock.withLock {store.remove("spotify_token");store.remove("spotify_pending");token=null;pending=PendingLogins.EMPTY;spotifyGeneration++}
+            "spotify"->lock.withLock {store.remove("spotify_token");store.remove("spotify_pending");token=null;pending=PendingLogins.EMPTY;spotifyGeneration++;spotifyRevision++}
             "yandex"->lock.withLock {store.remove("yandex_token");store.remove("yandex_user");yandexToken=null;yandexUid="";yandexGeneration++;_status.value=_status.value.copy(yandexName="")}
             // The started login is abandoned. The account keeps its own state.
             "spotify-login"->cancelSpotifyLogin()
@@ -359,6 +359,7 @@ class ProviderConnections(
     private suspend fun refreshSpotify(current:ProviderToken,generation:Long):Access {
         // Another caller may have refreshed while this one waited for the flight.
         val live=lock.withLock {token to spotifyGeneration}
+        if(live.second!=generation)throw changed()
         val already=live.first
         if(already!=null && already.access!=current.access && already.fresh(now()))return Access(already.access,live.second)
         if(current.refresh.isBlank()) {
@@ -379,7 +380,7 @@ class ProviderConnections(
         val refreshed=ProviderToken.response(response,now(),current.refresh)
         return lock.withLock {
             // A logout or a new login during the refresh wins: the old token must not come back.
-            if(token?.access!=current.access)throw changed()
+            if(spotifyGeneration!=generation || token?.access!=current.access)throw changed()
             store.write("spotify_token",refreshed.json());token=refreshed;publish()
             Access(refreshed.access,spotifyGeneration)
         }
@@ -387,7 +388,7 @@ class ProviderConnections(
     private suspend fun dropSpotify(access:String,generation:Long) {
         lock.withLock {
             if(spotifyGeneration==generation && token?.access==access) {
-                store.remove("spotify_token");token=null;spotifyGeneration++;publish()
+                store.remove("spotify_token");token=null;spotifyGeneration++;spotifyRevision++;publish()
             }
         }
     }

@@ -93,8 +93,16 @@ internal fun waveReplacement(
             }
         } else best(pool)
         if (picked == null) {
-            if (modeChanged) {
-                slot.exposure?.let(prefix::add)
+            if (modeChanged || index > first) {
+                val existing = slot.exposure
+                if (existing != null && prefix.any { it.recordingId == existing.recordingId }) {
+                    val fallback = ranking.next(pool, selection, now, 1, allowFallback = true).firstOrNull()
+                        ?: return null
+                    prefix += fallback.exposure()
+                    result += fallback
+                    continue
+                }
+                existing?.let(prefix::add)
                 result += null
                 continue
             }

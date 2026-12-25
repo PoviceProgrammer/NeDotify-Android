@@ -3,6 +3,7 @@ package ru.nedotify.app.downloads
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -32,6 +33,8 @@ internal class ProgressiveDownloadHttp(
     private val requireRestart: () -> Unit,
     private val continuations: Call.Factory,
     private val rangeChunkBytes: Long? = null,
+    private val requireResumeValidator: Boolean = true,
+    private val acceptRedirectUrl: (HttpUrl) -> Boolean = { ru.nedotify.app.data.MediaUrlPolicy.acceptsAnySource(it.toString()) },
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -50,12 +53,14 @@ internal class ProgressiveDownloadHttp(
             }
 
             val range = readRange(response, start, requestEnd)
-            if (start > 0) checkValidator(response.headers, saved, requireSaved = true)
+            if (start > 0) checkValidator(response.headers, saved, requireSaved = requireResumeValidator)
             val current = saved ?: responseValidator(response.headers)
             if (start == 0L) saveValidator(current)
             val last = range.total?.let { minOf(end ?: Long.MAX_VALUE, it - 1) } ?: end
             if (last == range.last) return response
-            val allowSessionJoin = start == 0L && range.total != null
+            // A playback seek opens the same signed representation at a new position.
+            // Downloads still require a saved validator when joining persisted bytes.
+            val allowSessionJoin = (start == 0L || !requireResumeValidator) && range.total != null
             if (current == null && !allowSessionJoin) {
                 throw IOException("Источник не подтвердил неизменность частей аудиофайла")
             }
@@ -91,6 +96,11 @@ internal class ProgressiveDownloadHttp(
         val type = checkNotNull(first.body).contentType()
         val combinedLength = lastKnown?.let { it - range.first + 1 } ?: -1L
         val sessionEtag = first.header("ETag")?.trim()
+        val continuationBase = if (first.request.url != request.url && acceptRedirectUrl(first.request.url)) {
+            first.request
+        } else {
+            request
+        }
         val source = object : Source {
             private val lock = Any()
             private var response = first
@@ -143,7 +153,7 @@ internal class ProgressiveDownloadHttp(
                     }
                     val nextEnd = if (rangeChunkBytes == null) end
                         else chunkEnd(currentPosition, listOfNotNull(end, currentTotal?.minus(1)).minOrNull())
-                    val next = request.newBuilder().header("Range", "bytes=$currentPosition-${nextEnd ?: ""}").build()
+                    val next = continuationBase.newBuilder().header("Range", "bytes=$currentPosition-${nextEnd ?: ""}").build()
                     nextRequest = rangeRequest(next, currentPosition, nextEnd).withValidator(saved)
                 }
                 oldResponse.close()
@@ -319,7 +329,11 @@ private fun Request.withValidator(value: String?) =
 
 private fun responseValidator(headers: Headers): String? {
     val etag = headers["ETag"]?.trim()
-    if (etag != null) return etag.takeIf { it.length >= 2 && it.first() == '"' && it.last() == '"' }
+    if (etag != null && !etag.startsWith("W/", ignoreCase = true) &&
+        etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
+    ) {
+        return etag
+    }
     val modified = headers.getDate("Last-Modified") ?: return null
     val responseDate = headers.getDate("Date") ?: return null
     return headers["Last-Modified"]?.takeIf { modified.time <= responseDate.time - 60_000L }

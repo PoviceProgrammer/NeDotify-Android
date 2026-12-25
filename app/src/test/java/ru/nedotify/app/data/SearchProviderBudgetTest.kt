@@ -89,6 +89,19 @@ class SearchProviderBudgetTest {
         assertEquals("ok", budget.request("itunes") { "ok" })
     }
 
+    @Test fun capsFarFutureRetryAfterAndHandlesBackwardClockJump() = runTest {
+        var time = 1_000_000L
+        val budget = SearchProviderBudget { time }
+        runCatching { budget.request("soundcloud") { throw SourceFailure("Rate limit", 429, "86400") } }
+        assertFalse(budget.available("soundcloud"))
+        // Simulate wall clock stepping backwards by 20 minutes; cooldown must clamp to now + 10 min.
+        time = 100_000L
+        assertFalse(budget.available("soundcloud"))
+        time += ru.nedotify.app.downloads.MAX_RETRY_AFTER_MS
+        assertTrue(budget.available("soundcloud"))
+        assertEquals("ok", budget.request("soundcloud") { "ok" })
+    }
+
     @Test fun secondaryProvidersCannotOccupyAllMetadataSlots() = runTest {
         val budget = SearchProviderBudget()
         val stop = CompletableDeferred<Unit>()

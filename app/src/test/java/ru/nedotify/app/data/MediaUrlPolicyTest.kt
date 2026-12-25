@@ -176,6 +176,13 @@ class MediaUrlPolicyTest {
         val genericUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1".toHttpUrl()
         assertEquals(MediaUrlPolicy.USER_AGENT, MediaUrlPolicy.userAgentFor("youtube", genericUrl))
         assertEquals("https://music.youtube.com/", MediaUrlPolicy.refererFor("youtube", genericUrl))
+
+        val visionOsUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?id=1&c=VISIONOS".toHttpUrl()
+        assertEquals(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            MediaUrlPolicy.userAgentFor("youtube", visionOsUrl),
+        )
+        assertNull(MediaUrlPolicy.refererFor("youtube", visionOsUrl))
     }
     @Test fun `lmusic media policy enforces queryless stream endpoint`() {
         assertTrue(MediaUrlPolicy.accepts("lmusic", "https://lmusic.kz/api/stream/42"))

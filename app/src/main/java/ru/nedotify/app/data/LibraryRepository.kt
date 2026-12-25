@@ -97,7 +97,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             rows
         }.stateIn(resolverScope, SharingStarted.Lazily, null)
     }
-    private val searchProviderBudget = SearchProviderBudget()
+    internal val searchProviderBudget = SearchProviderBudget()
     private val artistBestResultResolver by lazy {
         ArtistBestResultResolver(
             sources = musicCatalog.artistCatalogSources(searchProviderBudget),
@@ -159,6 +159,21 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                     searchProviderBudget.request(source, 3_000) { resolveDirectStream(track, source, quality) }
                 else resolveDirectStream(track, source, quality)
             },
+            resolveYouTubeCandidates = { track, quality, excluded ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request("youtube", 3_000) { youtube.resolveCandidates(track, quality, excluded) }
+                else youtube.resolveCandidates(track, quality, excluded)
+            },
+            isNetworkConnected = {
+                try {
+                    val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+                    val active = manager?.activeNetwork
+                    val caps = active?.let(manager::getNetworkCapabilities)
+                    active != null && caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                } catch (_: Exception) {
+                    true
+                }
+            },
             resolveSoundCloudRenditions = { recording, quality ->
                 if (currentCoroutineContext()[SearchTransport.Key] != null)
                     searchProviderBudget.request("soundcloud", 2_500) {
@@ -206,15 +221,26 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             preferredCandidates = preferredCandidates,
         )
 
-    internal suspend fun resolveWaveAudio(track: Track, allowedSources: Set<String>): ResolvedStream? {
+    internal suspend fun resolveWaveAudio(
+        track: Track,
+        allowedSources: Set<String>,
+        failedSource: String? = null,
+    ): ResolvedStream? {
         if (allowedSources.isEmpty() || preferences.appearance.first().offline) return null
         val quality = audioSettings.settings.first().quality
-        return resolutionCoordinator.resolveRemote(track, quality, budgetMillis = 12_000,
-            rememberFallback = false, allowedAudioSources = allowedSources, acceptStream = { stream ->
+        return resolutionCoordinator.resolveRemote(
+            track,
+            quality,
+            budgetMillis = 12_000,
+            rememberFallback = false,
+            failedSource = failedSource,
+            allowedAudioSources = allowedSources,
+            acceptStream = { stream ->
                 val origin = stream.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
                 origin != null && origin in allowedSources &&
                     withTimeoutOrNull(2_800) { network.confirmWaveAudio(stream, origin) } == true
-            }).copy(requestedQuality = quality)
+            },
+        ).copy(requestedQuality = quality)
     }
 
     internal suspend fun prepareYandexCatalogTrack(item: CatalogTrack): Track =
@@ -272,6 +298,8 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         canTryNext: (Exception) -> Boolean,
         quality: String? = null,
         hasTransferProgress: () -> Boolean = { false },
+        beforeTransfer: suspend () -> Unit = {},
+        cleanupFailedFormat: suspend (ResolvedStream) -> Unit = {},
         transfer: suspend (ResolvedStream) -> Unit,
     ): ResolvedStream = resolutionCoordinator.resolveDownload(
         track = track,
@@ -279,6 +307,8 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         rememberFallback = true,
         hasTransferProgress = hasTransferProgress,
         qualityOverride = quality,
+        beforeTransfer = beforeTransfer,
+        cleanupFailedFormat = cleanupFailedFormat,
         transfer = transfer,
     )
     internal suspend fun invalidatePlaybackStream(id: String, url: String) {
@@ -620,7 +650,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         val collection=MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         context.contentResolver.query(collection,arrayOf(MediaStore.Audio.Media._ID,MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,MediaStore.Audio.Media.ALBUM,MediaStore.Audio.Media.DURATION,MediaStore.Audio.Media.ALBUM_ID,MediaStore.Audio.Media.MIME_TYPE),
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0",null,null)?.use { cursor ->
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND COALESCE(${MediaStore.Audio.Media.RELATIVE_PATH}, '') NOT LIKE 'Music/NeDotify%'",null,null)?.use { cursor ->
             val batch=mutableListOf<Track>()
             val albumArtwork=android.util.LruCache<Long,String>(128)
             while(cursor.moveToNext()) {

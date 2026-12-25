@@ -1,5 +1,6 @@
 package ru.nedotify.app.downloads
 
+import kotlinx.coroutines.CancellationException
 import ru.nedotify.app.data.SourceConnectionFailure
 import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
@@ -122,6 +123,17 @@ class DiskFullException(val reason: String) : IOException(reason)
 /** The failure of a volume whose free space cannot be read. */
 class FreeSpaceUnknownException : IOException("Не удалось проверить свободное место. Повторите загрузку")
 
+/** Raised when a metered network violates the user's unmetered-only download restriction. */
+internal class MeteredNetworkDeferredException : IOException("Загрузка отложена до подключения к безлимитной сети")
+
+/** Cancels active downloads when the unmetered-only restriction becomes active mid-flight. */
+internal class MeteredNetworkCancellationException : CancellationException("Загрузка отложена до подключения к безлимитной сети")
+
+internal fun isMeteredDeferredError(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(12).any {
+        it is MeteredNetworkDeferredException || it is MeteredNetworkCancellationException
+    }
+
 /**
  * Whether the failure is "the disk is full".
  *
@@ -184,10 +196,10 @@ internal class DeterministicAudioDefect(message: String) : SourceFailure(message
  * retry only at the media URL.
  */
 fun downloadRetry(error: Throwable, attempt: Int, status: Int?): Boolean {
-    if (isDiskFull(error) || error is FreeSpaceUnknownException || !downloadCanRetry(attempt, status))
+    if (error is MeteredNetworkDeferredException || isDiskFull(error) || error is FreeSpaceUnknownException || !downloadCanRetry(attempt, status))
         return false
     val chain = generateSequence(error) { it.cause }.take(12).toList()
-    if (chain.any { it is DeterministicAudioDefect }) return false
+    if (chain.any { it is MeteredNetworkDeferredException || it is DeterministicAudioDefect }) return false
     if (status == 401 || status == 403) return isMediaAccessFailure(error)
     if (error is InvalidDownloadedAudio) return true
     val source = chain.filterIsInstance<SourceFailure>().firstOrNull()

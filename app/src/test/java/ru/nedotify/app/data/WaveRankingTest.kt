@@ -149,8 +149,11 @@ class WaveRankingTest {
         assertTrue(canceledProbe.isCompleted)
     }
 
-    @Test fun audioProbeUsesNormalGetAndChecksTheFirstHlsSegment() = runBlocking {
+    @Test fun audioProbeUsesRangeForProgressiveAndConfirmsFmp4Aes128AndWebm() = runBlocking {
         val requests = mutableListOf<Pair<String, String?>>()
+        val fmp4Init = byteArrayOf(0, 0, 0, 24, 's'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        val webmHeader = byteArrayOf(0x1a, 0x45, 0xdf.toByte(), 0xa3.toByte(), 0, 0, 0, 0)
+        val encryptedSeg = byteArrayOf(0x55, 0x11, 0x22, 0x33, 0x44, 0x66, 0x77, 0x88.toByte())
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val path = request.url.encodedPath
@@ -158,10 +161,17 @@ class WaveRankingTest {
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")
             when (path) {
                 "/denied" -> response.code(403).body("Denied".toResponseBody())
-                "/playlist" -> response.code(200).request(request.newBuilder()
+                "/playlist.m3u8" -> response.code(200).request(request.newBuilder()
                     .url("https://cf-media.sndcdn.com/redirected/list.m3u8").build())
                     .body("#EXTM3U\n#EXTINF:5,\nsegment.aac\n".toResponseBody())
                 "/redirected/segment.aac" -> response.code(200).body("ID3media".toResponseBody())
+                "/fmp4.m3u8" -> response.code(200)
+                    .body("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:5,\nseg.m4s\n".toResponseBody())
+                "/init.mp4" -> response.code(200).body(fmp4Init.toResponseBody())
+                "/aes.m3u8" -> response.code(200)
+                    .body("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:5,\nseg.ts\n".toResponseBody())
+                "/seg.ts" -> response.code(200).body(encryptedSeg.toResponseBody())
+                "/audio.webm" -> response.code(200).body(webmHeader.toResponseBody())
                 else -> response.code(200).body("<html>error</html>".toResponseBody())
             }.build()
         }.build()
@@ -170,8 +180,61 @@ class WaveRankingTest {
         val failure = runCatching { network.confirmWaveAudio(stream("denied"), "soundcloud") }.exceptionOrNull()
         assertEquals(403, (failure as? SourceFailure)?.httpCode)
         assertFalse(network.confirmWaveAudio(stream("html"), "soundcloud"))
-        assertTrue(network.confirmWaveAudio(stream("playlist"), "soundcloud"))
-        assertEquals(listOf("/denied", "/html", "/playlist", "/redirected/segment.aac").map { it to null }, requests)
+        assertTrue(network.confirmWaveAudio(stream("playlist.m3u8"), "soundcloud"))
+        assertTrue(network.confirmWaveAudio(stream("fmp4.m3u8"), "soundcloud"))
+        assertTrue(network.confirmWaveAudio(stream("aes.m3u8"), "soundcloud"))
+        assertTrue(network.confirmWaveAudio(stream("audio.webm"), "soundcloud"))
+        assertEquals(
+            listOf(
+                "/denied" to "bytes=0-4095",
+                "/html" to "bytes=0-4095",
+                "/playlist.m3u8" to null,
+                "/redirected/segment.aac" to "bytes=0-4095",
+                "/fmp4.m3u8" to null,
+                "/init.mp4" to "bytes=0-4095",
+                "/aes.m3u8" to null,
+                "/seg.ts" to "bytes=0-4095",
+                "/audio.webm" to "bytes=0-4095",
+            ),
+            requests,
+        )
+    }
+
+    @Test fun confirmWaveAudioRejectsYouTubeStreamThatReturns403PastOpeningWindow() = runBlocking {
+        val totalBytes = 4_945_400L
+        val webmHeader = byteArrayOf(0x1a, 0x45, 0xdf.toByte(), 0xa3.toByte(), 0, 0, 0, 0)
+        val seenRanges = mutableListOf<Pair<String, String?>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val clientTag = request.url.queryParameter("c").orEmpty()
+            val range = request.header("Range")
+            seenRanges += clientTag to range
+            val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
+            val end = range?.substringAfter('-')?.toLongOrNull() ?: (totalBytes - 1L)
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")
+            if (clientTag == "IOS" && start >= 1_310_720L) {
+                response.code(403).body("Forbidden".toResponseBody())
+            } else {
+                val payload = if (start == 0L) webmHeader else byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+                response.code(206)
+                    .header("Content-Type", "audio/webm")
+                    .header("Content-Range", "bytes $start-$end/$totalBytes")
+                    .body(payload.toResponseBody())
+            }.build()
+        }.build()
+        val network = MusicNetwork(mediaHttp = client)
+
+        val iosUrl = "https://rr1---sn-test.googlevideo.com/videoplayback?id=IDu3_PvS3NU&itag=251&c=IOS"
+        val iosResult = runCatching { network.confirmWaveAudio(ResolvedStream(iosUrl, "audio/webm"), "youtube") }
+        val iosRejected = iosResult.isFailure || iosResult.getOrNull() == false
+        assertTrue("Truncated c=IOS stream must be rejected before entering My Wave", iosRejected)
+
+        val visionOsUrl = "https://rr1---sn-test.googlevideo.com/videoplayback?id=IDu3_PvS3NU&itag=251&c=VISIONOS"
+        assertTrue(network.confirmWaveAudio(ResolvedStream(visionOsUrl, "audio/webm"), "youtube"))
+        assertTrue(
+            "Tail range probe must be sent for large progressive YouTube streams",
+            seenRanges.any { (clientTag, range) -> clientTag == "VISIONOS" && range == "bytes=4941304-4945399" },
+        )
     }
 
     @Test fun networkRefillKeepsRoomForOtherArtistsAndSkipsDeniedRoutes() = runTest {

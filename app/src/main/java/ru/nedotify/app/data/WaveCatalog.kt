@@ -28,7 +28,11 @@ internal class WaveTagRotation {
 }
 
 /** Anonymous lookups use only the seed's public metadata. */
-internal class WaveCatalog(private val network: MusicNetwork, private val config: WaveRankingConfig) {
+internal class WaveCatalog(
+    private val network: MusicNetwork,
+    private val config: WaveRankingConfig,
+    private val budget: SearchProviderBudget = SearchProviderBudget(),
+) {
     private val artistIds = HashMap<String, String?>()
     private val moodTags = WaveTagRotation()
     private val playlistOffsets = mutableMapOf<String, Int>()
@@ -37,21 +41,30 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
     private val numericId = Regex("[1-9][0-9]{0,19}")
     private val mbidPattern = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
     private val isrcPattern = Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+    private val featuredArtist = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+""")
+
+    private fun cleanArtistName(raw: String): String =
+        RiffTrackIdentity.stripYoutubeTopic(raw).split(featuredArtist, limit = 2).first().trim()
+
+    private fun catalogArtistKey(raw: String): String =
+        HomeRecordingIdentity.artistKey(raw).ifBlank { artistKey(raw) }
 
     suspend fun listenBrainz(artist: String, secondHop: Boolean = false): List<WaveCatalogTrack> {
+        val cleaned = cleanArtistName(artist)
+        if (cleaned.isBlank()) return emptyList()
         val seedId = brainz.withLock {
-            val name = artistKey(artist)
+            val name = catalogArtistKey(cleaned)
             if (artistIds.containsKey(name)) return@withLock artistIds[name]
-            val literal = artist.replace("\\", "\\\\").replace("\"", "\\\"")
+            val literal = cleaned.replace("\\", "\\\\").replace("\"", "\\\"")
             val result = brainzGet("https://musicbrainz.org/ws/2/artist/", mapOf(
                 "query" to "artist:\"$literal\" OR alias:\"$literal\"", "fmt" to "json", "limit" to "30",
             ))
             val rows = result.optJSONArray("artists")?.objects().orEmpty()
             val id = rows.mapNotNull { row ->
                 val rowId = row.optText("id").takeIf(mbidPattern::matches) ?: return@mapNotNull null
-                val exactName = artistKey(row.optText("name")) == name
+                val exactName = catalogArtistKey(row.optText("name")) == name
                 val exactAlias = !exactName &&
-                    row.optJSONArray("aliases")?.objects().orEmpty().any { artistKey(it.optText("name")) == name }
+                    row.optJSONArray("aliases")?.objects().orEmpty().any { catalogArtistKey(it.optText("name")) == name }
                 if (!exactName && !exactAlias) return@mapNotNull null
                 val score = row.optInt("score", 0)
                 Triple(rowId, exactName, score)
@@ -101,11 +114,14 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
     }
 
     suspend fun deezerRelated(artist: String): List<WaveCatalogTrack> = coroutineScope {
+        val cleaned = cleanArtistName(artist)
+        if (cleaned.isBlank()) return@coroutineScope emptyList()
+        val targetKey = catalogArtistKey(cleaned)
         suspend fun rows(path: String, params: Map<String, String>): List<JSONObject> =
-            sourceObject(network.get(url("https://api.deezer.com/$path", params), maxBytes = 512 * 1024))
+            deezerJson(url("https://api.deezer.com/$path", params), maxBytes = 512 * 1024)
                 .optJSONArray("data")?.objects().orEmpty()
-        val id = rows("search/artist", mapOf("q" to artist, "limit" to "25"))
-            .filter { artistKey(it.optText("name")) == artistKey(artist) && numericId.matches(it.optText("id")) }
+        val id = rows("search/artist", mapOf("q" to cleaned, "limit" to "25"))
+            .filter { catalogArtistKey(it.optText("name")) == targetKey && numericId.matches(it.optText("id")) }
             .sortedByDescending { it.optLong("nb_fan", 0L) }
             .firstOrNull()?.optText("id") ?: return@coroutineScope emptyList()
         rows("artist/$id/related", mapOf("limit" to "4")).map { it.optText("id") }
@@ -125,7 +141,7 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
         val limit = config.moodCatalogLimit
         suspend fun page(path: String, params: Map<String, String> = emptyMap()): List<JSONObject> {
             val endpoint = url("https://api.deezer.com/$path", params + ("limit" to limit.toString()))
-            return sourceObject(network.get(endpoint, maxBytes = 512 * 1024))
+            return deezerJson(endpoint, maxBytes = 512 * 1024)
                 .optJSONArray("data")?.objects().orEmpty().take(limit)
         }
         val playlists = page("search/playlist", mapOf("q" to tag))
@@ -147,7 +163,7 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
     }
 
     suspend fun deezerChartTracks(limit: Int = 20): List<WaveCatalogTrack> = homeSourceCall {
-        sourceObject(network.get(url("https://api.deezer.com/chart/0/tracks", mapOf("limit" to limit.coerceIn(5, 40).toString())), maxBytes = 512 * 1024))
+        deezerJson(url("https://api.deezer.com/chart/0/tracks", mapOf("limit" to limit.coerceIn(5, 40).toString())), maxBytes = 512 * 1024)
             .optJSONArray("data")?.objects().orEmpty().mapNotNull { row ->
                 deezerTrack(row)?.let { track ->
                     WaveCatalogTrack(
@@ -159,6 +175,13 @@ internal class WaveCatalog(private val network: MusicNetwork, private val config
                 }
             }.distinctBy { it.track.id }
     }
+
+    private suspend fun deezerJson(url: String, maxBytes: Int = 512 * 1024): JSONObject =
+        budget.request("deezer", timeoutMs = 6_000L, background = true) {
+            val root = sourceObject(network.get(url, maxBytes = maxBytes))
+            root.optJSONObject("error")?.let { throw deezerFailureFor(it) }
+            root
+        }
 
     private suspend fun brainzGet(base: String, params: Map<String, String>): JSONObject {
         val host = base.toHttpUrl().host

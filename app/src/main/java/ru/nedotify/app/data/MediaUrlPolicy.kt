@@ -169,8 +169,14 @@ object MediaUrlPolicy : MediaHostPolicy {
         ),
         "youtube" to listOf("googlevideo.com", "*.googlevideo.com"),
         "yandex" to listOf("storage.mds.yandex.net", "*.storage.yandex.net", "music.yandex.net", "*.music.yandex.net"),
-        "lmusic" to listOf("lmusic.kz"),
-        "vk" to listOf("vkuseraudio.net", "*.vkuseraudio.net"),
+        "lmusic" to listOf("lmusic.kz", "*.lmusic.kz"),
+        "vk" to listOf(
+            "vkuseraudio.net", "*.vkuseraudio.net",
+            "vkuseraudio.com", "*.vkuseraudio.com",
+            "vk-cdn.net", "*.vk-cdn.net",
+            "userapi.com", "*.userapi.com",
+            "mycdn.me", "*.mycdn.me",
+        ),
     )
 
     private val referers: Map<String, String> = mapOf(
@@ -204,8 +210,10 @@ object MediaUrlPolicy : MediaHostPolicy {
         if (!url.fragment.isNullOrEmpty()) return null
         if (url.toString().length > MAX_URL_LENGTH) return null
         val source = sourceForHost(url.host)
-        // Intentionally strict per ExtraTrackSourcesTest: lmusic media URLs may not carry query parameters.
-        if (source == "lmusic" && (url.query != null || !lmusicAudioPath.matches(url.encodedPath))) return null
+        // Intentionally strict per ExtraTrackSourcesTest: root lmusic.kz media URLs may not carry query parameters.
+        if (source == "lmusic" && url.host.equals("lmusic.kz", ignoreCase = true) &&
+            (url.query != null || !lmusicAudioPath.matches(url.encodedPath))
+        ) return null
         return source
     }
 

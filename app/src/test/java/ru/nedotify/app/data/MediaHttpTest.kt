@@ -3,6 +3,7 @@ package ru.nedotify.app.data
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -14,6 +15,39 @@ import org.junit.Test
  * replaced by the metadata client or when the redirect policy is removed.
  */
 class MediaHttpTest {
+    @Test fun youtubePlaybackReadsBoundedRangesAndSeeks() {
+        val audio = ByteArray(1_200_000) { (it % 251).toByte() }
+        val ranges = mutableListOf<String?>()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val header = request.header("Range")
+            ranges += header
+            val match = header?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+            val start = match?.groupValues?.get(1)?.toInt() ?: 0
+            val end = match?.groupValues?.get(2)?.toInt()?.coerceAtMost(audio.lastIndex)
+            val accepted = end != null && end >= start && (end - start) < MediaHttp.YOUTUBE_RANGE_BYTES
+            val response = okhttp3.Response.Builder().request(request)
+                .protocol(okhttp3.Protocol.HTTP_1_1).message("Fixture")
+            if (accepted) {
+                response.code(206)
+                    .header("Content-Range", "bytes $start-$end/${audio.size}")
+                    .header("Content-Type", "audio/webm")
+                    .body(audio.copyOfRange(start, end!! + 1).toResponseBody())
+            } else response.code(403).body(byteArrayOf().toResponseBody())
+            response.build()
+        }.build()
+        val network = MusicNetwork(transport)
+        val request = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?id=recording").build()
+        network.playbackHttp.newCall(request).execute().use {
+            assertEquals(206, it.code)
+            assertArrayEquals(audio, it.body!!.bytes())
+        }
+        network.playbackHttp.newCall(request.newBuilder().header("Range", "bytes=600000-").build()).execute().use {
+            assertArrayEquals(audio.copyOfRange(600_000, audio.size), it.body!!.bytes())
+        }
+        assertTrue(ranges.all { it != null })
+    }
+
     /**
      * A policy over the local test servers.
      *
@@ -241,6 +275,30 @@ class MediaHttpTest {
             val genericReq = server.takeRequest()
             assertEquals(MediaUrlPolicy.USER_AGENT, genericReq.getHeader("User-Agent"))
             assertEquals("https://music.youtube.com/", genericReq.getHeader("Referer"))
+        } finally {
+            server.shutdown()
+            mirror.shutdown()
+        }
+    }
+
+    @Test fun `visionos media requests preserve safari user agent and omit referer across redirects`() {
+        val server = MockWebServer(); server.start()
+        val mirror = MockWebServer(); mirror.start()
+        val expectedUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        try {
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", mirror.url("/videoplayback?id=1").toString()))
+            mirror.enqueue(MockResponse().setResponseCode(200).setBody("visionos-audio"))
+
+            val client = client(server.url("/") to "youtube", mirror.url("/") to "youtube")
+            client.newCall(Request.Builder().url(server.url("/videoplayback?c=VISIONOS")).build()).execute().use {
+                assertEquals("visionos-audio", it.body?.string())
+            }
+            val hop1 = server.takeRequest()
+            val hop2 = mirror.takeRequest()
+            assertEquals(expectedUa, hop1.getHeader("User-Agent"))
+            assertNull(hop1.getHeader("Referer"))
+            assertEquals(expectedUa, hop2.getHeader("User-Agent"))
+            assertNull(hop2.getHeader("Referer"))
         } finally {
             server.shutdown()
             mirror.shutdown()

@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
 
 data class DailyMix(
     val id: String,
@@ -170,8 +171,20 @@ interface RiffDiscoveryGateway {
     suspend fun enrichArtistTags(artist: String): Set<String> = emptySet()
 }
 
-class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : RiffDiscoveryGateway {
-    private val catalog = HomeDeezerCatalog(repository.network)
+class RepositoryDiscoveryGateway internal constructor(
+    private val repository: LibraryRepository,
+    private val deezerBudget: SearchProviderBudget,
+) : RiffDiscoveryGateway {
+    constructor(repository: LibraryRepository) : this(repository, SearchProviderBudget())
+
+    private val catalog = HomeDeezerCatalog(repository.network, deezerBudget)
+
+    private suspend fun deezerJson(url: String, maxBytes: Int = 256 * 1024): JSONObject =
+        deezerBudget.request("deezer", timeoutMs = 6_000L, background = true) {
+            val root = sourceObject(repository.network.get(url, maxBytes = maxBytes))
+            root.optJSONObject("error")?.let { throw deezerFailureFor(it) }
+            root
+        }
     override suspend fun popular() = catalog.popular()
     override suspend fun appleChart(): List<Track> {
         val url = "https://itunes.apple.com/us/rss/topsongs/limit=25/json"
@@ -190,7 +203,10 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
         "soundcloud" -> repository.soundCloud.search(query)
         "youtube" -> repository.youtube.search(query)
         "yandex" -> repository.providers.yandex.search(query).map(repository.providers.yandex::playable)
-        "deezer", "spotify", "lmusic" -> repository.search(query, source)
+        "deezer" -> deezerBudget.request("deezer", timeoutMs = 6_000L, background = true) {
+            repository.search(query, "deezer")
+        }
+        "spotify", "lmusic" -> repository.search(query, source)
         else -> emptyList()
     }
 
@@ -243,38 +259,54 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
             .addQueryParameter("q", cleanArtist)
             .addQueryParameter("limit", "3")
             .build().toString()
-        val searchData = sourceObject(repository.network.get(searchUrl, maxBytes = 256 * 1024))
+        val searchData = deezerJson(searchUrl, maxBytes = 256 * 1024)
         val artistId = searchData.optJSONArray("data")?.objects().orEmpty()
             .firstOrNull()?.optText("id")?.takeIf { it.matches(Regex("[0-9]{1,20}")) }
             ?: return emptyList()
         return coroutineScope {
             val relatedJob = async {
-                runCatching {
+                try {
                     val relUrl = "https://api.deezer.com/artist/$artistId/related?limit=6"
-                    val relJson = sourceObject(repository.network.get(relUrl, maxBytes = 256 * 1024))
+                    val relJson = deezerJson(relUrl, maxBytes = 256 * 1024)
                     val relArtists = relJson.optJSONArray("data")?.objects().orEmpty().take(5)
                     relArtists.mapIndexed { idx, rel ->
                         async {
-                            val relId = rel.optText("id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return@async emptyList()
-                            val relName = rel.optText("name")
-                            val topUrl = "https://api.deezer.com/artist/$relId/top?limit=5"
-                            val topJson = sourceObject(repository.network.get(topUrl, maxBytes = 256 * 1024))
-                            val match = (0.95 - idx * 0.08).coerceAtLeast(0.45)
-                            topJson.optJSONArray("data")?.objects().orEmpty().mapNotNull { item ->
-                                val title = item.optText("title")
-                                val itemArtist = item.optJSONObject("artist")?.optText("name").orEmpty().ifBlank { relName }
-                                val durationMs = item.optLong("duration").coerceAtLeast(0L) * 1_000L
-                                if (title.isBlank() || itemArtist.isBlank() || RiffTrackIdentity.isSpamOrUnofficial(title, durationMs, itemArtist)) null
-                                else DiscoveryHint(title, itemArtist, durationMs, "related", match)
+                            try {
+                                val relId = rel.optText("id").takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: return@async emptyList()
+                                val relName = rel.optText("name")
+                                val topUrl = "https://api.deezer.com/artist/$relId/top?limit=5"
+                                val topJson = deezerJson(topUrl, maxBytes = 256 * 1024)
+                                val match = (0.95 - idx * 0.08).coerceAtLeast(0.45)
+                                topJson.optJSONArray("data")?.objects().orEmpty().mapNotNull { item ->
+                                    val title = item.optText("title")
+                                    val itemArtist = item.optJSONObject("artist")?.optText("name").orEmpty().ifBlank { relName }
+                                    val durationMs = item.optLong("duration").coerceAtLeast(0L) * 1_000L
+                                    if (title.isBlank() || itemArtist.isBlank() || RiffTrackIdentity.isSpamOrUnofficial(title, durationMs, itemArtist)) null
+                                    else DiscoveryHint(title, itemArtist, durationMs, "related", match)
+                                }
+                            } catch (_: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                emptyList()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                emptyList()
                             }
                         }
                     }.awaitAll().flatten()
-                }.getOrDefault(emptyList())
+                } catch (_: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             val radioJob = async {
-                runCatching {
+                try {
                     val radioUrl = "https://api.deezer.com/artist/$artistId/radio?limit=25"
-                    val radioJson = sourceObject(repository.network.get(radioUrl, maxBytes = 256 * 1024))
+                    val radioJson = deezerJson(radioUrl, maxBytes = 256 * 1024)
                     radioJson.optJSONArray("data")?.objects().orEmpty().mapNotNull { item ->
                         val title = item.optText("title")
                         val itemArtist = item.optJSONObject("artist")?.optText("name").orEmpty()
@@ -282,7 +314,14 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
                         if (title.isBlank() || itemArtist.isBlank() || RiffTrackIdentity.isSpamOrUnofficial(title, durationMs, itemArtist)) null
                         else DiscoveryHint(title, itemArtist, durationMs, "dzradio", 0.7)
                     }
-                }.getOrDefault(emptyList())
+                } catch (_: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             relatedJob.await() + radioJob.await()
         }
@@ -294,18 +333,18 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
         val expectedNorm = RiffTrackIdentity.normalizedPrimaryArtist(cleanArtist)
         return coroutineScope {
             val deezerJob = async {
-                runCatching {
+                try {
                     val searchUrl = "https://api.deezer.com/search/artist".toHttpUrl().newBuilder()
                         .addQueryParameter("q", cleanArtist)
                         .addQueryParameter("limit", "4")
                         .build().toString()
-                    val artistRows = sourceObject(repository.network.get(searchUrl, maxBytes = 256 * 1024))
+                    val artistRows = deezerJson(searchUrl, maxBytes = 256 * 1024)
                         .optJSONArray("data")?.objects().orEmpty()
                     val artistId = artistRows.firstOrNull {
                         RiffTrackIdentity.normalizedPrimaryArtist(it.optText("name")) == expectedNorm
-                    }?.optText("id")?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: return@runCatching emptyList()
+                    }?.optText("id")?.takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: return@async emptyList()
                     val albumsUrl = "https://api.deezer.com/artist/$artistId/albums?limit=10"
-                    val albums = sourceObject(repository.network.get(albumsUrl, maxBytes = 256 * 1024))
+                    val albums = deezerJson(albumsUrl, maxBytes = 256 * 1024)
                         .optJSONArray("data")?.objects().orEmpty()
                     albums.mapNotNull { row ->
                         val albumId = row.optText("id").takeIf { it.matches(Regex("[1-9][0-9]{0,19}")) } ?: return@mapNotNull null
@@ -328,10 +367,17 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
                             releaseType = type,
                         )
                     }
-                }.getOrDefault(emptyList())
+                } catch (_: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             val itunesJob = async {
-                runCatching {
+                try {
                     val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
                         .addQueryParameter("term", cleanArtist)
                         .addQueryParameter("entity", "album")
@@ -363,10 +409,14 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
                             releaseType = type,
                         )
                     }
-                }.getOrDefault(emptyList())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             val soundCloudJob = async {
-                runCatching {
+                try {
                     repository.soundCloud.searchCatalog(cleanArtist, CatalogKind.ALBUM)
                         .filterIsInstance<CatalogAlbum>()
                         .mapNotNull { album ->
@@ -389,7 +439,11 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
                                 albumKey = album.key,
                             )
                         }
-                }.getOrDefault(emptyList())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             (deezerJob.await() + itunesJob.await() + soundCloudJob.await())
                 .sortedByDescending { it.releaseTimestampMs }
@@ -434,7 +488,11 @@ class RepositoryDiscoveryGateway(private val repository: LibraryRepository) : Ri
                 homeSourceCall { repository.soundCloud.search(cleanTag) }.take(10)
             }
             val dzJob = async {
-                homeSourceCall { repository.search(cleanTag, "deezer") }.take(10)
+                homeSourceCall {
+                    deezerBudget.request("deezer", timeoutMs = 6_000L, background = true) {
+                        repository.search(cleanTag, "deezer")
+                    }
+                }.take(10)
             }
             (lfmJob.await() + scJob.await() + dzJob.await()).distinctBy { it.id }
         }

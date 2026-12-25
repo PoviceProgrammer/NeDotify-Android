@@ -1,5 +1,6 @@
 package ru.nedotify.app.data
 
+import java.io.File
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -8,6 +9,15 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class WaveMode(val storageKey: String, val title: String, val subtitle: String) {
     FOR_YOU("for_you", "Для меня", "Сбалансированный поток по твоему вкусу"),
@@ -81,57 +91,330 @@ data class TrackMoodSignal(
     val moodScores: Map<WaveMood, Double> = emptyMap(),
 )
 
-/** Bounded in-memory LRU cache of real track/artist metadata harvested from network responses. */
+/** Bounded in-memory LRU cache of real track/artist metadata harvested from network responses, with optional disk persistence. */
 internal object WaveMetadataCache {
     private const val MAX_TRACK_ENTRIES = 1024
     private const val MAX_ARTIST_TAG_ENTRIES = 512
+    private const val MAX_TAGS_PER_ARTIST = 24
+    private const val DISK_TTL_MS = 30L * 86_400_000L
+    private const val DISK_SAVE_DEBOUNCE_MS = 1_500L
+    private const val DISK_VERSION = 1
+
+    private data class TimedValue<T>(val value: T, val updatedAt: Long)
+
+    private data class DiskSnapshot(
+        val tracks: List<Pair<String, TimedValue<WaveTrackMetadata>>>,
+        val artistTags: List<Pair<String, TimedValue<Set<String>>>>,
+    )
 
     private val lock = Any()
-    private val tracks = object : LinkedHashMap<String, WaveTrackMetadata>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WaveTrackMetadata>?): Boolean =
+    private val diskLock = Any()
+    @Volatile private var diskFile: File? = null
+    @Volatile private var diskScope: CoroutineScope? = null
+    @Volatile private var clock: () -> Long = System::currentTimeMillis
+    private var saveJob: Job? = null
+
+    private val tracks = object : LinkedHashMap<String, TimedValue<WaveTrackMetadata>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TimedValue<WaveTrackMetadata>>?): Boolean =
             size > MAX_TRACK_ENTRIES
     }
-    private val artistTags = object : LinkedHashMap<String, Set<String>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Set<String>>?): Boolean =
+    private val artistTags = object : LinkedHashMap<String, TimedValue<Set<String>>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TimedValue<Set<String>>>?): Boolean =
             size > MAX_ARTIST_TAG_ENTRIES
+    }
+
+    private fun cacheArtistKey(artistName: String): String =
+        HomeRecordingIdentity.artistKey(artistName).ifBlank { artistKey(artistName) }
+
+    private fun mergeTrackMetadata(base: WaveTrackMetadata, overlay: WaveTrackMetadata): WaveTrackMetadata =
+        WaveTrackMetadata(
+            bpm = overlay.bpm ?: base.bpm,
+            gainDb = overlay.gainDb ?: base.gainDb,
+            genre = overlay.genre.ifBlank { base.genre },
+            tags = base.tags + overlay.tags,
+            releaseDate = overlay.releaseDate.ifBlank { base.releaseDate },
+            releaseTimestampMs = maxOf(overlay.releaseTimestampMs, base.releaseTimestampMs),
+        )
+
+    private fun sanitizeTrackMetadata(meta: WaveTrackMetadata): WaveTrackMetadata? {
+        val cleanBpm = meta.bpm?.takeIf { it.isFinite() }
+        val cleanGain = meta.gainDb?.takeIf { it.isFinite() }
+        val cleanTags = meta.tags.filterTo(linkedSetOf()) { it.isNotBlank() }
+        val cleanTimestamp = meta.releaseTimestampMs.coerceAtLeast(0L)
+        if (cleanBpm == null && cleanGain == null && meta.genre.isBlank() &&
+            cleanTags.isEmpty() && meta.releaseDate.isBlank() && cleanTimestamp == 0L
+        ) {
+            return null
+        }
+        return WaveTrackMetadata(
+            bpm = cleanBpm,
+            gainDb = cleanGain,
+            genre = meta.genre,
+            tags = cleanTags,
+            releaseDate = meta.releaseDate,
+            releaseTimestampMs = cleanTimestamp,
+        )
+    }
+
+    fun installDiskCache(
+        file: File,
+        scope: CoroutineScope,
+        clock: () -> Long = System::currentTimeMillis,
+    ) {
+        val now = clock()
+        val staleJob: Job?
+        synchronized(lock) {
+            staleJob = saveJob
+            saveJob = null
+            diskFile = file
+            diskScope = scope
+            this.clock = clock
+        }
+        staleJob?.cancel()
+        val loaded = loadFromDisk(file, now) ?: return
+        synchronized(lock) {
+            if (diskFile != file) return
+            for ((id, entry) in loaded.tracks.sortedBy { it.second.updatedAt }) {
+                val existing = tracks[id]
+                tracks[id] = when {
+                    existing == null -> entry
+                    entry.updatedAt > existing.updatedAt ->
+                        TimedValue(mergeTrackMetadata(existing.value, entry.value), entry.updatedAt)
+                    else ->
+                        TimedValue(mergeTrackMetadata(entry.value, existing.value), existing.updatedAt)
+                }
+            }
+            for ((key, entry) in loaded.artistTags.sortedBy { it.second.updatedAt }) {
+                val normalizedKey = cacheArtistKey(key)
+                if (normalizedKey.isBlank() || entry.value.isEmpty()) continue
+                val existing = artistTags[normalizedKey]
+                artistTags[normalizedKey] = when {
+                    existing == null -> TimedValue(entry.value.take(MAX_TAGS_PER_ARTIST).toSet(), entry.updatedAt)
+                    entry.updatedAt > existing.updatedAt ->
+                        TimedValue((existing.value + entry.value).take(MAX_TAGS_PER_ARTIST).toSet(), entry.updatedAt)
+                    else -> existing
+                }
+            }
+        }
     }
 
     fun putTrack(trackId: String, meta: WaveTrackMetadata) {
         if (trackId.isBlank()) return
-        synchronized(lock) {
-            val prev = tracks[trackId]
-            tracks[trackId] = if (prev == null) meta else WaveTrackMetadata(
-                bpm = meta.bpm ?: prev.bpm,
-                gainDb = meta.gainDb ?: prev.gainDb,
-                genre = meta.genre.ifBlank { prev.genre },
-                tags = prev.tags + meta.tags,
-                releaseDate = meta.releaseDate.ifBlank { prev.releaseDate },
-                releaseTimestampMs = maxOf(meta.releaseTimestampMs, prev.releaseTimestampMs),
-            )
+        val cleanMeta = sanitizeTrackMetadata(meta) ?: return
+        val shouldSave = synchronized(lock) {
+            val prev = tracks[trackId]?.value
+            val merged = if (prev == null) cleanMeta else mergeTrackMetadata(prev, cleanMeta)
+            tracks[trackId] = TimedValue(merged, clock())
+            diskFile != null
         }
+        if (shouldSave) scheduleSave()
     }
 
-    fun getTrack(trackId: String): WaveTrackMetadata? = synchronized(lock) { tracks[trackId] }
+    fun getTrack(trackId: String): WaveTrackMetadata? = synchronized(lock) { tracks[trackId]?.value }
 
     fun putArtistTags(artistName: String, tags: Set<String>) {
-        val key = artistKey(artistName)
-        if (key.isBlank() || tags.isEmpty()) return
-        synchronized(lock) {
-            val prev = artistTags[key].orEmpty()
-            artistTags[key] = (prev + tags).take(24).toSet()
+        val key = cacheArtistKey(artistName)
+        if (key.isBlank()) return
+        val cleanTags = tags.filterTo(linkedSetOf()) { it.isNotBlank() }
+        if (cleanTags.isEmpty()) return
+        val shouldSave = synchronized(lock) {
+            val prev = artistTags[key]?.value.orEmpty()
+            artistTags[key] = TimedValue((prev + cleanTags).take(MAX_TAGS_PER_ARTIST).toSet(), clock())
+            diskFile != null
         }
+        if (shouldSave) scheduleSave()
     }
 
     fun getArtistTags(artistName: String): Set<String> {
-        val key = artistKey(artistName)
+        val key = cacheArtistKey(artistName)
         if (key.isBlank()) return emptySet()
-        return synchronized(lock) { artistTags[key].orEmpty() }
+        return synchronized(lock) { artistTags[key]?.value.orEmpty() }
+    }
+
+    internal fun flushDiskForTests() {
+        val job: Job?
+        val file: File?
+        val snapshot: DiskSnapshot?
+        synchronized(lock) {
+            job = saveJob
+            saveJob = null
+            file = diskFile
+            snapshot = if (file != null) snapshotLocked() else null
+        }
+        job?.cancel()
+        if (file != null && snapshot != null) {
+            writeToDisk(file, serializeSnapshot(snapshot))
+        }
     }
 
     fun clearForTests() {
+        val job: Job?
         synchronized(lock) {
+            job = saveJob
+            saveJob = null
             tracks.clear()
             artistTags.clear()
+            diskFile = null
+            diskScope = null
+            clock = System::currentTimeMillis
+        }
+        job?.cancel()
+    }
+
+    private fun scheduleSave() {
+        val scope: CoroutineScope
+        val file: File
+        val previous: Job?
+        synchronized(lock) {
+            scope = diskScope ?: return
+            file = diskFile ?: return
+            previous = saveJob
+            saveJob = null
+        }
+        previous?.cancel()
+        val job = scope.launch {
+            delay(DISK_SAVE_DEBOUNCE_MS)
+            val snapshot = synchronized(lock) {
+                if (diskFile != file) return@launch
+                snapshotLocked()
+            }
+            val json = serializeSnapshot(snapshot)
+            withContext(Dispatchers.IO) {
+                writeToDisk(file, json)
+            }
+        }
+        val stale: Job?
+        val keep: Boolean
+        synchronized(lock) {
+            if (diskFile == file) {
+                stale = saveJob
+                saveJob = job
+                keep = true
+            } else {
+                stale = null
+                keep = false
+            }
+        }
+        stale?.cancel()
+        if (!keep) job.cancel()
+    }
+
+    private fun snapshotLocked(): DiskSnapshot {
+        val now = clock()
+        return DiskSnapshot(
+            tracks = tracks.entries
+                .filter { it.value.updatedAt > 0L && now - it.value.updatedAt <= DISK_TTL_MS }
+                .map { it.key to it.value },
+            artistTags = artistTags.entries
+                .filter { it.value.updatedAt > 0L && now - it.value.updatedAt <= DISK_TTL_MS }
+                .map { it.key to it.value },
+        )
+    }
+
+    private fun serializeSnapshot(snapshot: DiskSnapshot): String {
+        val tracksJson = JSONObject()
+        for ((id, entry) in snapshot.tracks) {
+            val meta = entry.value
+            val obj = JSONObject().put("updatedAt", entry.updatedAt)
+            if (meta.bpm != null && meta.bpm.isFinite()) obj.put("bpm", meta.bpm)
+            if (meta.gainDb != null && meta.gainDb.isFinite()) obj.put("gainDb", meta.gainDb)
+            if (meta.genre.isNotBlank()) obj.put("genre", meta.genre)
+            if (meta.tags.isNotEmpty()) obj.put("tags", JSONArray(meta.tags.toList()))
+            if (meta.releaseDate.isNotBlank()) obj.put("releaseDate", meta.releaseDate)
+            if (meta.releaseTimestampMs > 0L) obj.put("releaseTimestampMs", meta.releaseTimestampMs)
+            tracksJson.put(id, obj)
+        }
+        val artistsJson = JSONObject()
+        for ((key, entry) in snapshot.artistTags) {
+            if (entry.value.isEmpty()) continue
+            artistsJson.put(
+                key,
+                JSONObject()
+                    .put("tags", JSONArray(entry.value.toList()))
+                    .put("updatedAt", entry.updatedAt),
+            )
+        }
+        return JSONObject()
+            .put("version", DISK_VERSION)
+            .put("tracks", tracksJson)
+            .put("artistTags", artistsJson)
+            .toString()
+    }
+
+    private fun loadFromDisk(file: File, now: Long): DiskSnapshot? = synchronized(diskLock) {
+        if (!file.exists()) return@synchronized null
+        try {
+            val root = JSONObject(file.readText())
+            if (root.optInt("version", DISK_VERSION) != DISK_VERSION) return@synchronized null
+            val loadedTracks = mutableListOf<Pair<String, TimedValue<WaveTrackMetadata>>>()
+            root.optJSONObject("tracks")?.let { tracksJson ->
+                val keys = tracksJson.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    if (id.isBlank()) continue
+                    val obj = tracksJson.optJSONObject(id) ?: continue
+                    val updatedAt = obj.optLong("updatedAt", 0L)
+                    if (updatedAt <= 0L || now - updatedAt > DISK_TTL_MS) continue
+                    val bpm = if (obj.has("bpm") && !obj.isNull("bpm")) obj.optDouble("bpm").takeIf { it.isFinite() } else null
+                    val gainDb = if (obj.has("gainDb") && !obj.isNull("gainDb")) obj.optDouble("gainDb").takeIf { it.isFinite() } else null
+                    val genre = obj.optString("genre", "")
+                    val tags = readStringSet(obj.optJSONArray("tags"))
+                    val releaseDate = obj.optString("releaseDate", "")
+                    val releaseTimestampMs = obj.optLong("releaseTimestampMs", 0L).coerceAtLeast(0L)
+                    val meta = sanitizeTrackMetadata(
+                        WaveTrackMetadata(bpm, gainDb, genre, tags, releaseDate, releaseTimestampMs),
+                    ) ?: continue
+                    loadedTracks += id to TimedValue(meta, updatedAt)
+                }
+            }
+            val loadedArtists = mutableListOf<Pair<String, TimedValue<Set<String>>>>()
+            root.optJSONObject("artistTags")?.let { artistsJson ->
+                val keys = artistsJson.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key.isBlank()) continue
+                    val obj = artistsJson.optJSONObject(key) ?: continue
+                    val updatedAt = obj.optLong("updatedAt", 0L)
+                    if (updatedAt <= 0L || now - updatedAt > DISK_TTL_MS) continue
+                    val tags = readStringSet(obj.optJSONArray("tags"))
+                    if (tags.isEmpty()) continue
+                    loadedArtists += key to TimedValue(tags, updatedAt)
+                }
+            }
+            DiskSnapshot(loadedTracks, loadedArtists)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readStringSet(array: JSONArray?): Set<String> {
+        if (array == null || array.length() == 0) return emptySet()
+        val out = linkedSetOf<String>()
+        for (i in 0 until array.length()) {
+            val value = array.optString(i, "")
+            if (value.isNotBlank()) out += value
+        }
+        return out
+    }
+
+    private fun writeToDisk(file: File, json: String) {
+        synchronized(diskLock) {
+            if (diskFile != file) return
+            try {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(json)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(json)
+                    tmp.delete()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Disk persistence is best-effort; RAM cache remains valid.
+            }
         }
     }
 }
@@ -343,13 +626,14 @@ internal object WaveTrackSignals {
                 val negHits = countTermHits(rawTerms, negative)
                 var score = posHits * 0.28 - negHits * 0.25
                 if (bpm != null) {
-                    score += when (mood) {
+                    val bpmBonus = when (mood) {
                         WaveMood.BRIGHT -> if (bpm in 104.0..138.0) 0.14 else if (bpm < 75.0) -0.08 else 0.0
                         WaveMood.MELANCHOLY -> if (bpm in 60.0..105.0) 0.12 else if (bpm > 135.0) -0.10 else 0.0
                         WaveMood.FOCUS -> if (bpm in 65.0..116.0) 0.10 else if (bpm > 140.0) -0.08 else 0.0
                         WaveMood.ROMANTIC -> if (bpm in 62.0..106.0) 0.12 else if (bpm > 132.0) -0.10 else 0.0
                         WaveMood.NIGHT -> if (bpm in 78.0..126.0) 0.10 else 0.0
                     }
+                    score += if (posHits == 0 && negHits == 0 && bpmBonus > 0.0) minOf(bpmBonus, 0.04) else bpmBonus
                 }
                 if (posHits > 0 || negHits > 0 || bpm != null) {
                     put(mood, score.coerceIn(-1.0, 1.0))

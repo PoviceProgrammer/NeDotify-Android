@@ -1,11 +1,18 @@
 package ru.nedotify.app.data
 
 import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WaveModesTest {
+    @get:Rule val tempFolder = TemporaryFolder()
     private val now = 1_800_000_000_000L
     private val ready = WavePlaybackRoute("local", Long.MAX_VALUE, ready = true)
     private val config = WaveRankingConfig(tieJitter = 0.0)
@@ -291,6 +298,148 @@ class WaveModesTest {
         assertEquals(calm.take(2), rotation.next(calm, 2))
         assertThrows(IllegalArgumentException::class.java) { config.copy(unknownModePenalty = -0.1) }
         assertThrows(IllegalArgumentException::class.java) { config.copy(moodCatalogLimit = 11) }
+    }
+
+    @Test
+    fun metadataCacheNormalizesArtistKeysWithHomeRecordingIdentity() {
+        WaveMetadataCache.putArtistTags("Måneskin", setOf("rock"))
+        assertEquals(setOf("rock"), WaveMetadataCache.getArtistTags("måneskin"))
+        assertEquals(setOf("rock"), WaveMetadataCache.getArtistTags(HomeRecordingIdentity.artistKey("Måneskin")))
+
+        WaveMetadataCache.putArtistTags("AC/DC", setOf("hard rock"))
+        assertEquals(setOf("hard rock"), WaveMetadataCache.getArtistTags("ac dc"))
+        assertEquals(setOf("hard rock"), WaveMetadataCache.getArtistTags(HomeRecordingIdentity.artistKey("AC/DC")))
+
+        WaveMetadataCache.putArtistTags("Artist - Topic", setOf("indie"))
+        assertEquals(setOf("indie"), WaveMetadataCache.getArtistTags("Artist"))
+        assertEquals(setOf("indie"), WaveMetadataCache.getArtistTags(HomeRecordingIdentity.artistKey("Artist - Topic")))
+
+        WaveMetadataCache.putArtistTags("Artist feat. Guest", setOf("pop"))
+        assertEquals(setOf("indie", "pop"), WaveMetadataCache.getArtistTags("Artist"))
+        assertEquals(setOf("indie", "pop"), WaveMetadataCache.getArtistTags(HomeRecordingIdentity.artistKey("Artist feat. Guest")))
+    }
+
+    @Test
+    fun metadataCachePersistsAcrossRestartsAndPrunesExpiredEntries() {
+        val file = tempFolder.newFile("wave-metadata-cache.json")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            var currentNow = now
+            WaveMetadataCache.installDiskCache(file, scope, clock = { currentNow })
+
+            val expiredMeta = WaveTrackMetadata(bpm = 90.0, genre = "ambient", tags = setOf("old"))
+            WaveMetadataCache.putTrack("track:expired", expiredMeta)
+            WaveMetadataCache.putArtistTags("Old Artist", setOf("ambient"))
+
+            currentNow = now + 2L * 86_400_000L
+            val freshMeta = WaveTrackMetadata(
+                bpm = 124.0,
+                gainDb = -4.5,
+                genre = "Electronic",
+                tags = setOf("synthwave", "night"),
+                releaseDate = "12 дек 2026",
+                releaseTimestampMs = 1_797_033_600_000L,
+            )
+            WaveMetadataCache.putTrack("track:fresh", freshMeta)
+            WaveMetadataCache.putArtistTags("Måneskin", setOf("glam rock", "rock"))
+
+            // Both entries are within TTL when flushed, so both are genuinely written to disk.
+            WaveMetadataCache.flushDiskForTests()
+            val persisted = org.json.JSONObject(file.readText())
+            assertTrue(persisted.getJSONObject("tracks").has("track:expired"))
+            assertTrue(persisted.getJSONObject("tracks").has("track:fresh"))
+            assertTrue(persisted.getJSONObject("artistTags").has(HomeRecordingIdentity.artistKey("Old Artist")))
+
+            WaveMetadataCache.clearForTests()
+            assertNull(WaveMetadataCache.getTrack("track:fresh"))
+            assertTrue(WaveMetadataCache.getArtistTags("Måneskin").isEmpty())
+
+            // Reload 31 days after t0: expired entries (31d old) are pruned while fresh entries (29d old) survive.
+            currentNow = now + 31L * 86_400_000L
+            WaveMetadataCache.installDiskCache(file, scope, clock = { currentNow })
+            assertEquals(freshMeta, WaveMetadataCache.getTrack("track:fresh"))
+            assertEquals(setOf("glam rock", "rock"), WaveMetadataCache.getArtistTags("måneskin"))
+            assertNull("Expired track entry must be pruned on disk load", WaveMetadataCache.getTrack("track:expired"))
+            assertTrue(
+                "Expired artist tags must be pruned on disk load",
+                WaveMetadataCache.getArtistTags("Old Artist").isEmpty(),
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun bpmOnlyMoodScoreStaysGentleTiebreakerWhileTagMatchScoresHigh() {
+        val plain = candidate(1L, "artist-plain", title = "Untitled")
+        val unknownScore = WaveTrackSignals.scoreForSettings(
+            plain,
+            WaveSettings(WaveMode.MOOD, WaveMood.BRIGHT),
+            signal = null,
+            config = config,
+        )
+        assertEquals(-config.unknownModePenalty, unknownScore, 1e-9)
+
+        val moodBpms = mapOf(
+            WaveMood.BRIGHT to 120.0,
+            WaveMood.MELANCHOLY to 80.0,
+            WaveMood.FOCUS to 90.0,
+            WaveMood.ROMANTIC to 84.0,
+            WaveMood.NIGHT to 108.0,
+        )
+        for ((mood, bpm) in moodBpms) {
+            val bpmOnly = WaveTrackSignals.analyze(
+                plain.track,
+                metadata = WaveTrackMetadata(bpm = bpm),
+                artistTags = emptySet(),
+            )
+            val bpmScore = WaveTrackSignals.scoreForSettings(
+                plain,
+                WaveSettings(WaveMode.MOOD, mood),
+                bpmOnly,
+                config,
+            )
+            assertTrue("$mood BPM-only score $bpmScore must stay <= 0.04 * 0.85", bpmScore <= 0.04 * 0.85 + 1e-9)
+            assertTrue("$mood BPM-only score $bpmScore must stay <= 0.05", bpmScore <= 0.05)
+            assertTrue("$mood BPM-only score $bpmScore must beat unknown $unknownScore", bpmScore > unknownScore)
+        }
+
+        val tagMatched = WaveTrackSignals.analyze(
+            plain.track,
+            metadata = WaveTrackMetadata(bpm = 120.0, tags = setOf("happy", "pop")),
+            artistTags = emptySet(),
+        )
+        val tagScore = WaveTrackSignals.scoreForSettings(
+            plain,
+            WaveSettings(WaveMode.MOOD, WaveMood.BRIGHT),
+            tagMatched,
+            config,
+        )
+        assertTrue("Tag-matched mood score $tagScore must exceed 0.05", tagScore > 0.05)
+    }
+
+    @Test
+    fun tier3FallbackRespectsFamiliarAndNewModePreferences() {
+        val fam1 = candidate(1L, "a1", familiar = true, returnReason = "Избранное", taste = 0.8)
+        val new1 = candidate(2L, "a2", familiar = false, related = setOf("seed"), affinity = 0.7)
+        val fam2 = candidate(3L, "a3", familiar = true, returnReason = "В избранном", taste = 0.7)
+        val new2 = candidate(4L, "a4", familiar = false, related = setOf("seed"), affinity = 0.6)
+        val ranker = WaveRanking(config, Random(13))
+
+        // All candidates are in history (< recordingWindow), forcing Tier-3 fallback; lastRecording is excluded.
+        val newSelection = WaveSelection(
+            history = listOf(fam1.exposure(), new1.exposure(), fam2.exposure()),
+            settings = WaveSettings(WaveMode.NEW),
+        )
+        val pickedNew = ranker.next(listOf(fam1, new1, fam2), newSelection, now, 1, allowFallback = true).single()
+        assertEquals("Tier-3 NEW fallback must prefer unheard over older familiar track", new1.recordingId, pickedNew.recordingId)
+
+        val familiarSelection = WaveSelection(
+            history = listOf(new1.exposure(), fam1.exposure(), new2.exposure()),
+            settings = WaveSettings(WaveMode.FAMILIAR),
+        )
+        val pickedFamiliar = ranker.next(listOf(new1, fam1, new2), familiarSelection, now, 1, allowFallback = true).single()
+        assertEquals("Tier-3 FAMILIAR fallback must prefer familiar over older unheard track", fam1.recordingId, pickedFamiliar.recordingId)
     }
 
     private fun candidate(

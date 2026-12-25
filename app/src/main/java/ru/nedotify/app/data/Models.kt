@@ -6,7 +6,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
 
-@Entity(tableName = "tracks", indices = [Index("source"), Index(value = ["source", "localUri"]), Index("favorite"), Index("addedAt")])
+@Entity(tableName = "tracks", indices = [
+    Index("source"), Index(value = ["source", "localUri"]), Index("favorite"), Index("addedAt"),
+    Index(value = ["addedAt", "id"], orders = [Index.Order.DESC, Index.Order.ASC])
+])
 data class Track(
     @PrimaryKey val id: String,
     val title: String,
@@ -54,7 +57,7 @@ data class SmartPlaylist(@PrimaryKey val id: String, val name: String, val rules
 @Entity(tableName = "playlist_tracks", primaryKeys = ["playlistId", "trackId"],
     foreignKeys = [ForeignKey(entity=Playlist::class,parentColumns=["id"],childColumns=["playlistId"],onDelete=ForeignKey.CASCADE),
         ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)],
-    indices = [Index("trackId")])
+    indices = [Index("trackId"), Index(value = ["playlistId", "position", "trackId"])])
 data class PlaylistTrack(
     val playlistId: String,
     val trackId: String,
@@ -62,7 +65,10 @@ data class PlaylistTrack(
     @ColumnInfo(defaultValue = "0") val savedByUser: Boolean = false,
 )
 
-@Entity(tableName = "history", indices = [Index("trackId"),Index("startedAt")])
+@Entity(tableName = "history", indices = [
+    Index("trackId"), Index("startedAt"),
+    Index(value = ["trackId", "startedAt"], orders = [Index.Order.ASC, Index.Order.DESC])
+])
 data class ListeningSession(
     @PrimaryKey val id: String,
     val trackId: String,
@@ -97,7 +103,9 @@ data class SearchLibraryEntry(
     val localCandidate: Boolean get() = localUri.isNotBlank() || downloadedBytes > 0
 }
 
-@Entity(tableName="offline_downloads",foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)])
+@Entity(tableName="offline_downloads",
+    foreignKeys=[ForeignKey(entity=Track::class,parentColumns=["id"],childColumns=["trackId"],onDelete=ForeignKey.CASCADE)],
+    indices = [Index(value = ["state", "updatedAt", "trackId", "retryNotBefore"])])
 data class OfflineDownload(@PrimaryKey val trackId:String,val generation:String,val state:String="queued",
     val bytes:Long=0,val total:Long=-1,val percent:Float=-1f,val error:String="",
     val uri:String="",val mimeType:String="",val updatedAt:Long=System.currentTimeMillis(),
@@ -467,11 +475,11 @@ interface LibraryDao {
     fun playlists(): kotlinx.coroutines.flow.Flow<List<PlaylistWithCount>>
     @Query("SELECT p.id AS playlistId, COALESCE((SELECT t.coverUrl FROM playlist_tracks pt JOIN tracks t ON t.id=pt.trackId WHERE pt.playlistId=p.id AND TRIM(t.coverUrl)!='' ORDER BY pt.position,pt.trackId LIMIT 1),'') AS coverUrl FROM playlists p")
     fun playlistCovers():kotlinx.coroutines.flow.Flow<List<PlaylistCover>>
-    @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
+    @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,pt.trackId")
     suspend fun playlistTracks(id: String): List<Track>
     @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id AND t.durationMs BETWEEN :minimum AND :maximum")
     suspend fun transferPlaylistCandidates(id:String,minimum:Long,maximum:Long): List<Track>
-    @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,t.id")
+    @Query("SELECT t.* FROM tracks t JOIN playlist_tracks pt ON t.id=pt.trackId WHERE pt.playlistId=:id ORDER BY pt.position,pt.trackId")
     fun observePlaylist(id:String):kotlinx.coroutines.flow.Flow<List<Track>>
     @Upsert suspend fun putPlaylist(playlist: Playlist)
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun ensurePlaylist(playlist: Playlist)
@@ -623,6 +631,18 @@ interface LibraryDao {
     @Query("SELECT * FROM offline_downloads") suspend fun allDownloads():List<OfflineDownload>
     @Query("SELECT * FROM offline_downloads WHERE state != 'complete'")
     suspend fun incompleteDownloads(): List<OfflineDownload>
+    @Query("SELECT * FROM offline_downloads WHERE state='complete'")
+    suspend fun allCompleteDownloads(): List<OfflineDownload>
+    @Query("""UPDATE offline_downloads SET generation=:replacement, state='failed', error=:error,
+        bytes=0, total=-1, percent=-1, uri='', mimeType='', retryNotBefore=0, retryAttempts=0, updatedAt=:time
+        WHERE trackId=:id AND generation=:generation AND state='complete'""")
+    suspend fun markCompleteMissing(
+        id: String,
+        generation: String,
+        replacement: String,
+        error: String,
+        time: Long = System.currentTimeMillis(),
+    ): Int
     @Query("SELECT * FROM offline_downloads WHERE state='queued' AND retryNotBefore<=:now ORDER BY updatedAt ASC, trackId ASC LIMIT 1")
     suspend fun nextQueuedDownload(now: Long): OfflineDownload?
     @Query("UPDATE offline_downloads SET generation=:workerGen, state='preparing', updatedAt=:time WHERE trackId=:id AND generation=:expectedGen AND state='queued'")
@@ -649,6 +669,10 @@ interface LibraryDao {
         error: String, time: Long = System.currentTimeMillis()): Int
     @Query("UPDATE offline_downloads SET bytes=:bytes,total=:total,percent=:percent WHERE trackId=:id AND generation=:generation AND state='downloading'")
     suspend fun downloadProgress(id:String,generation:String,bytes:Long,total:Long,percent:Float)
+    @Query("UPDATE offline_downloads SET bytes=0,total=-1,percent=-1 WHERE trackId=:id AND generation=:generation")
+    suspend fun resetDownloadProgress(id: String, generation: String): Int
+    @Query("UPDATE offline_downloads SET state='failed',error=:error,bytes=0,total=-1,percent=-1,updatedAt=:time WHERE trackId=:id AND generation=:generation")
+    suspend fun failAndResetDownload(id: String, generation: String, error: String, time: Long = System.currentTimeMillis()): Int
     @Query("""UPDATE offline_downloads SET state='complete',retryNotBefore=0,retryAttempts=0,bytes=:bytes,total=:total,percent=100,error='',updatedAt=:time
         WHERE trackId=:id AND generation=:generation AND state='downloading'""")
     suspend fun completeDownload(id:String,generation:String,bytes:Long,total:Long,time:Long=System.currentTimeMillis()):Int
@@ -697,12 +721,20 @@ internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolea
     entities = [Track::class, Playlist::class, PlaylistTrack::class, ListeningSession::class, OfflineDownload::class,
         SmartPlaylist::class, ProviderMapping::class, LocalTrackAlias::class, WaveRecording::class,
         WaveRecordingLink::class, WaveEvent::class],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class LibraryDatabase: RoomDatabase() {
     abstract fun library():LibraryDao
     companion object {
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId_position_trackId ON playlist_tracks (playlistId, position, trackId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_tracks_addedAt_id ON tracks (addedAt DESC, id ASC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_history_trackId_startedAt ON history (trackId ASC, startedAt DESC)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_offline_downloads_state_updatedAt_trackId_retryNotBefore ON offline_downloads (state, updatedAt, trackId, retryNotBefore)")
+            }
+        }
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("""CREATE TABLE IF NOT EXISTS wave_recordings (

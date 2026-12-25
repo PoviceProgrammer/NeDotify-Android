@@ -1,9 +1,15 @@
 package ru.nedotify.app.downloads
 
 import java.io.File
-import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+
+private const val BOX_MOOV = 0x6d6f6f76
+private const val BOX_FREE = 0x66726565
+private const val BOX_SKIP = 0x736b6970
+private const val BOX_UDTA = 0x75647461
+private const val BOX_META = 0x6d657461
+private const val MAX_MOOV_BYTES = 64 * 1024 * 1024
 
 /** Writes standard iTunes tags into the trailing movie box produced by the export muxer. */
 internal fun writeAudioFileTags(file: File, title: String, artist: String, album: String, jpeg: ByteArray?) {
@@ -16,33 +22,114 @@ internal fun writeAudioFileTags(file: File, title: String, artist: String, album
     text("©alb", album)
     if (jpeg != null) items += box("covr", box("data", ints(13, 0), jpeg))
     val handler = box("hdlr", ints(0, 0), type("mdir"), type("appl"), ints(0, 0), byteArrayOf(0))
-    val tags = box("udta", box("meta", ints(0), handler, box("ilst", *items.toTypedArray())))
 
     RandomAccessFile(file, "rw").use { mp4 ->
         val end = mp4.length()
         var offset = 0L
-        while (end - offset >= 8L) {
+        var moovOffset = -1L
+        var moovSize = -1L
+        var moovHeaderSize = -1
+        while (offset < end) {
+            if (end - offset < 8L) return
             mp4.seek(offset)
             val size32 = mp4.readInt().toLong() and 0xffffffffL
             val kind = mp4.readInt()
+            val headerSize = if (size32 == 1L) 16 else 8
             val size = when (size32) {
                 0L -> end - offset
-                1L -> if (end - offset >= 16) mp4.readLong() else break
+                1L -> if (end - offset >= 16L) mp4.readLong() else return
                 else -> size32
             }
-            if (size < (if (size32 == 1L) 16 else 8) || size > end - offset) break
-            if (kind == 0x6d6f6f76 && size32 > 1 && offset + size == end && size + tags.size <= Int.MAX_VALUE) {
-                // Only grow the last box: all existing chunk offsets stay valid.
-                mp4.seek(end)
-                mp4.write(tags)
-                mp4.seek(offset)
-                mp4.writeInt((size + tags.size).toInt())
+            if (size < headerSize || size > end - offset) return
+            if (moovOffset < 0L) {
+                if (kind == BOX_MOOV) {
+                    moovOffset = offset
+                    moovSize = size
+                    moovHeaderSize = headerSize
+                }
+            } else if (kind != BOX_FREE && kind != BOX_SKIP) {
                 return
             }
             offset += size
         }
-        throw IOException("Не удалось записать теги аудиофайла")
+        if (moovOffset < 0L) return
+        val payloadSize = moovSize - moovHeaderSize
+        if (payloadSize < 0L || payloadSize > MAX_MOOV_BYTES) return
+        val moovPayload = ByteArray(payloadSize.toInt())
+        mp4.seek(moovOffset + moovHeaderSize)
+        mp4.readFully(moovPayload)
+
+        val moovChildren = parseBoxes(moovPayload) ?: return
+        val keptMoovChildren = mutableListOf<ByteArray>()
+        val keptUdtaChildren = mutableListOf<ByteArray>()
+        for (child in moovChildren) {
+            if (child.kind == BOX_UDTA) {
+                val udtaChildren = parseBoxes(child.payload())
+                if (udtaChildren != null) {
+                    for (udtaChild in udtaChildren) {
+                        if (udtaChild.kind != BOX_META) keptUdtaChildren += udtaChild.explicitSizeRaw()
+                    }
+                }
+            } else {
+                keptMoovChildren += child.explicitSizeRaw()
+            }
+        }
+        val newMeta = box("meta", ints(0), handler, box("ilst", *items.toTypedArray()))
+        val newUdta = box("udta", *keptUdtaChildren.toTypedArray(), newMeta)
+        val newMoovChildren = keptMoovChildren + newUdta
+        val newPayloadSize = newMoovChildren.sumOf { it.size.toLong() }
+        val useExtendedHeader = 8L + newPayloadSize > 0xffffffffL
+        val newHeaderSize = if (useExtendedHeader) 16 else 8
+        val newTotalSize = newHeaderSize + newPayloadSize
+
+        mp4.seek(moovOffset)
+        if (useExtendedHeader) {
+            mp4.writeInt(1)
+            mp4.writeInt(BOX_MOOV)
+            mp4.writeLong(newTotalSize)
+        } else {
+            mp4.writeInt(newTotalSize.toInt())
+            mp4.writeInt(BOX_MOOV)
+        }
+        for (child in newMoovChildren) {
+            mp4.write(child)
+        }
+        mp4.setLength(moovOffset + newTotalSize)
     }
+}
+
+private class Mp4Box(val kind: Int, val raw: ByteArray, val headerSize: Int, private val implicitSize: Boolean) {
+    fun payload(): ByteArray = raw.copyOfRange(headerSize, raw.size)
+
+    fun explicitSizeRaw(): ByteArray {
+        if (!implicitSize) return raw
+        return raw.copyOf().also { copy ->
+            ByteBuffer.wrap(copy, 0, Int.SIZE_BYTES).putInt(copy.size)
+        }
+    }
+}
+
+private fun parseBoxes(bytes: ByteArray): List<Mp4Box>? {
+    val result = mutableListOf<Mp4Box>()
+    val end = bytes.size
+    var offset = 0
+    while (offset < end) {
+        if (end - offset < 8) return null
+        val buffer = ByteBuffer.wrap(bytes, offset, end - offset)
+        val size32 = buffer.int.toLong() and 0xffffffffL
+        val kind = buffer.int
+        val headerSize = if (size32 == 1L) 16 else 8
+        val size = when (size32) {
+            0L -> (end - offset).toLong()
+            1L -> if (end - offset >= 16) buffer.long else return null
+            else -> size32
+        }
+        if (size < headerSize || size > (end - offset).toLong()) return null
+        val boxSize = size.toInt()
+        result += Mp4Box(kind, bytes.copyOfRange(offset, offset + boxSize), headerSize, implicitSize = size32 == 0L)
+        offset += boxSize
+    }
+    return result
 }
 
 private fun type(value: String) = value.toByteArray(Charsets.ISO_8859_1)

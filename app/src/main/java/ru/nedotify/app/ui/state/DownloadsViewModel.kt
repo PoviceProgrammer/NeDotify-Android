@@ -30,8 +30,9 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
         work.state == WorkInfo.State.RUNNING && work.progress.getBoolean("exporting", false)
     val exporting = runningExports.map { work -> work.firstOrNull { isExporting(it.second) }?.first }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val waitingForExport = runningExports.map { work -> work.filterNot { isExporting(it.second) }.map { it.first }.toSet() }
+    val activeExportIds: StateFlow<Set<String>> = runningExports.map { work -> work.map { it.first }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    val waitingForExport: StateFlow<Set<String>> = downloadsManager.pendingExports
 
     init {viewModelScope.launch {downloadsManager.errors.collect(events::postMessage)}}
     fun download(track:Track)=task {events.requestNotifications.tryEmit(Unit);downloadsManager.enqueue(track)}
@@ -49,10 +50,8 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
 
     fun downloadAudioFile(track: Track) = task {
         events.requestNotifications.tryEmit(Unit)
+        downloadsManager.enqueue(track)
         val alreadySaved = repository.dao.download(track.id)?.state == "complete"
-        if (!alreadySaved) {
-            downloadsManager.enqueue(track)
-        }
         downloadsManager.requestAudioExport(track.id)
         if (!alreadySaved)
             events.postMessage("Аудиофайл будет сохранён после загрузки. Ожидание можно отменить в разделе «Загрузки».")
@@ -61,7 +60,8 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
     fun cancelExportWait(id: String) = task { downloadsManager.cancelAudioExport(id) }
 
     fun removeDownload(id:String)=task {
-        if (repository.dao.download(id)?.state == "complete") {
+        val wasComplete = repository.dao.download(id)?.state == "complete"
+        if (wasComplete) {
             app.playbackConnection.prepareForOfflineRemoval(id)
         }
         val generation = downloadsManager.remove(id) ?: return@task
@@ -72,7 +72,7 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
             Result.success(row)
         } ?: throw SourceFailure("Удаление занимает больше времени. Проверьте состояние в разделе «Загрузки»")).getOrThrow()
         if (result == null) {
-            repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
+            if (wasComplete) repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
             events.postMessage("Скачанный файл удалён")
         } else if (result.generation == generation) {
             throw SourceFailure(result.error.ifBlank { "Не удалось удалить файл. Повторите удаление" })

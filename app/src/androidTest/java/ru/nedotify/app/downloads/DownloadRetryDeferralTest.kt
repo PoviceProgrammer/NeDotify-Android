@@ -220,7 +220,17 @@ class DownloadRetryDeferralTest {
     private fun retryAfterNetwork(code: Int, retryAfter: String): MusicNetwork =
         MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
+            if (request.url.host == "music.youtube.com" && request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
             when (request.url.host to request.url.encodedPath) {
+                "music.youtube.com" to "/youtubei/v1/player" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(code).message("Limited").header("Retry-After", retryAfter)
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
                 "soundcloud.com" to "/" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                     .code(200).message("OK")
                     .body("""<script src="https://a-v2.sndcdn.com/assets/player.js"></script>""".toResponseBody("text/html".toMediaType()))
@@ -230,12 +240,10 @@ class DownloadRetryDeferralTest {
                     .body("""client_id:"abcdefghijklmnopqrstuvwxyz123456"""".toResponseBody("application/javascript".toMediaType()))
                     .build()
                 "api-v2.soundcloud.com" to "/search/tracks" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                    .code(code).message("Limited").header("Retry-After", retryAfter)
-                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .code(200).message("OK").body("""{"collection":[]}""".toResponseBody("application/json".toMediaType()))
                     .build()
-                "music.youtube.com" to "/youtubei/v1/player" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                    .code(200).message("OK")
-                    .body("""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Выполните вход"}}""".toResponseBody("application/json".toMediaType()))
+                "lmusic.kz" to "/search" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("<html></html>".toResponseBody("text/html".toMediaType()))
                     .build()
                 else -> error("Unexpected request: ${request.url}")
             }

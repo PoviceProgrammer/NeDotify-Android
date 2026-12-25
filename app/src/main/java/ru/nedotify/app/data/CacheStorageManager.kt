@@ -50,6 +50,7 @@ data class CacheStorageSnapshot(
 internal object CacheStorageManager {
     private val artworkCacheDirNames = setOf("image_cache", "coil3_disk_cache")
     private const val AUDIO_CACHE_DIR_NAME = "audio"
+    private const val AUDIO_EXPORTS_DIR_NAME = "audio-exports"
     private const val AVATAR_CACHE_FILE_NAME = "artist-avatar-cache-v1.json"
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -83,6 +84,7 @@ internal object CacheStorageManager {
 
         val ignoredNames = buildSet {
             add(AUDIO_CACHE_DIR_NAME)
+            add(AUDIO_EXPORTS_DIR_NAME)
             add(AVATAR_CACHE_FILE_NAME)
             addAll(artworkCacheDirNames)
             coilDiskDir?.takeIf { it.parentFile == cacheRoot }?.name?.let(::add)
@@ -147,6 +149,7 @@ internal object CacheStorageManager {
             val coilDiskDir = resolveCoilDiskDir(context)
             val protectedNames = buildSet {
                 add(AUDIO_CACHE_DIR_NAME)
+                add(AUDIO_EXPORTS_DIR_NAME)
                 add(AVATAR_CACHE_FILE_NAME)
                 addAll(artworkCacheDirNames)
                 coilDiskDir?.takeIf { it.parentFile == cacheRoot }?.name?.let(::add)

@@ -20,20 +20,23 @@ import java.io.IOException
 class MediaWiringTest {
     @Test fun `the download path reads the media through the media client`() {
         val storage=source("ru/nedotify/app/downloads/DownloadStorage.kt")
-        assertTrue("the download must not use the metadata client",
-            storage.contains("OkHttpDataSource.Factory(network.mediaHttp)"))
+        assertTrue("the download must derive its client from network.mediaHttp",
+            storage.contains("if (networkGuard == null) return network.mediaHttp") &&
+                storage.contains("return network.mediaHttp.newBuilder()") &&
+                storage.contains("OkHttpDataSource.Factory(mediaClient(networkGuard))"))
         assertFalse(storage.contains("OkHttpDataSource.Factory(network.http)"))
+        assertFalse(storage.contains("network.http.newBuilder()"))
     }
     @Test fun `the player reads the media through the media client`() {
         val service=source("ru/nedotify/app/player/PlaybackService.kt")
         assertTrue("the player must not use the metadata client",
-            service.contains("OkHttpDataSource.Factory(repository.network.mediaHttp)"))
+            service.contains("OkHttpDataSource.Factory(repository.network.playbackHttp)"))
         assertFalse(service.contains("OkHttpDataSource.Factory(repository.network.http)"))
     }
     @Test fun `the manifest of a download is read through the media client`() {
         val storage=source("ru/nedotify/app/downloads/DownloadStorage.kt")
         assertTrue("the manifest must not be read through the metadata client",
-            storage.contains("ProviderHttp(network.mediaHttp)"))
+            storage.contains("ProviderHttp(mediaClient(networkGuard))"))
         assertFalse(storage.contains("ProviderHttp(network.http)"))
     }
     @Test fun `the two clients are two clients`() {
@@ -42,6 +45,7 @@ class MediaWiringTest {
         // The metadata client has a total budget; the media client has none.
         assertEquals(30_000,network.http.callTimeoutMillis)
         assertEquals(0,network.mediaHttp.callTimeoutMillis)
+        assertEquals(0,network.playbackHttp.callTimeoutMillis)
     }
     /** The source of a file of the module, found from the working directory. */
     private fun source(path:String):String {

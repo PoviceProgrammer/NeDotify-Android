@@ -54,7 +54,6 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     private val repository get()=app.repository
     private val playbackStartIntent get()=app.playbackStartIntent
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private val message get()=app.uiEvents.message
     private val _playback=MutableStateFlow(NowPlaying())
     val playback:StateFlow<NowPlaying> = _playback.asStateFlow()
     private val _queueUndo = MutableStateFlow<Long?>(null)
@@ -120,14 +119,14 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                     // The refusal becomes player state and is rendered there.
                     playerErrors.onCommandRefused(_playback.value.id,text)
                     publishPlayerError()
-                    message.value=text
+                    app.uiEvents.postMessage(text)
                 }
                 override fun onDisconnected(controller:MediaController) {
                     if(cleared || this@PlaybackConnection.controller!==controller)return
                     this@PlaybackConnection.controller=null;_connection.value=PlaybackConnectionState.DISCONNECTED
                     serviceWaveStatus = WaveStatus.IDLE
                     connector.disconnect()
-                    message.value="Плеер недоступен. Повторите попытку"
+                    app.uiEvents.postMessage("Плеер недоступен. Повторите попытку")
                     // The controller is dead: a new one takes its place.
                     scope.launch {delay(1000);if(cleared || this@PlaybackConnection.controller!=null)return@launch
                     try {
@@ -135,7 +134,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                         connector.connect()
                     } catch(_:Exception) {
                         _connection.value=PlaybackConnectionState.DISCONNECTED
-                        message.value="Не удалось подключиться к плееру. Повторите действие"
+                        app.uiEvents.postMessage("Не удалось подключиться к плееру. Повторите действие")
                     }
                     }
                 }
@@ -153,7 +152,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                 update(created,true)
             } catch(error:Exception) {
                 if(cleared || connector.future!==built)return@addListener
-                _connection.value=PlaybackConnectionState.DISCONNECTED;message.value="Не удалось подключиться к плееру"
+                _connection.value=PlaybackConnectionState.DISCONNECTED;app.uiEvents.postMessage("Не удалось подключиться к плееру")
             }
         },ContextCompat.getMainExecutor(appContext))})
     private fun connect() {
@@ -162,7 +161,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         try {connector.connect()}
         catch(_:Exception) {
             _connection.value=PlaybackConnectionState.DISCONNECTED
-            message.value="Не удалось подключиться к плееру. Повторите действие"
+            app.uiEvents.postMessage("Не удалось подключиться к плееру. Повторите действие")
         }
     }
     /** One deliberate retry; a pending or live connection is never rebuilt. */
@@ -211,7 +210,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         val snapshot=playbackSnapshot(player,_playback.value,rebuildQueue,playerErrors.errorFor(id,mediaError) ?: queueRecoveryNotice,speed)
         _playback.value=snapshot
         prefetchArtwork(snapshot)
-        playerErrorMessage(player.playerError,shownMediaError)?.let {message.value=it}
+        playerErrorMessage(player.playerError,shownMediaError)?.let {app.uiEvents.postMessage(it)}
         shownMediaError=mediaError
     }
     /** Warm only the current cover's 112px atmosphere off the main thread; stream URLs stay untouched. */
@@ -259,7 +258,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         if(notice==queueRecoveryNotice)return
         if(notice==null)playerErrors.onRetry()
         queueRecoveryNotice=notice
-        if(notice!=null)message.value=notice
+        if(notice!=null)app.uiEvents.postMessage(notice)
         publishPlayerError()
     }
     /**
@@ -342,7 +341,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
                 if (!ordered && error is YouTubeGuestAudioUnavailable) {
                     youtubeWatchPage(track.id)?.let { app.uiEvents.openYouTubeOriginal.tryEmit(it) }
                 }
-                message.value=error.message?:"Не удалось начать воспроизведение"
+                app.uiEvents.postMessage(error.message?:"Не удалось начать воспроизведение")
             },
         )
     }
@@ -403,7 +402,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     fun toggle() {
         if(controller==null) {
             retryConnection()
-            message.value="Плеер подключается. Повторите действие"
+            app.uiEvents.postMessage("Плеер подключается. Повторите действие")
             return
         }
         // The user retries: a refusal of the previous attempt is no longer news.
@@ -452,7 +451,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         repository.preparePlayback(listOf(track), track.id)
         requireTrackCommand(player, if (next) PLAY_NEXT_COMMAND else ADD_TO_QUEUE_COMMAND, track.id,
             if (next) "Не удалось поставить трек следующим" else "Не удалось добавить трек в очередь")
-        message.value = if (next) "Следующим: ${track.title}" else "В очереди: ${track.title}"
+        app.uiEvents.postMessage(if (next) "Следующим: ${track.title}" else "В очереди: ${track.title}")
     }
     fun queueIndex(index:Int) = transport(PlaybackCommand.QUEUE) {if(index in 0 until it.mediaItemCount) {it.seekTo(index,0);prepareAfterNavigation(it,true)}}
     internal fun removeQueueRow(index: Int, id: String, stamp: Int) = task {
@@ -596,7 +595,16 @@ class PlaybackConnection(private val app:NeDotifyApp) {
             _waveStatusMessage.value = null
             _waveStatus.value = WaveStatus.REPLENISHING
             task {
-                syncWaveSettingsToService(_waveSettings.value, retry = true)
+                try {
+                    syncWaveSettingsToService(_waveSettings.value, retry = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (_waveStatus.value == WaveStatus.REPLENISHING) {
+                        _waveStatus.value = serviceWaveStatus
+                    }
+                    throw error
+                }
             }
         } else {
             startWave()
@@ -642,9 +650,22 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         }
     }
     fun cancelCatalog(owner:Any) {if(selectionOwner===owner)cancelPendingPlayback()}
+    private suspend fun controllerForRemoval(): MediaController? {
+        controller?.let { return it }
+        if (_connection.value != PlaybackConnectionState.CONNECTING) return null
+        return withTimeoutOrNull(3_000L) {
+            try {
+                awaitController()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
     suspend fun prepareForRemoval(id:String) = withContext(Dispatchers.Main.immediate) {
         cancelPendingPlaybackAndWait()
-        controller?.let {player->
+        controllerForRemoval()?.let {player->
             requireTrackCommand(player,REMOVE_TRACK_COMMAND,id,"Не удалось убрать трек из очереди. Повторите удаление")
         }
         Unit
@@ -661,7 +682,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     }
     suspend fun prepareForOfflineRemoval(id:String) = withContext(Dispatchers.Main.immediate) {
         cancelPendingPlaybackAndWait()
-        controller?.let { player ->
+        controllerForRemoval()?.let { player ->
             requireTrackCommand(player, DETACH_OFFLINE_COMMAND, id, "Не удалось закрыть скачанный файл. Повторите удаление")
         }
         Unit
@@ -685,7 +706,7 @@ class PlaybackConnection(private val app:NeDotifyApp) {
     }
     private fun task(block:suspend ()->Unit)=scope.launch {
         try {app.awaitUiBootstrap();block()}catch(cancelled:CancellationException){throw cancelled}
-        catch(error:Exception){message.value=error.message?:"Не удалось выполнить действие"}
+        catch(error:Exception){app.uiEvents.postMessage(error.message?:"Не удалось выполнить действие")}
     }
     /** Process/test teardown only; feature screens never close the shared connection. */
     fun close() {

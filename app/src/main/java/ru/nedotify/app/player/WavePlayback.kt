@@ -2,6 +2,7 @@ package ru.nedotify.app.player
 
 import android.os.Bundle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.session.SessionCommand
 import ru.nedotify.app.data.WaveCategory
 import ru.nedotify.app.data.WaveCandidate
@@ -17,6 +18,7 @@ import ru.nedotify.app.data.WaveTrackSignals
 import ru.nedotify.app.ui.NowPlaying
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal const val START_WAVE_ACTION = "ru.nedotify.app.START_WAVE"
@@ -115,7 +117,44 @@ internal fun deriveWaveStatus(
     else -> WaveStatus.PAUSED
 }
 
-internal class WaveAudio(@Volatile var route: WavePlaybackRoute?)
+internal fun shouldRetryWaveRemote(
+    isWaveAudio: Boolean,
+    failedSource: String?,
+    offline: Boolean,
+): Boolean = isWaveAudio && !failedSource.isNullOrBlank() && !offline
+
+internal fun shouldDeferWaveStartupRefill(
+    playingIntent: Boolean,
+    skip: Boolean,
+    ended: Boolean,
+    playbackState: Int,
+    aheadCount: Int,
+    elapsedMs: Long,
+    startedElapsedMs: Long,
+): Boolean = playingIntent && !skip && !ended && playbackState != Player.STATE_READY &&
+    aheadCount >= 2 && (elapsedMs - startedElapsedMs) in 0L until 1_500L
+
+internal fun shouldRetryWavePlaybackError(
+    isWaveAudio: Boolean,
+    failedSource: String?,
+    retryCount: Int,
+    playWhenReady: Boolean,
+    offline: Boolean,
+    retryableCode: Boolean,
+): Boolean = isWaveAudio && retryCount == 0 && playWhenReady && !offline && retryableCode &&
+    (failedSource == null || failedSource in setOf("youtube", "soundcloud"))
+
+internal const val WAVE_REMOTE_FALLBACK_THRESHOLD = 2
+
+internal fun shouldEnterWaveNetworkFallback(
+    consecutiveRemoteErrors: Int,
+    hasLocalPool: Boolean,
+): Boolean = hasLocalPool && consecutiveRemoteErrors >= WAVE_REMOTE_FALLBACK_THRESHOLD
+
+internal class WaveAudio(
+    @Volatile var route: WavePlaybackRoute?,
+    val failedSource: String? = null,
+)
 internal data class WaveCache(val key: String)
 
 internal fun MediaItem.markWave(recordingId: Long, artist: String, trace: String, audio: WavePlaybackRoute?,
@@ -173,9 +212,20 @@ internal fun WaveCandidate.waveTrace(settings: WaveSettings = WaveSettings()): S
         if (anchor == null && !familiar && taste == 0.0) "Нет подтверждённой связи с вашими предпочтениями" else null,
         if (why.exposurePenalty > 0) "Недавний показ −${number(why.exposurePenalty)}" else null,
     ).joinToString(" · ")
+    val extras = buildString {
+        if (why.genreBonus != 0.0) {
+            append(" · жанр ${if (why.genreBonus > 0) "+" else "−"}${number(abs(why.genreBonus))}")
+        }
+        if (why.transitionPenalty > 0.0) {
+            append(" · переход −${number(why.transitionPenalty)}")
+        }
+        if (why.fatiguePenalty > 0.0) {
+            append(" · усталость −${number(why.fatiguePenalty)}")
+        }
+    }
     return "$familiarity · $reason\n$origin · звук — $audio\n" +
         "Вкус ${number(why.taste)} · сессия ${number(why.session)} · сходство ${number(why.similarity)}\n" +
-        "Готовность ${number(why.readiness)} · MMR −${number(why.diversityPenalty)} · исследование ${if (why.explored) "да" else "нет"}"
+        "Готовность ${number(why.readiness)} · MMR −${number(why.diversityPenalty)} · исследование ${if (why.explored) "да" else "нет"}$extras"
 }
 
 /** Last-resort recycling only applies to audio that can already open without network. */

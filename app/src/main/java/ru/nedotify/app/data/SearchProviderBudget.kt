@@ -9,6 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import ru.nedotify.app.downloads.capRetryDeadline
 import ru.nedotify.app.downloads.retryAfterTime
 
 /** Shared provider limits survive quick edits and individual search sessions. */
@@ -16,52 +17,90 @@ internal class SearchProviderBudget(private val now: () -> Long = System::curren
     private val permits = Semaphore(4)
     private val secondaryPermits = Semaphore(2)
     private val providerPermits = ConcurrentHashMap<String, Semaphore>()
+    private val backgroundPermits = ConcurrentHashMap<String, Semaphore>()
     private val stateLock = Any()
     private data class State(var failures: Int = 0, var until: Long = 0, var halfOpen: Boolean = false)
     private val states = mutableMapOf<String, State>()
 
-    fun available(provider: String): Boolean = synchronized(stateLock) {
-        states[provider]?.let { it.until <= now() && !it.halfOpen } ?: true
+    private fun clampedUntil(state: State, currentTime: Long): Long {
+        val capped = capRetryDeadline(state.until, currentTime)
+        if (capped < state.until) state.until = capped
+        return capped
     }
 
-    suspend fun <T> request(provider: String, load: suspend () -> T): T = execute(provider, null, load)
+    fun available(provider: String): Boolean = synchronized(stateLock) {
+        val currentTime = now()
+        states[provider]?.let { clampedUntil(it, currentTime) <= currentTime && !it.halfOpen } ?: true
+    }
+
+    suspend fun <T> request(provider: String, load: suspend () -> T): T =
+        execute(provider, null, false, load)
+
+    suspend fun <T> request(provider: String, background: Boolean, load: suspend () -> T): T =
+        execute(provider, null, background, load)
 
     /** The timeout includes waiting for the provider and shared resource slots. */
     suspend fun <T> request(provider: String, timeoutMs: Long, load: suspend () -> T): T =
-        execute(provider, timeoutMs, load)
+        execute(provider, timeoutMs, false, load)
 
-    private suspend fun <T> execute(provider: String, timeout: Long?, load: suspend () -> T): T {
+    /** The timeout includes waiting for the provider and shared resource slots. */
+    suspend fun <T> request(provider: String, timeoutMs: Long, background: Boolean, load: suspend () -> T): T =
+        execute(provider, timeoutMs, background, load)
+
+    private suspend fun <T> execute(provider: String, timeout: Long?, background: Boolean, load: suspend () -> T): T {
         var running = false
         var opened = false
         val operation: suspend () -> T = {
-            providerPermits.computeIfAbsent(provider) { Semaphore(if (provider == "soundcloud") 2 else 1) }.withPermit {
-                permits.withPermit {
-                    synchronized(stateLock) {
-                        val state = states.getOrPut(provider) { State() }
-                        if (state.until > now() || state.halfOpen)
-                            throw SourceFailure("Источник временно ограничил поиск", 429)
-                        if (state.until != 0L) {
-                            state.halfOpen = true
-                            opened = true
-                        }
-                    }
-                    running = true
-                    try {
-                        load().also { synchronized(stateLock) { if (opened || (states[provider]?.until ?: 0L) <= now()) states.remove(provider) } }
-                    } catch (error: IOException) {
-                        val failure = error as? SourceFailure
-                        when {
-                            failure?.requestsDelay() == true -> synchronized(stateLock) {
-                                val state = states.getOrPut(provider) { State() }
-                                val time = now()
-                                state.until = maxOf(state.until, failure.retryAfter?.let { retryAfterTime(it, time) } ?: time + 30_000)
+            val runWithProvider: suspend () -> T = {
+                providerPermits.computeIfAbsent(provider) {
+                    Semaphore(if (provider in setOf("soundcloud", "deezer")) 2 else 1)
+                }.withPermit {
+                    permits.withPermit {
+                        synchronized(stateLock) {
+                            val state = states.getOrPut(provider) { State() }
+                            val currentTime = now()
+                            val until = clampedUntil(state, currentTime)
+                            if (until > currentTime || state.halfOpen)
+                                throw SourceFailure("Источник временно ограничил поиск", 429)
+                            if (until != 0L) {
+                                state.halfOpen = true
+                                opened = true
                             }
-                            failure?.httpCode == null || failure.httpCode >= 500 -> transientFailure(provider)
-                            else -> synchronized(stateLock) { states.remove(provider) }
                         }
-                        throw error
+                        running = true
+                        try {
+                            load().also {
+                                synchronized(stateLock) {
+                                    val currentTime = now()
+                                    if (opened || (states[provider]?.let { clampedUntil(it, currentTime) } ?: 0L) <= currentTime) {
+                                        states.remove(provider)
+                                    }
+                                }
+                            }
+                        } catch (error: IOException) {
+                            val failure = error as? SourceFailure
+                            when {
+                                failure?.requestsDelay() == true -> synchronized(stateLock) {
+                                    val state = states.getOrPut(provider) { State() }
+                                    val time = now()
+                                    val existing = clampedUntil(state, time)
+                                    val next = capRetryDeadline(failure.retryAfter?.let { retryAfterTime(it, time) } ?: time + 30_000, time)
+                                    state.until = maxOf(existing, next)
+                                }
+                                failure?.httpCode == null || failure.httpCode >= 500 -> transientFailure(provider)
+                                else -> synchronized(stateLock) { states.remove(provider) }
+                            }
+                            throw error
+                        }
                     }
                 }
+            }
+            if (background) {
+                backgroundPermits.computeIfAbsent(provider) { Semaphore(1) }.withPermit {
+                    runWithProvider()
+                }
+            } else {
+                runWithProvider()
             }
         }
         try {

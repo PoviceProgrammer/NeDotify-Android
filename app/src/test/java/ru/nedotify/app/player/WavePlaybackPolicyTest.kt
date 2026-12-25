@@ -1,5 +1,6 @@
 package ru.nedotify.app.player
 
+import androidx.media3.common.Player
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -225,5 +226,174 @@ class WavePlaybackPolicyTest {
         )
         assertNotNull("Mode change must replace available slots even if fewer candidates than tail size", replaced)
         assertEquals(3L, replaced!!.first()?.recordingId)
+    }
+
+    @Test
+    fun waveRemoteRetryAllowsAnyResolvedRemoteSourceWhileOnlineAndCarriesFailedSource() {
+        assertTrue(shouldRetryWaveRemote(isWaveAudio = true, failedSource = "youtube", offline = false))
+        assertTrue(shouldRetryWaveRemote(isWaveAudio = true, failedSource = "soundcloud", offline = false))
+        assertFalse(shouldRetryWaveRemote(isWaveAudio = true, failedSource = null, offline = false))
+        assertFalse(shouldRetryWaveRemote(isWaveAudio = true, failedSource = "", offline = false))
+        assertFalse(shouldRetryWaveRemote(isWaveAudio = true, failedSource = "youtube", offline = true))
+        assertFalse(shouldRetryWaveRemote(isWaveAudio = false, failedSource = "youtube", offline = false))
+
+        val retryTag = WaveAudio(route = null, failedSource = "youtube")
+        assertNull(retryTag.route)
+        assertEquals("youtube", retryTag.failedSource)
+    }
+
+    @Test
+    fun startupRefillDeferralUsesMonotonicDeltaAndRejectsEpochMismatch() {
+        assertTrue(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 11_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        // Regression: comparing elapsedRealtime() against epoch startedAt produces a large negative delta.
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 1_766_000_000_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_READY,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 1,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = true,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = true,
+                skip = false,
+                ended = true,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+        assertFalse(
+            shouldDeferWaveStartupRefill(
+                playingIntent = false,
+                skip = false,
+                ended = false,
+                playbackState = Player.STATE_BUFFERING,
+                aheadCount = 2,
+                elapsedMs = 10_500L,
+                startedElapsedMs = 10_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun retryWavePlaybackErrorCoversSourcesNullRetryCountOfflineAndCode() {
+        assertTrue(shouldRetryWavePlaybackError(true, "youtube", retryCount = 0, playWhenReady = true, offline = false, retryableCode = true))
+        assertTrue(shouldRetryWavePlaybackError(true, "soundcloud", retryCount = 0, playWhenReady = true, offline = false, retryableCode = true))
+        assertTrue(shouldRetryWavePlaybackError(true, null, retryCount = 0, playWhenReady = true, offline = false, retryableCode = true))
+        assertFalse(shouldRetryWavePlaybackError(true, "local", retryCount = 0, playWhenReady = true, offline = false, retryableCode = true))
+        assertFalse(shouldRetryWavePlaybackError(true, "youtube", retryCount = 1, playWhenReady = true, offline = false, retryableCode = true))
+        assertFalse(shouldRetryWavePlaybackError(true, "youtube", retryCount = 0, playWhenReady = false, offline = false, retryableCode = true))
+        assertFalse(shouldRetryWavePlaybackError(true, "youtube", retryCount = 0, playWhenReady = true, offline = true, retryableCode = true))
+        assertFalse(shouldRetryWavePlaybackError(true, "youtube", retryCount = 0, playWhenReady = true, offline = false, retryableCode = false))
+        assertFalse(shouldRetryWavePlaybackError(false, "youtube", retryCount = 0, playWhenReady = true, offline = false, retryableCode = true))
+    }
+
+    @Test
+    fun waveNetworkFallbackRequiresThresholdAndLocalPool() {
+        assertFalse(shouldEnterWaveNetworkFallback(0, hasLocalPool = true))
+        assertFalse(shouldEnterWaveNetworkFallback(1, hasLocalPool = true))
+        assertTrue(shouldEnterWaveNetworkFallback(WAVE_REMOTE_FALLBACK_THRESHOLD, hasLocalPool = true))
+        assertTrue(shouldEnterWaveNetworkFallback(WAVE_REMOTE_FALLBACK_THRESHOLD + 1, hasLocalPool = true))
+        assertFalse(shouldEnterWaveNetworkFallback(WAVE_REMOTE_FALLBACK_THRESHOLD, hasLocalPool = false))
+    }
+
+    @Test
+    fun waveTraceAppendsOnlyNonZeroGenreTransitionAndFatigueMetrics() {
+        val track = Track("sc:3", "Metrics Track", "Artist 3", source = "soundcloud")
+        val base = WaveCandidate(
+            recordingId = 3L,
+            artistKey = "artist 3",
+            track = track,
+            taste = 0.5,
+            affinity = 0.5,
+            route = ready,
+            explanation = WaveExplanation(0.2, 0.1, 0.0, 0.1, 0.0, false),
+        )
+        val plainTrace = base.waveTrace()
+        assertFalse(plainTrace.contains("жанр"))
+        assertFalse(plainTrace.contains("переход"))
+        assertFalse(plainTrace.contains("усталость"))
+
+        val positiveTrace = base.copy(
+            explanation = WaveExplanation(
+                0.2, 0.1, 0.0, 0.1, 0.0, false,
+                genreBonus = 0.25,
+                transitionPenalty = 0.30,
+                fatiguePenalty = 0.20,
+            ),
+        ).waveTrace()
+        assertTrue(positiveTrace.contains(" · жанр +0.25"))
+        assertTrue(positiveTrace.contains(" · переход −0.30"))
+        assertTrue(positiveTrace.contains(" · усталость −0.20"))
+
+        val negativeGenreTrace = base.copy(
+            explanation = WaveExplanation(
+                0.2, 0.1, 0.0, 0.1, 0.0, false,
+                genreBonus = -0.15,
+            ),
+        ).waveTrace()
+        assertTrue(negativeGenreTrace.contains(" · жанр −0.15"))
+        assertFalse(negativeGenreTrace.contains("переход"))
+        assertFalse(negativeGenreTrace.contains("усталость"))
     }
 }

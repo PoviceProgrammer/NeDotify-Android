@@ -17,6 +17,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
+import ru.nedotify.app.downloads.DeterministicAudioDefect
 import ru.nedotify.app.downloads.StreamVerdict
 import ru.nedotify.app.downloads.streamVerdictMessage
 import java.io.ByteArrayOutputStream
@@ -46,6 +47,29 @@ internal enum class YouTubeClientProfile(
     val thirdPartyEmbedUrl: String? = null,
     val onlyOnHttpRejection: Boolean = false,
 ) {
+    VISIONOS(
+        clientName = "VISIONOS",
+        clientVersion = "1.02",
+        clientHeaderId = "101",
+        userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        deviceMake = "Apple",
+        deviceModel = "RealityDevice17,1",
+        osName = "visionOS",
+        osVersion = "26.5.23O471",
+    ),
+    VISIONOS_MUSIC(
+        clientName = "VISIONOS",
+        clientVersion = "1.02",
+        clientHeaderId = "101",
+        userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        deviceMake = "Apple",
+        deviceModel = "RealityDevice17,1",
+        osName = "visionOS",
+        osVersion = "26.5.23O471",
+        onlyOnHttpRejection = true,
+    ),
     ANDROID_VR(
         clientName = "ANDROID_VR",
         clientVersion = "1.60.19",
@@ -137,6 +161,8 @@ internal enum class YouTubeClientProfile(
 
     companion object {
         val playbackCascade: List<YouTubeClientProfile> = listOf(
+            VISIONOS,
+            VISIONOS_MUSIC,
             ANDROID_VR,
             ANDROID_VR_YOUTUBE,
             IOS,
@@ -147,6 +173,7 @@ internal enum class YouTubeClientProfile(
         fun forMediaUrl(url: HttpUrl): YouTubeClientProfile? {
             val client = url.queryParameter("c")?.trim()?.uppercase(Locale.ROOT) ?: return null
             return when (client) {
+                "VISIONOS" -> VISIONOS
                 "ANDROID_VR" -> ANDROID_VR
                 "IOS" -> IOS
                 "ANDROID_MUSIC" -> ANDROID_MUSIC
@@ -171,10 +198,12 @@ internal class YouTubeMediaResolver private constructor(
     internal companion object {
         private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         private const val VISITOR_DATA_TTL_MS = 30 * 60_000L
-        private const val VISITOR_ID_TIMEOUT_MS = 1_500L
+        private const val VISITOR_ID_TIMEOUT_MS = 2_500L
+        private const val PLAYER_REQUEST_TIMEOUT_MS = 5_000L
         private const val DURATION_LOOKUP_TIMEOUT_MS = 2_500L
         private const val MAX_DURATION_MS = 604_800_000L
         private const val STANDARD_TARGET_BITRATE = 128_000L
+        private const val MAX_AUDIO_FORMATS = 6
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val VIDEO_ID_PATTERN = Regex("[A-Za-z0-9_-]{11}")
         private val GUEST_RESTRICTED_STATUSES = setOf(
@@ -191,7 +220,10 @@ internal class YouTubeMediaResolver private constructor(
     }
 
     private sealed interface PlayerOutcome {
-        data class Resolved(val stream: ResolvedStream) : PlayerOutcome
+        data class Resolved(val streams: List<ResolvedStream>, val hasResponseContext: Boolean) : PlayerOutcome
+        data class AllExpired(val hasResponseContext: Boolean) : PlayerOutcome
+        data class IdMismatch(val hasResponseContext: Boolean) : PlayerOutcome
+        data class MalformedResponse(val reason: String) : PlayerOutcome
         data object Live : PlayerOutcome
         data class GuestUnavailable(val hasResponseContext: Boolean) : PlayerOutcome
         data class PlayabilityRejected(val hasResponseContext: Boolean, val reason: String) : PlayerOutcome
@@ -226,36 +258,101 @@ internal class YouTubeMediaResolver private constructor(
         }
     }
 
-    suspend fun resolve(track: Track, quality: String = "high"): ResolvedStream = withContext(Dispatchers.IO) {
+    internal data class VideoMetadataResult(val durationMs: Long, val isLiveOrUpcoming: Boolean)
+
+    suspend fun resolve(track: Track, quality: String = "high"): ResolvedStream =
+        resolveCandidates(track, quality).firstOrNull() ?: throw YouTubeGuestAudioUnavailable()
+
+    suspend fun resolveCandidates(
+        track: Track,
+        quality: String = "high",
+        excludedIdentities: Set<String> = emptySet(),
+    ): List<ResolvedStream> = withContext(Dispatchers.IO) {
         val videoId = track.sourceId.trim()
         if (videoId.isBlank()) throw SourceFailure("У записи отсутствует идентификатор YouTube")
 
         var visitorData = currentVisitorData()
+        if (visitorData == null) {
+            visitorData = fetchVisitorData()
+        }
         var bestFailure: SourceFailure? = null
         var bestPriority = -1
-        var hadHttpRejection = false
-        var visitorFetchAttempted = false
+        var hadVisionOsHttpRejection = false
+        var hadAndroidVrRejection = false
 
-        for ((index, profile) in YouTubeClientProfile.playbackCascade.withIndex()) {
+        suspend fun executePlayer(profile: YouTubeClientProfile, requestVisitor: String?): PlayerOutcome? {
+            val payload = JSONObject()
+                .put("context", profile.buildContext(requestVisitor))
+                .put("videoId", videoId)
+            return try {
+                withinBudget(PLAYER_REQUEST_TIMEOUT_MS, "YouTube не ответил вовремя") {
+                    requestPlayer(profile, payload, requestVisitor, videoId, quality)
+                }
+            } catch (failure: SourceConnectionFailure) {
+                // A failed client request does not invalidate this videoId.
+                if (profile == YouTubeClientProfile.VISIONOS) hadVisionOsHttpRejection = true
+                if (profile == YouTubeClientProfile.ANDROID_VR) hadAndroidVrRejection = true
+                if (bestPriority < 0) bestFailure = failure
+                null
+            }
+        }
+
+        for (profile in YouTubeClientProfile.playbackCascade) {
             currentCoroutineContext().ensureActive()
-            if (profile.onlyOnHttpRejection && !hadHttpRejection) continue
+            if (profile == YouTubeClientProfile.VISIONOS_MUSIC && !hadVisionOsHttpRejection) continue
+            if (profile == YouTubeClientProfile.ANDROID_VR_YOUTUBE && !hadAndroidVrRejection) continue
 
-            if (index > 0 && visitorData == null && !visitorFetchAttempted) {
-                visitorFetchAttempted = true
-                visitorData = fetchVisitorData() ?: visitorData
+            val initialVisitor = visitorData
+            var outcome = executePlayer(profile, initialVisitor) ?: continue
+            visitorData = currentVisitorData() ?: visitorData
+            if (outcome is PlayerOutcome.GuestUnavailable &&
+                outcome.hasResponseContext &&
+                initialVisitor.isNullOrBlank() &&
+                !visitorData.isNullOrBlank()
+            ) {
+                outcome = executePlayer(profile, visitorData) ?: continue
+                visitorData = currentVisitorData() ?: visitorData
             }
 
-            val payload = JSONObject()
-                .put("context", profile.buildContext(visitorData))
-                .put("videoId", videoId)
-
-            val outcome = requestPlayer(profile, payload, visitorData, quality)
-            visitorData = currentVisitorData() ?: visitorData
-
             when (outcome) {
-                is PlayerOutcome.Resolved -> return@withContext outcome.stream
+                is PlayerOutcome.Resolved -> {
+                    val usable = outcome.streams.filterNot { mediaIdentity(it.url) in excludedIdentities }
+                    if (usable.isNotEmpty()) return@withContext usable
+                    if (!outcome.hasResponseContext) return@withContext emptyList()
+                }
                 PlayerOutcome.Live -> throw SourceFailure(streamVerdictMessage(StreamVerdict.Live))
+                is PlayerOutcome.IdMismatch -> {
+                    if (profile == YouTubeClientProfile.ANDROID_VR && outcome.hasResponseContext) {
+                        hadAndroidVrRejection = true
+                    }
+                    val failure = DeterministicAudioDefect("YouTube вернул метаданные другой записи")
+                    if (bestPriority < 4) {
+                        bestFailure = failure
+                        bestPriority = 4
+                    }
+                    if (!outcome.hasResponseContext) throw failure
+                }
+                is PlayerOutcome.AllExpired -> {
+                    val failure = MediaAccessFailure(401)
+                    if (bestPriority < 2) {
+                        bestFailure = failure
+                        bestPriority = 2
+                    }
+                    if (!outcome.hasResponseContext) throw failure
+                }
+                is PlayerOutcome.MalformedResponse -> {
+                    if (profile == YouTubeClientProfile.VISIONOS) hadVisionOsHttpRejection = true
+                    if (profile == YouTubeClientProfile.ANDROID_VR) hadAndroidVrRejection = true
+                    val failure = SourceFailure(outcome.reason)
+                    if (bestPriority < 1) {
+                        bestFailure = failure
+                        bestPriority = 1
+                    }
+                }
                 is PlayerOutcome.GuestUnavailable -> {
+                    if (profile == YouTubeClientProfile.ANDROID_VR && outcome.hasResponseContext) {
+                        hadAndroidVrRejection = true
+                    }
                     val failure = YouTubeGuestAudioUnavailable()
                     if (bestPriority < 2) {
                         bestFailure = failure
@@ -266,6 +363,9 @@ internal class YouTubeMediaResolver private constructor(
                     if (!outcome.hasResponseContext) throw failure
                 }
                 is PlayerOutcome.PlayabilityRejected -> {
+                    if (profile == YouTubeClientProfile.ANDROID_VR && outcome.hasResponseContext) {
+                        hadAndroidVrRejection = true
+                    }
                     val failure = SourceFailure(outcome.reason)
                     if (bestPriority < 3) {
                         bestFailure = failure
@@ -274,7 +374,8 @@ internal class YouTubeMediaResolver private constructor(
                     if (!outcome.hasResponseContext) throw failure
                 }
                 is PlayerOutcome.ClientRejected -> {
-                    hadHttpRejection = true
+                    if (profile == YouTubeClientProfile.VISIONOS) hadVisionOsHttpRejection = true
+                    if (profile == YouTubeClientProfile.ANDROID_VR) hadAndroidVrRejection = true
                     val failure = SourceFailure("Источник ответил HTTP ${outcome.httpCode}", outcome.httpCode)
                     if (bestPriority < 1) {
                         bestFailure = failure
@@ -284,20 +385,21 @@ internal class YouTubeMediaResolver private constructor(
             }
         }
 
+        if (excludedIdentities.isNotEmpty() && bestFailure == null) return@withContext emptyList()
         throw (bestFailure ?: YouTubeGuestAudioUnavailable())
     }
 
     /**
-     * Queries `/youtubei/v1/player` `videoDetails.lengthSeconds` (used by `/oembed` single-video import).
-     * Never throws on non-fatal network/parse errors so single-video import stays resilient.
+     * Queries `/youtubei/v1/player` `videoDetails.lengthSeconds` and live flags (used by `/oembed`
+     * single-video import). Never throws on non-fatal network/parse errors so single-video import
+     * stays resilient.
      */
-    suspend fun resolveVideoDurationMs(videoId: String): Long {
+    internal suspend fun resolveVideoMetadata(videoId: String): VideoMetadataResult {
         val cleanId = videoId.trim()
-        if (!VIDEO_ID_PATTERN.matches(cleanId)) return 0L
+        if (!VIDEO_ID_PATTERN.matches(cleanId)) return VideoMetadataResult(0L, false)
         return withContext(Dispatchers.IO) {
-            try {
+            suspend fun fetchWith(profile: YouTubeClientProfile): VideoMetadataResult? = try {
                 withTimeoutOrNull(DURATION_LOOKUP_TIMEOUT_MS) {
-                    val profile = YouTubeClientProfile.WEB_REMIX
                     val visitorData = currentVisitorData()
                     val payload = JSONObject()
                         .put("context", profile.buildContext(visitorData))
@@ -306,41 +408,76 @@ internal class YouTubeMediaResolver private constructor(
                     val json = postJson(request)
                     recordVisitorData(json)
                     val videoDetails = json.optJSONObject("videoDetails")
+                    val returnedId = videoDetails?.optText("videoId")?.trim().orEmpty()
+                    if (returnedId.isNotEmpty() && returnedId != cleanId) {
+                        return@withTimeoutOrNull null
+                    }
                     if (videoDetails?.optBoolean("isLive", false) == true ||
                         videoDetails?.optBoolean("isUpcoming", false) == true
-                    ) return@withTimeoutOrNull 0L
+                    ) {
+                        return@withTimeoutOrNull VideoMetadataResult(0L, isLiveOrUpcoming = true)
+                    }
                     val seconds = videoDetails?.optText("lengthSeconds")?.toLongOrNull()
                         ?: json.optJSONObject("microformat")
                             ?.optJSONObject("playerMicroformatRenderer")
                             ?.optText("lengthSeconds")
                             ?.toLongOrNull()
-                        ?: return@withTimeoutOrNull 0L
-                    if (seconds <= 0L) 0L else (seconds * 1_000L).coerceAtMost(MAX_DURATION_MS)
-                } ?: 0L
+                        ?: return@withTimeoutOrNull VideoMetadataResult(0L, false)
+                    val durationMs = if (seconds <= 0L) 0L else (seconds * 1_000L).coerceAtMost(MAX_DURATION_MS)
+                    VideoMetadataResult(durationMs, false)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                0L
+                null
             }
+
+            val primary = fetchWith(YouTubeClientProfile.WEB_REMIX)
+            if (primary != null && (primary.isLiveOrUpcoming || primary.durationMs > 0L)) {
+                return@withContext primary
+            }
+            val secondary = fetchWith(YouTubeClientProfile.VISIONOS)
+            if (secondary != null && (secondary.isLiveOrUpcoming || secondary.durationMs > 0L)) {
+                return@withContext secondary
+            }
+            fetchWith(YouTubeClientProfile.ANDROID_VR_YOUTUBE) ?: VideoMetadataResult(0L, false)
         }
     }
 
+    suspend fun resolveVideoDurationMs(videoId: String): Long = resolveVideoMetadata(videoId).durationMs
+
     private suspend fun fetchVisitorData(): String? = try {
         withTimeoutOrNull(VISITOR_ID_TIMEOUT_MS) {
-            val profile = YouTubeClientProfile.WEB_REMIX
-            val request = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                .header("User-Agent", profile.userAgent)
-                .header("X-YouTube-Client-Name", profile.clientHeaderId)
-                .header("X-YouTube-Client-Version", profile.clientVersion)
-                .header("Origin", "https://music.youtube.com")
-                .header("Referer", "https://music.youtube.com/")
-                .post(JSONObject().put("context", profile.buildContext(null)).toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            val json = postJson(request)
-            recordVisitorData(json)
-            currentVisitorData()
+            fetchVisitorDataFrom(
+                endpointUrl = "https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                profile = YouTubeClientProfile.WEB_REMIX,
+            ) ?: fetchVisitorDataFrom(
+                endpointUrl = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                profile = YouTubeClientProfile.VISIONOS,
+            )
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun fetchVisitorDataFrom(endpointUrl: String, profile: YouTubeClientProfile): String? = try {
+        val builder = Request.Builder()
+            .url(endpointUrl)
+            .header("User-Agent", profile.userAgent)
+            .header("X-YouTube-Client-Name", profile.clientHeaderId)
+            .header("X-YouTube-Client-Version", profile.clientVersion)
+            .post(JSONObject().put("context", profile.buildContext(null)).toString().toRequestBody(JSON_MEDIA_TYPE))
+        if (!profile.apiOrigin.isNullOrBlank()) {
+            builder.header("Origin", profile.apiOrigin)
+        }
+        if (!profile.mediaReferer.isNullOrBlank()) {
+            builder.header("Referer", profile.mediaReferer)
+        }
+        val json = postJson(builder.build())
+        recordVisitorData(json)
+        currentVisitorData()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -375,27 +512,29 @@ internal class YouTubeMediaResolver private constructor(
         profile: YouTubeClientProfile,
         payload: JSONObject,
         visitorData: String?,
+        requestedVideoId: String,
         quality: String,
     ): PlayerOutcome {
         val request = buildPlayerRequest(profile, payload, visitorData)
-        val json = executeHttpJson(request) { response ->
+        val (failureOutcome, data) = executeHttpJson(request) { response ->
             val code = response.code
             if (code in setOf(429, 503)) {
                 throw SourceFailure("Источник ответил HTTP $code", code, response.retryAfterHeader())
             }
-            if (code in setOf(400, 401, 403)) {
-                return@executeHttpJson null to code
-            }
             if (!response.isSuccessful) {
-                throw SourceFailure("Источник ответил HTTP $code", code, response.retryAfterHeader())
+                return@executeHttpJson PlayerOutcome.ClientRejected(code) to null
             }
-            val text = readBodyText(response)
-            sourceObject(text) to code
+            val parsed = try {
+                sourceObject(readBodyText(response))
+            } catch (_: SourceFailure) {
+                return@executeHttpJson PlayerOutcome.MalformedResponse("YouTube вернул некорректные данные") to null
+            }
+            null to parsed
         }
-        val (data, code) = json
-        if (data == null) return PlayerOutcome.ClientRejected(code)
-        recordVisitorData(data)
-        return evaluatePlayerResponse(data, quality)
+        if (failureOutcome != null) return failureOutcome
+        val json = data ?: return PlayerOutcome.MalformedResponse("YouTube вернул некорректные данные")
+        recordVisitorData(json)
+        return evaluatePlayerResponse(json, requestedVideoId, quality)
     }
 
     private suspend fun postJson(request: Request): JSONObject {
@@ -446,9 +585,13 @@ internal class YouTubeMediaResolver private constructor(
         return bytes.toString(Charsets.UTF_8.name())
     }
 
-    private fun evaluatePlayerResponse(data: JSONObject, quality: String): PlayerOutcome {
+    private fun evaluatePlayerResponse(data: JSONObject, requestedVideoId: String, quality: String): PlayerOutcome {
         val hasResponseContext = data.optJSONObject("responseContext") != null
         val videoDetails = data.optJSONObject("videoDetails")
+        val returnedVideoId = videoDetails?.optText("videoId")?.trim().orEmpty()
+        if (returnedVideoId.isNotEmpty() && returnedVideoId != requestedVideoId) {
+            return PlayerOutcome.IdMismatch(hasResponseContext)
+        }
         val streamingData = data.optJSONObject("streamingData")
         val statusObj = data.optJSONObject("playabilityStatus")
         val status = statusObj?.optText("status").orEmpty()
@@ -470,11 +613,12 @@ internal class YouTubeMediaResolver private constructor(
             return PlayerOutcome.Live
         }
 
-        val format = selectBestAudioFormat(streamingData, quality)
-            ?: return PlayerOutcome.GuestUnavailable(hasResponseContext)
-        val url = format.optText("url")
-        val mime = format.optText("mimeType").substringBefore(';').trim().takeIf { it.isNotEmpty() }
-        return PlayerOutcome.Resolved(ResolvedStream(url, mime, streamExpiry(url)))
+        val (streams, hadExpiredOnly) = rankAudioFormats(streamingData, quality)
+        if (streams.isEmpty()) {
+            return if (hadExpiredOnly) PlayerOutcome.AllExpired(hasResponseContext)
+            else PlayerOutcome.GuestUnavailable(hasResponseContext)
+        }
+        return PlayerOutcome.Resolved(streams, hasResponseContext)
     }
 
     private fun isLiveStreamingData(videoDetails: JSONObject?, streamingData: JSONObject?): Boolean {
@@ -482,17 +626,24 @@ internal class YouTubeMediaResolver private constructor(
         val muxed = streamingData?.optJSONArray("formats")?.objects().orEmpty()
         val hasDirectAudio = adaptive.any { isPlayableDirectAudio(it, allowMuxed = false) } ||
             muxed.any { isPlayableDirectAudio(it, allowMuxed = true) }
-        val hlsManifest = streamingData?.optText("hlsManifestUrl").orEmpty()
-        if (hlsManifest.isNotBlank() && !hasDirectAudio) return true
-
+        val hasBoundedVodAudio = videoDetails != null && (
+            adaptive.any { isPlayableDirectAudio(it, allowMuxed = false) && hasBoundedVodLength(videoDetails, it) } ||
+                muxed.any { isPlayableDirectAudio(it, allowMuxed = true) && hasBoundedVodLength(videoDetails, it) }
+            )
         if (videoDetails?.optBoolean("isLiveContent", false) == true) {
-            if (hlsManifest.isNotBlank()) return true
-            val hasBoundedVodAudio = adaptive.any {
-                isPlayableDirectAudio(it, allowMuxed = false) && hasBoundedVodLength(videoDetails, it)
-            } || muxed.any {
-                isPlayableDirectAudio(it, allowMuxed = true) && hasBoundedVodLength(videoDetails, it)
+            return !hasBoundedVodAudio
+        }
+        val hlsManifest = streamingData?.optText("hlsManifestUrl").orEmpty()
+        if (hlsManifest.isNotBlank() && !hasDirectAudio) {
+            val lengthSeconds = videoDetails?.optText("lengthSeconds")?.toLongOrNull() ?: 0L
+            if (videoDetails?.optBoolean("isLive", false) != true &&
+                videoDetails?.optBoolean("isUpcoming", false) != true &&
+                videoDetails?.optBoolean("isLiveContent", false) != true &&
+                lengthSeconds > 0L
+            ) {
+                return false
             }
-            if (!hasBoundedVodAudio) return true
+            return true
         }
         return false
     }
@@ -505,16 +656,13 @@ internal class YouTubeMediaResolver private constructor(
         return lengthSeconds > 0L && contentLength > 0L
     }
 
-    private fun selectBestAudioFormat(streamingData: JSONObject?, quality: String): JSONObject? {
-        if (streamingData == null) return null
-        val adaptiveAudio = streamingData.optJSONArray("adaptiveFormats")?.objects().orEmpty()
-            .filter { isPlayableDirectAudio(it, allowMuxed = false) }
-        val pool = adaptiveAudio.ifEmpty {
-            streamingData.optJSONArray("formats")?.objects().orEmpty()
-                .filter { isPlayableDirectAudio(it, allowMuxed = true) }
-        }
-        if (pool.isEmpty()) return null
+    private fun isFormatFresh(url: String, currentTime: Long): Boolean {
+        val expiresAt = streamExpiry(url, currentTime)
+        return expiresAt == 0L || expiresAt > currentTime + StreamResolutionCoordinator.EXPIRY_MARGIN_MS
+    }
 
+    private fun rankFormatPool(pool: List<JSONObject>, quality: String): List<JSONObject> {
+        if (pool.isEmpty()) return emptyList()
         val nonDubbed = pool.filterNot {
             it.optJSONObject("audioTrack")?.optBoolean("isAutoDubbed", false) == true
         }.ifEmpty { pool }
@@ -531,12 +679,38 @@ internal class YouTubeMediaResolver private constructor(
         }
 
         return when (quality) {
-            "dataSaver" -> preferredTrack.minByOrNull { formatBitrate(it) * 10L - codecBonus(it) }
-            "standard" -> preferredTrack.minByOrNull {
+            "dataSaver" -> preferredTrack.sortedBy { formatBitrate(it) * 10L - codecBonus(it) }
+            "standard" -> preferredTrack.sortedBy {
                 abs(formatBitrate(it) - STANDARD_TARGET_BITRATE) * 10L - codecBonus(it)
             }
-            else -> preferredTrack.maxByOrNull { effectiveBitrate(it) * 10L + codecBonus(it) }
+            else -> preferredTrack.sortedByDescending { effectiveBitrate(it) * 10L + codecBonus(it) }
         }
+    }
+
+    private fun rankAudioFormats(streamingData: JSONObject?, quality: String): Pair<List<ResolvedStream>, Boolean> {
+        if (streamingData == null) return emptyList<ResolvedStream>() to false
+        val currentTime = now()
+        val adaptiveRaw = streamingData.optJSONArray("adaptiveFormats")?.objects().orEmpty()
+            .filter { isPlayableDirectAudio(it, allowMuxed = false) }
+        val muxedRaw = streamingData.optJSONArray("formats")?.objects().orEmpty()
+            .filter { isPlayableDirectAudio(it, allowMuxed = true) }
+        val adaptiveFresh = adaptiveRaw.filter { isFormatFresh(it.optText("url"), currentTime) }
+        val muxedFresh = muxedRaw.filter { isFormatFresh(it.optText("url"), currentTime) }
+        if (adaptiveFresh.isEmpty() && muxedFresh.isEmpty()) {
+            return emptyList<ResolvedStream>() to (adaptiveRaw.isNotEmpty() || muxedRaw.isNotEmpty())
+        }
+        val ordered = rankFormatPool(adaptiveFresh, quality) + rankFormatPool(muxedFresh, quality)
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<ResolvedStream>()
+        for (format in ordered) {
+            val url = format.optText("url")
+            val identity = mediaIdentity(url)
+            if (!seen.add(identity)) continue
+            val mime = format.optText("mimeType").substringBefore(';').trim().takeIf { it.isNotEmpty() }
+            result += ResolvedStream(url, mime, streamExpiry(url, currentTime))
+            if (result.size >= MAX_AUDIO_FORMATS) break
+        }
+        return result to false
     }
 
     private fun isPlayableDirectAudio(format: JSONObject, allowMuxed: Boolean): Boolean {

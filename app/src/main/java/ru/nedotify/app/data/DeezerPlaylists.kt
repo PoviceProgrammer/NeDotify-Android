@@ -1,5 +1,8 @@
 package ru.nedotify.app.data
 
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -82,10 +85,10 @@ internal class DeezerPlaylists(
     /**
      * Fetches inside the shared provider budget (single "deezer" permit, so
      * playlist calls serialize against track catalogue calls) and maps the
-     * Deezer error object to a thrown [SourceFailure]. CancellationException
-     * (including the budget timeout) always propagates untouched.
+     * Deezer error object to a thrown [SourceFailure]. Budget timeouts become
+     * [SourceConnectionFailure] while real coroutine cancellation propagates.
      */
-    private suspend fun fetch(url: String, maxBytes: Int): JSONObject =
+    private suspend fun fetch(url: String, maxBytes: Int): JSONObject = try {
         budget.request("deezer", timeoutMs = REQUEST_TIMEOUT_MS) {
             val root = sourceObject(network.get(url, maxBytes = maxBytes))
             root.optJSONObject("error")?.let { error ->
@@ -94,6 +97,10 @@ internal class DeezerPlaylists(
             }
             root
         }
+    } catch (timeout: TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive()
+        throw SourceConnectionFailure("Deezer не ответил вовремя. Повторите попытку", timeout)
+    }
 
     // In-memory LRU only, successful results only, 5-minute TTL.
     private class CacheEntry(val value: Any, val expiresAt: Long)

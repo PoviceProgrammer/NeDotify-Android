@@ -147,8 +147,11 @@ internal fun MyWaveHero(
     val waveMotionEnabled = isVisible && lifecycleStarted && !reduced && !powerSave
     val shouldAnimateWave = shouldSpinVinyl && waveMotionEnabled
 
-    val backdropArtwork = now?.artwork?.takeIf { it.isNotBlank() }
-        ?: state.hero?.coverUrl?.takeIf { it.isNotBlank() }.orEmpty()
+    val backdropArtwork = if (state.waveActive) {
+        now?.artwork?.takeIf { it.isNotBlank() }.orEmpty()
+    } else {
+        ""
+    }
     val atmosphere = rememberCoverAtmosphere(
         artwork = if (!powerSave && backdropArtwork.isNotBlank()) backdropArtwork else "",
         offline = state.offline,
@@ -338,7 +341,7 @@ internal fun MyWaveHero(
                 accent = heroAccent,
                 angleState = vinylAngle,
                 size = 114.dp,
-                onClick = waveAction,
+                onClick = if (isWavePreparing) null else waveAction,
             )
         }
 
@@ -353,6 +356,7 @@ internal fun MyWaveHero(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val showModePill = !state.waveSettings.isDefault || waveIsPlayingOrBuffering
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Моя волна",
@@ -364,11 +368,49 @@ internal fun MyWaveHero(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            enabled = wavePrimaryAction != null,
+                            enabled = wavePrimaryAction != null && !isWavePreparing,
                             role = Role.Button,
                         ) { wavePrimaryAction?.invoke() }
                         .semantics { heading() },
                 )
+                if (showModePill) {
+                    val modeCaption = waveModeCaption(state.waveSettings)
+                    val pillBackground = lerp(palette.surfaceContainerHigh, heroAccent, if (dark) 0.22f else 0.14f)
+                    val pillBorder = heroAccent.copy(alpha = if (dark) 0.42f else 0.34f)
+                    Row(
+                        modifier = Modifier
+                            .testTag("my-wave-mode-pill")
+                            .heightIn(min = 32.dp)
+                            .clip(CircleShape)
+                            .background(pillBackground)
+                            .border(1.dp, pillBorder, CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = rememberBrandedIndication(),
+                                role = Role.Button,
+                                onClickLabel = "Настроить «Мою волну»",
+                            ) { settingsSheetOpen = true }
+                            .semantics { contentDescription = "Режим волны: $modeCaption" }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        AnimatedIcon(
+                            imageVector = waveModeIcon(state.waveSettings.mode),
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = palette.onSurface,
+                        )
+                        Text(
+                            text = modeCaption,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
                 Text(
                     text = resolveWaveSubtitle(state, waveIsPlayingOrBuffering),
                     style = MaterialTheme.typography.bodySmall,
@@ -681,7 +723,7 @@ private fun WaveSettingsCircleButton(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun WaveSettingsBottomSheet(
+internal fun WaveSettingsBottomSheet(
     waveSettings: WaveSettings,
     hasPersonalizationData: Boolean,
     isColdStart: Boolean,
@@ -849,6 +891,10 @@ private fun WaveSettingsLinkRow(
         AnimatedIcon(LiquidIcons.Chevron, null, Modifier.size(16.dp), tint = palette.onSurfaceVariant)
     }
 }
+
+internal fun waveModeCaption(settings: WaveSettings): String =
+    if (settings.mode == WaveMode.MOOD) "${settings.mode.title} · ${settings.mood.title}"
+    else settings.mode.title
 
 private fun resolveWaveSubtitle(state: LiquidHomeState, wavePlaying: Boolean): String {
     val now = state.currentTrack

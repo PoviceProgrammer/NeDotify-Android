@@ -24,6 +24,25 @@ internal fun canScheduleDownload(state: String?): Boolean =
 internal fun canScheduleDownload(track: Track, state: String?): Boolean =
     canDownloadTrack(track) && canScheduleDownload(state)
 
+internal fun slotEnqueuePolicy(states: Collection<WorkInfo.State>): ExistingWorkPolicy? = when {
+    states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED } -> null
+    states.any { it == WorkInfo.State.RUNNING } -> ExistingWorkPolicy.APPEND_OR_REPLACE
+    else -> ExistingWorkPolicy.REPLACE
+}
+
+internal fun buildQueuedRecord(trackId: String, old: OfflineDownload?, diskBytes: Long): OfflineDownload {
+    val preservedBytes = minOf(old?.bytes ?: 0L, diskBytes).coerceAtLeast(0L)
+    val preservedTotal = if (preservedBytes > 0L) (old?.total ?: -1L) else -1L
+    val preservedPercent = if (preservedBytes > 0L) (old?.percent ?: -1f).coerceAtMost(98f) else -1f
+    return OfflineDownload(
+        trackId = trackId,
+        generation = UUID.randomUUID().toString(),
+        bytes = preservedBytes,
+        total = preservedTotal,
+        percent = preservedPercent,
+    )
+}
+
 @UnstableApi
 internal interface DownloadWorkerHost {
     val downloads: Downloads
@@ -42,9 +61,6 @@ internal class DownloadCommandLocks {
 
     private val guard = Any()
     private val entries = HashMap<String, Entry>()
-    private val compatibility = ConcurrentHashMap<String, Mutex>()
-
-    fun forTrack(id: String): Mutex = compatibility.getOrPut(id) { Mutex() }
 
     suspend fun <T> withLock(id: String, block: suspend () -> T): T {
         val entry = synchronized(guard) {
@@ -123,6 +139,18 @@ internal class DownloadRetryLedger(context: Context) {
             remove(key("io", trackId))
         }
     }
+
+    fun clearAll(trackIds: Collection<String>) {
+        if (trackIds.isEmpty()) return
+        prefs.edit(commit = true) {
+            trackIds.forEach { trackId ->
+                remove(key("auth", trackId))
+                remove(key("prog_auth", trackId))
+                remove(key("prog_bytes", trackId))
+                remove(key("io", trackId))
+            }
+        }
+    }
 }
 
 /** Records tracks inserted solely to satisfy the offline_downloads foreign key before completion. */
@@ -155,6 +183,7 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
     private val work get()=WorkManager.getInstance(context)
     private val commandLocks=DownloadCommandLocks()
     internal val trackLocks = DownloadCommandLocks()
+    private val workScheduleLocks = DownloadCommandLocks()
     private val packageIndexLock = Mutex()
     internal val slotDispatchLock = Mutex()
     private val activeSlotWorkers = ConcurrentHashMap<Int, UUID>()
@@ -164,30 +193,63 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
     @Volatile private var wifiOnlyDownloads = false
     internal val exportSlot = Semaphore(1)
     internal val exportWork get() = work.getWorkInfosByTagFlow(EXPORT_TAG)
+    private val pendingExportState = MutableStateFlow<Set<String>>(emptySet())
+    internal val pendingExports: StateFlow<Set<String>> = pendingExportState.asStateFlow()
     private val exportMessageQueue = Channel<String>(Channel.UNLIMITED)
     internal val exportMessages = exportMessageQueue.receiveAsFlow()
     val slots=Semaphore(2)
     val offlineReads=OfflineReadLeases()
-    fun trackLock(id: String) = trackLocks.forTrack(id)
     private val dao get()=repository.dao
-    val errors=MutableSharedFlow<String>(extraBufferCapacity=1)
+    private val errorChannel = Channel<String>(Channel.BUFFERED)
+    val errors: Flow<String> = errorChannel.receiveAsFlow()
     init {
         context.getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(
             android.app.NotificationChannel("music-downloads","Загрузка музыки",android.app.NotificationManager.IMPORTANCE_LOW))
         context.getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(
             android.app.NotificationChannel(EXPORT_CHANNEL,"Сохранение аудиофайлов",android.app.NotificationManager.IMPORTANCE_DEFAULT))
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
+            guard { syncPendingExports() }
             guard { reconcile() }
             guard { removeOrphanPackages() }
         }
         scope.launch {repository.preferences.appearance.map {it.offline}.distinctUntilChanged().collect {if(it)guard {pauseAll()}}}
         scope.launch {
-            var initialized = false
+            var lastAppliedWifiOnly: Boolean? = null
             repository.audioSettings.settings.map { it.wifiOnlyDownloads }.distinctUntilChanged().collect { wifiOnly ->
-                val changed = initialized && wifiOnlyDownloads != wifiOnly
+                val shouldReschedule = if (lastAppliedWifiOnly == null) wifiOnly else lastAppliedWifiOnly != wifiOnly
                 wifiOnlyDownloads = wifiOnly
-                initialized = true
-                if (changed) guard { rescheduleQueuedConstraints() }
+                lastAppliedWifiOnly = wifiOnly
+                if (wifiOnly) deferActiveTracksForMeteredNetwork()
+                if (shouldReschedule) guard { rescheduleQueuedConstraints(wifiOnly) }
+            }
+        }
+        runCatching {
+            val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    capabilities: android.net.NetworkCapabilities,
+                ) {
+                    if (wifiOnlyDownloads && isActiveNetworkMetered()) {
+                        deferActiveTracksForMeteredNetwork()
+                    }
+                }
+                override fun onAvailable(network: android.net.Network) {
+                    if (wifiOnlyDownloads && isActiveNetworkMetered()) {
+                        deferActiveTracksForMeteredNetwork()
+                    }
+                }
+                override fun onLost(network: android.net.Network) {
+                    if (wifiOnlyDownloads && isActiveNetworkMetered()) {
+                        deferActiveTracksForMeteredNetwork()
+                    }
+                }
+            }
+            if (connectivity != null) {
+                connectivity.registerDefaultNetworkCallback(callback)
+                scope.coroutineContext.job.invokeOnCompletion {
+                    runCatching { connectivity.unregisterNetworkCallback(callback) }
+                }
             }
         }
         scope.launch {
@@ -208,7 +270,7 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
     private suspend fun guard(action:suspend ()->Unit) {
         try {action()}
         catch(cancelled:CancellationException){throw cancelled}
-        catch(error:Exception){android.util.Log.e("NeDotify","Download state recovery failed",error);errors.emit("Не удалось восстановить загрузки. Откройте библиотеку и повторите действие")}
+        catch(error:Exception){android.util.Log.e("NeDotify","Download state recovery failed",error);errorChannel.trySend("Не удалось восстановить загрузки. Откройте библиотеку и повторите действие")}
     }
 
     internal fun registerSlotWorker(slot: Int, workerId: UUID) {
@@ -228,9 +290,103 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
     }
 
     private suspend fun cancelActiveTrackWorkLocked(trackId: String) {
-        activeTrackJobs[trackId]?.second?.cancel(CancellationException("Track stopped"))
-        work.cancelUniqueWork(name(trackId)).result.awaitResult()
+        workScheduleLocks.withLock(trackId) {
+            activeTrackJobs[trackId]?.second?.cancel(CancellationException("Track stopped"))
+            work.cancelUniqueWork(name(trackId)).result.awaitResult()
+        }
     }
+
+    internal suspend fun currentWifiOnly(): Boolean = try {
+        repository.audioSettings.settings.first().wifiOnlyDownloads.also { wifiOnlyDownloads = it }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        wifiOnlyDownloads
+    }
+
+    internal fun isActiveNetworkMetered(): Boolean = try {
+        context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+    } catch (_: Exception) {
+        false
+    }
+
+    internal fun isNetworkConnected(): Boolean = try {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val active = manager?.activeNetwork
+        val caps = active?.let(manager::getNetworkCapabilities)
+        active != null && caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    } catch (_: Exception) {
+        true
+    }
+
+    internal fun isMeteredNetworkBlockedNow(): Boolean =
+        shouldDeferForMeteredNetwork(wifiOnlyDownloads, isActiveNetworkMetered())
+
+    internal suspend fun isMeteredNetworkBlocked(): Boolean =
+        shouldDeferForMeteredNetwork(currentWifiOnly(), isActiveNetworkMetered())
+
+    internal fun deferActiveTracksForMeteredNetwork() {
+        if (!isMeteredNetworkBlockedNow()) return
+        for ((_, entry) in activeTrackJobs) {
+            entry.second.cancel(MeteredNetworkCancellationException())
+        }
+    }
+
+    internal suspend fun invalidateCorruptedOfflineCopy(id: String, generation: String, reason: String) =
+        withContext(Dispatchers.IO) {
+            commandLocks.withLock(id) {
+                trackLocks.withLock(id) {
+                    if (dao.failAndResetDownload(id, generation, reason) > 0) {
+                        runCatching {
+                            offlineReads.withRemoval(id, timeoutMs = 3_000L) {
+                                storage.remove(id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+    internal suspend fun rescheduleSlotForUnmetered(slot: Int) = withContext(Dispatchers.IO) {
+        slotDispatchLock.withLock {
+            work.enqueueUniqueWork(slotName(slot), ExistingWorkPolicy.APPEND_OR_REPLACE, slotRequest(slot, wifiOnly = true))
+                .result.awaitResult()
+        }
+    }
+
+    internal suspend fun rescheduleTrackForUnmetered(trackId: String, generation: String): Boolean =
+        withContext(Dispatchers.IO + NonCancellable) {
+            val current = dao.download(trackId) ?: return@withContext false
+            if (current.generation != generation || current.state !in setOf("queued", "preparing", "downloading")) {
+                return@withContext false
+            }
+            val now = System.currentTimeMillis()
+            val remainingDelay = current.retryNotBefore > now
+            val notBefore = if (remainingDelay) current.retryNotBefore else 0L
+            val nextGen = UUID.randomUUID().toString()
+            val statusMessage = current.error.ifBlank { UNMETERED_WAITING_MESSAGE }
+            if (dao.deferTransientRetry(trackId, generation, nextGen, notBefore, statusMessage) == 0) {
+                return@withContext false
+            }
+            if (!remainingDelay) {
+                return@withContext true
+            }
+            val next = current.copy(generation = nextGen, state = "queued", retryNotBefore = notBefore)
+            try {
+                workScheduleLocks.withLock(trackId) {
+                    if (dao.download(trackId)?.generation != nextGen) return@withLock
+                    work.enqueueUniqueWork(
+                        name(trackId),
+                        ExistingWorkPolicy.APPEND_OR_REPLACE,
+                        request(next, wifiOnly = true),
+                    ).result.awaitResult()
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("NeDotify", "Could not reschedule track for unmetered network", error)
+                dao.downloadState(trackId, nextGen, "failed", "Не удалось запланировать загрузку")
+            }
+            false
+        }
 
     private fun downloadConstraints(wifiOnly: Boolean = wifiOnlyDownloads): Constraints =
         Constraints.Builder()
@@ -247,10 +403,8 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
             .setConstraints(downloadConstraints(wifiOnly))
             .build()
 
-    internal suspend fun ensureSlotWorkers() {
-        val wifiOnly = runCatching { repository.audioSettings.settings.first().wifiOnlyDownloads }
-            .getOrDefault(wifiOnlyDownloads)
-        wifiOnlyDownloads = wifiOnly
+    internal suspend fun ensureSlotWorkers() = withContext(Dispatchers.IO) {
+        val wifiOnly = currentWifiOnly()
         slotDispatchLock.withLock {
             val now = System.currentTimeMillis()
             val readyCount = dao.incompleteDownloads().count { it.state == "queued" && it.retryNotBefore <= now }
@@ -260,18 +414,14 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                 if (activeSlotWorkers.containsKey(slot)) continue
                 val unique = slotName(slot)
                 val infos = work.getWorkInfosForUniqueWork(unique).awaitResult()
-                val policy = when {
-                    infos.none { !it.state.isFinished } -> ExistingWorkPolicy.REPLACE
-                    infos.any { it.state == WorkInfo.State.RUNNING } -> ExistingWorkPolicy.APPEND_OR_REPLACE
-                    else -> continue
-                }
+                val policy = slotEnqueuePolicy(infos.map { it.state }) ?: continue
                 work.enqueueUniqueWork(unique, policy, slotRequest(slot, wifiOnly)).result.awaitResult()
             }
         }
     }
 
-    private suspend fun rescheduleQueuedConstraints() {
-        val wifiOnly = wifiOnlyDownloads
+    private suspend fun rescheduleQueuedConstraints(wifiOnly: Boolean = wifiOnlyDownloads) = withContext(Dispatchers.IO) {
+        if (wifiOnly) deferActiveTracksForMeteredNetwork()
         slotDispatchLock.withLock {
             for (slot in 0 until SLOT_COUNT) {
                 if (activeSlotWorkers.containsKey(slot)) continue
@@ -289,19 +439,22 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                 commandLocks.withLock(record.trackId) {
                     val current = dao.download(record.trackId) ?: return@withLock
                     if (current.state == "queued" && current.generation == record.generation && current.retryNotBefore > now) {
-                        work.enqueueUniqueWork(name(current.trackId), ExistingWorkPolicy.REPLACE, request(current))
-                            .result.awaitResult()
+                        workScheduleLocks.withLock(current.trackId) {
+                            if (dao.download(current.trackId)?.generation != current.generation) return@withLock
+                            work.enqueueUniqueWork(name(current.trackId), ExistingWorkPolicy.REPLACE, request(current, wifiOnly))
+                                .result.awaitResult()
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun request(record:OfflineDownload):OneTimeWorkRequest {
+    private fun request(record: OfflineDownload, wifiOnly: Boolean = wifiOnlyDownloads): OneTimeWorkRequest {
         val builder=if(record.state=="removing")OneTimeWorkRequestBuilder<RemoveDownloadWorker>() else OneTimeWorkRequestBuilder<TrackDownloadWorker>()
         builder.setId(UUID.fromString(record.generation)).setInputData(workDataOf("trackId" to record.trackId))
             .addTag(TAG).addTag(name(record.trackId)).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
-        if(record.state!="removing")builder.setConstraints(downloadConstraints(wifiOnlyDownloads))
+        if(record.state!="removing")builder.setConstraints(downloadConstraints(wifiOnly))
         if (record.state != "removing" && record.retryNotBefore > 0) {
             val delay = (record.retryNotBefore - System.currentTimeMillis()).coerceAtLeast(0)
             builder.setInitialDelay(delay, TimeUnit.MILLISECONDS)
@@ -310,10 +463,14 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
     }
     private suspend fun putAndSchedule(record: OfflineDownload) {
         currentCoroutineContext().ensureActive()
+        val wifiOnly = if (record.state == "removing") wifiOnlyDownloads else currentWifiOnly()
         withContext(NonCancellable) {
             packageIndexLock.withLock { dao.putDownload(record) }
             try {
-                work.enqueueUniqueWork(name(record.trackId), ExistingWorkPolicy.REPLACE, request(record)).result.awaitResult()
+                workScheduleLocks.withLock(record.trackId) {
+                    if (dao.download(record.trackId)?.generation != record.generation) return@withLock
+                    work.enqueueUniqueWork(name(record.trackId), ExistingWorkPolicy.REPLACE, request(record, wifiOnly)).result.awaitResult()
+                }
             } catch (error: Exception) {
                 val removing = record.state == "removing"
                 val failed = if (removing) "remove_failed" else "failed"
@@ -325,7 +482,13 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         }
     }
 
-    internal suspend fun deferRetry(record: OfflineDownload, notBefore: Long, attempts: Int, message: String): Boolean {
+    internal suspend fun deferRetry(
+        record: OfflineDownload,
+        notBefore: Long,
+        attempts: Int,
+        message: String,
+        fromSlotWorker: Boolean = false,
+    ): Boolean {
         val next = record.copy(generation = UUID.randomUUID().toString(), state = "queued",
             retryNotBefore = notBefore, retryAttempts = attempts)
         return withContext(NonCancellable) {
@@ -342,7 +505,12 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                 return@withContext false
             }
             try {
-                work.enqueueUniqueWork(name(next.trackId), ExistingWorkPolicy.APPEND_OR_REPLACE, request(next)).result.awaitResult()
+                val wifiOnly = currentWifiOnly()
+                val policy = if (fromSlotWorker) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+                workScheduleLocks.withLock(next.trackId) {
+                    if (dao.download(next.trackId)?.generation != next.generation) return@withLock
+                    work.enqueueUniqueWork(name(next.trackId), policy, request(next, wifiOnly)).result.awaitResult()
+                }
                 true
             } catch (error: Exception) {
                 android.util.Log.w("NeDotify", "Could not schedule a delayed download retry", error)
@@ -353,7 +521,12 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         }
     }
 
-    internal suspend fun deferTransientRetry(record: OfflineDownload, notBefore: Long, message: String): Boolean {
+    internal suspend fun deferTransientRetry(
+        record: OfflineDownload,
+        notBefore: Long,
+        message: String,
+        fromSlotWorker: Boolean = false,
+    ): Boolean {
         val next = record.copy(
             generation = UUID.randomUUID().toString(),
             state = "queued",
@@ -372,7 +545,12 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                 return@withContext false
             }
             try {
-                work.enqueueUniqueWork(name(next.trackId), ExistingWorkPolicy.APPEND_OR_REPLACE, request(next)).result.awaitResult()
+                val wifiOnly = currentWifiOnly()
+                val policy = if (fromSlotWorker) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
+                workScheduleLocks.withLock(next.trackId) {
+                    if (dao.download(next.trackId)?.generation != next.generation) return@withLock
+                    work.enqueueUniqueWork(name(next.trackId), policy, request(next, wifiOnly)).result.awaitResult()
+                }
                 true
             } catch (error: Exception) {
                 android.util.Log.w("NeDotify", "Could not schedule a transient download retry", error)
@@ -382,10 +560,7 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         }
     }
 
-    internal suspend fun requestAudioExport(id: String) = commandLocks.withLock(id) {
-        val download = dao.download(id)
-        if (download?.state !in setOf("complete", "queued", "preparing", "downloading"))
-            throw SourceFailure(download?.error?.takeIf(String::isNotBlank) ?: "Сначала скачайте трек для офлайн-прослушивания")
+    private suspend fun enqueueExportWorkerLocked(id: String) {
         val request = OneTimeWorkRequestBuilder<ExportAudioWorker>()
             .setInputData(workDataOf("trackId" to id))
             .addTag(EXPORT_TAG).addTag(EXPORT_TRACK_PREFIX + id)
@@ -394,11 +569,65 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         work.enqueueUniqueWork(exportName(id), ExistingWorkPolicy.KEEP, request).result.awaitResult()
     }
 
-    internal suspend fun cancelAudioExport(id: String) = commandLocks.withLock(id) {
-        cancelAudioExportLocked(id)
+    internal suspend fun syncPendingExports() = withContext(Dispatchers.IO) {
+        pendingExportState.value = AudioFileExporter(context).pendingExportTrackIds()
+    }
+
+    internal suspend fun requestAudioExport(id: String) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
+            reconcileTrackLocked(id)
+            val download = dao.download(id)
+            val exporter = AudioFileExporter(context)
+            when (download?.state) {
+                "complete" -> {
+                    enqueueExportWorkerLocked(id)
+                    exporter.clearPendingExport(id)
+                    pendingExportState.update { it - id }
+                }
+                "queued", "preparing", "downloading" -> {
+                    exporter.markPendingExport(id)
+                    pendingExportState.update { it + id }
+                    if (dao.download(id)?.state == "complete") {
+                        enqueueExportWorkerLocked(id)
+                        exporter.clearPendingExport(id)
+                        pendingExportState.update { it - id }
+                    }
+                }
+                else -> throw SourceFailure(download?.error?.takeIf(String::isNotBlank) ?: "Сначала скачайте трек для офлайн-прослушивания")
+            }
+        }
+    }
+
+    internal suspend fun triggerPendingAudioExport(id: String) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
+            val exporter = AudioFileExporter(context)
+            if (exporter.isPendingExport(id) && dao.download(id)?.state == "complete") {
+                enqueueExportWorkerLocked(id)
+                exporter.clearPendingExport(id)
+                pendingExportState.update { it - id }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingAudioExportOnFailure(id: String, title: String, message: String) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
+            if (dao.download(id)?.state != "failed") return@withLock
+            if (AudioFileExporter(context).clearPendingExport(id)) {
+                pendingExportState.update { it - id }
+                reportAudioExport(UUID.randomUUID(), title, message)
+            }
+        }
+    }
+
+    internal suspend fun cancelAudioExport(id: String) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
+            cancelAudioExportLocked(id)
+        }
     }
 
     private suspend fun cancelAudioExportLocked(id: String) {
+        AudioFileExporter(context).clearPendingExport(id)
+        pendingExportState.update { it - id }
         work.cancelUniqueWork(exportName(id)).result.awaitResult()
     }
 
@@ -421,146 +650,193 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         }
     }
 
-    private fun buildQueuedRecord(trackId: String, old: OfflineDownload?): OfflineDownload {
-        val preservedBytes = old?.bytes ?: 0L
-        val preservedTotal = if (preservedBytes > 0L) (old?.total ?: -1L) else -1L
-        val preservedPercent = if (preservedBytes > 0L) (old?.percent ?: -1f) else -1f
-        return OfflineDownload(
-            trackId = trackId,
-            generation = UUID.randomUUID().toString(),
-            bytes = preservedBytes,
-            total = preservedTotal,
-            percent = preservedPercent,
-        )
-    }
-
-    suspend fun enqueue(track:Track)=commandLocks.withLock(track.id) {
-        if(repository.preferences.appearance.first().offline)throw SourceFailure("Отключите офлайн-режим, чтобы скачать трек")
-        if(track.localUri.isNotBlank())throw SourceFailure("Этот файл уже находится на устройстве")
-        if(!canDownloadTrack(track))throw SourceFailure("Для этого трека загрузка недоступна")
-        reconcileTrackLocked(track.id)
-        val old=dao.download(track.id)
-        if (!canScheduleDownload(old?.state)) {
-            if (old?.state == "queued" && old.retryNotBefore <= System.currentTimeMillis()) ensureSlotWorkers()
-            return@withLock
-        }
-        retryLedger.clear(track.id)
-        if (old != null && old.retryNotBefore > 0L) {
-            work.cancelUniqueWork(name(track.id)).result.awaitResult()
-        }
-        val createdTransient = dao.track(track.id) == null
-        if (createdTransient) transientDownloads.mark(track.id)
-        try {
-            repository.prepareDownload(track)
-            val record = buildQueuedRecord(track.id, old)
-            withContext(NonCancellable) {
-                packageIndexLock.withLock { dao.putDownload(record) }
-            }
+    private suspend fun cleanupTransientTrack(trackId: String, requireNoDownload: Boolean) {
+        withContext(NonCancellable) {
+            if (requireNoDownload && dao.download(trackId) != null) return@withContext
             try {
-                ensureSlotWorkers()
-            } catch (error: Exception) {
-                withContext(NonCancellable) {
-                    dao.downloadState(
-                        track.id,
-                        record.generation,
-                        "failed",
-                        "Не удалось запланировать загрузку. Нажмите «Повторить»",
-                    )
-                }
-                throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
+                dao.deleteTransientTrackIfUnused(trackId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
             }
-        } catch(error:android.database.sqlite.SQLiteConstraintException) {
-            if (createdTransient) {
-                runCatching { dao.deleteTransientTrackIfUnused(track.id) }
-                transientDownloads.clear(track.id)
-            }
-            // The track was deleted while the download was queued: the row of the download
-            // would have no track to belong to. A raw constraint error is not a user message.
-            throw SourceFailure("Трек удалён из библиотеки").also { it.initCause(error) }
-        } catch (error: Exception) {
-            if (createdTransient && dao.download(track.id) == null) {
-                runCatching { dao.deleteTransientTrackIfUnused(track.id) }
-                transientDownloads.clear(track.id)
-            }
-            throw error
+            transientDownloads.clear(trackId)
         }
     }
 
-    suspend fun enqueueAll(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
-        if (repository.preferences.appearance.first().offline) {
-            throw SourceFailure("Отключите офлайн-режим, чтобы скачать треки")
-        }
-        val eligible = tracks.distinctBy(Track::id).filter { canDownloadTrack(it) && !DeletedTracks.isDeleted(it.id) }
-        if (eligible.isEmpty()) return
-        val ids = eligible.map(Track::id)
-        val existingTrackIds = ids.chunked(900).flatMap { dao.existingTrackIds(it) }.toHashSet()
-        val existingDownloads = ids.chunked(900).flatMap { dao.downloadsByTrackIds(it) }.associateBy(OfflineDownload::trackId)
-        val candidates = eligible.filter { canScheduleDownload(existingDownloads[it.id]?.state) }
-        if (candidates.isEmpty()) {
-            ensureSlotWorkers()
-            return
-        }
-        transientDownloads.markAll(candidates.mapNotNull { track -> track.id.takeIf { it !in existingTrackIds } })
-        val scheduled = mutableListOf<OfflineDownload>()
-        for (track in candidates) {
-            commandLocks.withLock(track.id) {
-                reconcileTrackLocked(track.id)
-                val old = dao.download(track.id)
-                if (!canScheduleDownload(old?.state)) return@withLock
-                retryLedger.clear(track.id)
-                if (old != null && old.retryNotBefore > 0L) {
+    suspend fun enqueue(track: Track) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(track.id) {
+            if (repository.preferences.appearance.first().offline) throw SourceFailure("Отключите офлайн-режим, чтобы скачать трек")
+            if (track.localUri.isNotBlank()) throw SourceFailure("Этот файл уже находится на устройстве")
+            if (!canDownloadTrack(track)) throw SourceFailure("Для этого трека загрузка недоступна")
+            reconcileTrackLocked(track.id)
+            val old = dao.download(track.id)
+            if (!canScheduleDownload(old?.state)) {
+                if (old?.state == "queued" && old.retryNotBefore <= System.currentTimeMillis()) ensureSlotWorkers()
+                return@withLock
+            }
+            retryLedger.clear(track.id)
+            if (old != null && old.retryNotBefore > 0L) {
+                workScheduleLocks.withLock(track.id) {
                     work.cancelUniqueWork(name(track.id)).result.awaitResult()
                 }
-                val isNewTrack = dao.track(track.id) == null
-                if (isNewTrack) transientDownloads.mark(track.id)
-                try {
-                    repository.prepareDownload(track)
-                    val record = buildQueuedRecord(track.id, old)
-                    withContext(NonCancellable) {
-                        packageIndexLock.withLock { dao.putDownload(record) }
-                    }
-                    scheduled += record
-                } catch (_: android.database.sqlite.SQLiteConstraintException) {
-                    if (isNewTrack) {
-                        runCatching { dao.deleteTransientTrackIfUnused(track.id) }
-                        transientDownloads.clear(track.id)
-                    }
-                } catch (_: SourceFailure) {
-                    if (isNewTrack && dao.download(track.id) == null) {
-                        runCatching { dao.deleteTransientTrackIfUnused(track.id) }
-                        transientDownloads.clear(track.id)
-                    }
-                }
             }
-        }
-        if (scheduled.isNotEmpty()) {
+            val createdTransient = dao.track(track.id) == null
+            if (createdTransient) transientDownloads.mark(track.id)
+            var persisted: OfflineDownload? = null
             try {
-                ensureSlotWorkers()
-            } catch (error: Exception) {
+                repository.prepareDownload(track)
+                val record = buildQueuedRecord(track.id, old, storage.bytes(track.id))
                 withContext(NonCancellable) {
-                    for (record in scheduled) {
+                    packageIndexLock.withLock { dao.putDownload(record) }
+                }
+                persisted = record
+                try {
+                    withContext(NonCancellable) { ensureSlotWorkers() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    withContext(NonCancellable) {
                         dao.downloadState(
-                            record.trackId,
+                            track.id,
                             record.generation,
                             "failed",
                             "Не удалось запланировать загрузку. Нажмите «Повторить»",
                         )
                     }
+                    throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
                 }
-                throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
+            } catch (cancelled: CancellationException) {
+                if (createdTransient && persisted == null) {
+                    cleanupTransientTrack(track.id, requireNoDownload = true)
+                }
+                throw cancelled
+            } catch (error: android.database.sqlite.SQLiteConstraintException) {
+                if (createdTransient) {
+                    cleanupTransientTrack(track.id, requireNoDownload = false)
+                }
+                // The track was deleted while the download was queued: the row of the download
+                // would have no track to belong to. A raw constraint error is not a user message.
+                throw SourceFailure("Трек удалён из библиотеки").also { it.initCause(error) }
+            } catch (error: Exception) {
+                if (createdTransient && persisted == null) {
+                    cleanupTransientTrack(track.id, requireNoDownload = true)
+                }
+                throw error
             }
         }
     }
 
-    suspend fun pause(id:String)=commandLocks.withLock(id) {pauseLocked(id)}
+    suspend fun enqueueAll(tracks: List<Track>) = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext
+        if (repository.preferences.appearance.first().offline) {
+            throw SourceFailure("Отключите офлайн-режим, чтобы скачать треки")
+        }
+        val eligible = tracks.distinctBy(Track::id).filter { canDownloadTrack(it) && !DeletedTracks.isDeleted(it.id) }
+        if (eligible.isEmpty()) return@withContext
+        val ids = eligible.map(Track::id)
+        val existingDownloads = ids.chunked(900).flatMap { dao.downloadsByTrackIds(it) }.associateBy(OfflineDownload::trackId)
+        val candidates = eligible.filter { track ->
+            val row = existingDownloads[track.id]
+            canScheduleDownload(row?.state) || (row?.state == "complete" && !storage.isCompletePackageIntact(row))
+        }
+        if (candidates.isEmpty()) {
+            ensureSlotWorkers()
+            return@withContext
+        }
+        retryLedger.clearAll(candidates.map(Track::id))
+        val scheduled = mutableListOf<OfflineDownload>()
+        var slotsScheduled = false
+        try {
+            for (track in candidates) {
+                commandLocks.withLock(track.id) {
+                    reconcileTrackLocked(track.id)
+                    val old = dao.download(track.id)
+                    if (!canScheduleDownload(old?.state)) return@withLock
+                    if (old != null && old.retryNotBefore > 0L) {
+                        workScheduleLocks.withLock(track.id) {
+                            work.cancelUniqueWork(name(track.id)).result.awaitResult()
+                        }
+                    }
+                    val isNewTrack = dao.track(track.id) == null
+                    if (isNewTrack) transientDownloads.mark(track.id)
+                    var persisted = false
+                    try {
+                        repository.prepareDownload(track)
+                        val record = buildQueuedRecord(track.id, old, storage.bytes(track.id))
+                        withContext(NonCancellable) {
+                            packageIndexLock.withLock { dao.putDownload(record) }
+                        }
+                        persisted = true
+                        scheduled += record
+                    } catch (cancelled: CancellationException) {
+                        if (isNewTrack && !persisted) {
+                            cleanupTransientTrack(track.id, requireNoDownload = true)
+                        }
+                        throw cancelled
+                    } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                        if (isNewTrack) {
+                            cleanupTransientTrack(track.id, requireNoDownload = false)
+                        }
+                    } catch (_: SourceFailure) {
+                        if (isNewTrack && !persisted) {
+                            cleanupTransientTrack(track.id, requireNoDownload = true)
+                        }
+                    } catch (error: Exception) {
+                        if (isNewTrack && !persisted) {
+                            cleanupTransientTrack(track.id, requireNoDownload = true)
+                        }
+                        throw error
+                    }
+                }
+            }
+            if (scheduled.isNotEmpty()) {
+                slotsScheduled = true
+                try {
+                    withContext(NonCancellable) { ensureSlotWorkers() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    withContext(NonCancellable) {
+                        for (record in scheduled) {
+                            dao.downloadState(
+                                record.trackId,
+                                record.generation,
+                                "failed",
+                                "Не удалось запланировать загрузку. Нажмите «Повторить»",
+                            )
+                        }
+                    }
+                    throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
+                }
+            }
+        } finally {
+            if (!slotsScheduled && scheduled.isNotEmpty()) {
+                withContext(NonCancellable) {
+                    try {
+                        ensureSlotWorkers()
+                    } catch (error: Exception) {
+                        for (record in scheduled) {
+                            dao.downloadState(
+                                record.trackId,
+                                record.generation,
+                                "failed",
+                                "Не удалось запланировать загрузку. Нажмите «Повторить»",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun pause(id: String) = withContext(Dispatchers.IO) { commandLocks.withLock(id) { pauseLocked(id) } }
     private suspend fun pauseLocked(id:String) {
         val old=dao.download(id)?:return
         // A worker can finish between reading this row and changing its state.
         if(dao.pauseDownload(id,old.generation,UUID.randomUUID().toString())==0)return
         cancelActiveTrackWorkLocked(id)
     }
-    suspend fun pauseAll() {
+    suspend fun pauseAll() = withContext(Dispatchers.IO) {
         dao.incompleteDownloads()
             .filter { it.state in setOf("queued", "preparing", "downloading") }
             .forEach { pause(it.trackId) }
@@ -576,52 +852,61 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         AudioFileExporter(context).export(track, OfflineAsset(id, saved.uri, saved.mimeType, saved.generation), disk, offline, operationId)
     }
     suspend fun resume(id:String) {val track=dao.track(id)?:throw SourceFailure("Трек отсутствует");enqueue(track)}
-    suspend fun remove(id:String):String?=commandLocks.withLock(id) {
-        cancelAudioExportLocked(id)
-        reconcileTrackLocked(id)
-        val old=dao.download(id) ?: run {
-            if (transientDownloads.isTransient(id)) {
-                runCatching { dao.deleteTransientTrackIfUnused(id) }
-                transientDownloads.clear(id)
-            }
-            retryLedger.clear(id)
-            return@withLock null
-        }
-        if (old.state == "removing") return@withLock old.generation
-        val record=old.copy(generation=UUID.randomUUID().toString(),state="removing",error="",updatedAt=System.currentTimeMillis())
-        cancelActiveTrackWorkLocked(id)
-        retryLedger.clear(id)
-        putAndSchedule(record)
-        record.generation
-    }
-    /** Keep the command lock through deletion so a new worker cannot recreate the package. */
-    suspend fun deleteTrack(id:String)=commandLocks.withLock(id) {
-        withContext(NonCancellable) {
+    suspend fun remove(id: String): String? = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
             cancelAudioExportLocked(id)
-            val old = dao.download(id)
-            val removal = old?.copy(generation=UUID.randomUUID().toString(),state="removing")
-            if (removal != null) dao.putDownload(removal)
-            try {
-                if (removal != null) cancelActiveTrackWorkLocked(id)
-                trackLocks.withLock(id) {
-                    offlineReads.withRemoval(id) {
-                        withContext(Dispatchers.IO) {
-                            if (java.io.File(context.filesDir, "offline-media").isDirectory) storage.remove(id)
-                        }
+            reconcileTrackLocked(id)
+            val old = dao.download(id) ?: run {
+                if (transientDownloads.isTransient(id)) {
+                    try {
+                        dao.deleteTransientTrackIfUnused(id)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
                     }
-                    repository.deleteTrack(id)
+                    transientDownloads.clear(id)
                 }
                 retryLedger.clear(id)
-                transientDownloads.clear(id)
-            } catch(error:Exception) {
-                if (removal != null)
-                    dao.downloadState(id,removal.generation,"remove_failed","Не удалось удалить файлы. Повторите удаление")
-                throw SourceFailure("Не удалось удалить файлы трека. Повторите удаление").also {it.initCause(error)}
+                return@withLock null
+            }
+            if (old.state == "removing") return@withLock old.generation
+            val record = old.copy(generation = UUID.randomUUID().toString(), state = "removing", error = "", updatedAt = System.currentTimeMillis())
+            cancelActiveTrackWorkLocked(id)
+            retryLedger.clear(id)
+            putAndSchedule(record)
+            record.generation
+        }
+    }
+    /** Keep the command lock through deletion so a new worker cannot recreate the package. */
+    suspend fun deleteTrack(id: String) = withContext(Dispatchers.IO) {
+        commandLocks.withLock(id) {
+            withContext(NonCancellable) {
+                cancelAudioExportLocked(id)
+                val old = dao.download(id)
+                val removal = old?.copy(generation = UUID.randomUUID().toString(), state = "removing")
+                if (removal != null) dao.putDownload(removal)
+                try {
+                    if (removal != null) cancelActiveTrackWorkLocked(id)
+                    trackLocks.withLock(id) {
+                        offlineReads.withRemoval(id) {
+                            withContext(Dispatchers.IO) {
+                                if (java.io.File(context.filesDir, "offline-media").isDirectory) storage.remove(id)
+                            }
+                        }
+                        repository.deleteTrack(id)
+                    }
+                    retryLedger.clear(id)
+                    transientDownloads.clear(id)
+                } catch (error: Exception) {
+                    if (removal != null)
+                        dao.downloadState(id, removal.generation, "remove_failed", "Не удалось удалить файлы. Повторите удаление")
+                    throw SourceFailure("Не удалось удалить файлы трека. Повторите удаление").also { it.initCause(error) }
+                }
             }
         }
     }
     /** Recover even the crash window between the Room transaction and WorkManager enqueue. */
-    suspend fun reconcile() {
+    suspend fun reconcile() = withContext(Dispatchers.IO) {
         var needsSlots = false
         for (snapshot in dao.incompleteDownloads()) {
             commandLocks.withLock(snapshot.trackId) {
@@ -630,13 +915,52 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                 }
             }
         }
+        for (snapshot in dao.allCompleteDownloads()) {
+            commandLocks.withLock(snapshot.trackId) {
+                guard {
+                    reconcileTrackLocked(snapshot.trackId)
+                }
+            }
+        }
         if (needsSlots) ensureSlotWorkers()
+        val exporter = AudioFileExporter(context)
+        for (id in exporter.pendingExportTrackIds()) {
+            commandLocks.withLock(id) {
+                guard {
+                    when (dao.download(id)?.state) {
+                        "complete" -> {
+                            enqueueExportWorkerLocked(id)
+                            exporter.clearPendingExport(id)
+                            pendingExportState.update { it - id }
+                        }
+                        "queued", "preparing", "downloading", "paused" -> Unit
+                        else -> {
+                            exporter.clearPendingExport(id)
+                            pendingExportState.update { it - id }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** Called with the command lock held. A running worker owns the track lock. */
     private suspend fun reconcileTrackLocked(id: String): Boolean {
         return trackLocks.tryWithLock(id) {
             val record = dao.download(id) ?: return@tryWithLock false
+            if (record.state == "complete") {
+                if (!storage.isCompletePackageIntact(record)) {
+                    val nextGen = UUID.randomUUID().toString()
+                    if (dao.markCompleteMissing(id, record.generation, nextGen, MISSING_OFFLINE_PACKAGE_MESSAGE) > 0) {
+                        runCatching {
+                            offlineReads.withRemoval(id, timeoutMs = 2_000L) {
+                                storage.remove(id)
+                            }
+                        }
+                    }
+                }
+                return@tryWithLock false
+            }
             if (record.state !in setOf("queued", "preparing", "downloading", "removing")) return@tryWithLock false
             val info = try {
                 work.getWorkInfoById(UUID.fromString(record.generation)).awaitResult()
@@ -686,6 +1010,8 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         internal const val EXPORT_TAG = "nedotify-audio-exports"
         private const val EXPORT_CHANNEL = "music-audio-exports"
         internal const val EXPORT_TRACK_PREFIX = "export-track:"
+        internal const val UNMETERED_WAITING_MESSAGE = "Ожидание безлимитной сети (Wi-Fi)"
+        internal const val MISSING_OFFLINE_PACKAGE_MESSAGE = "Скачанный файл не найден или повреждён. Нажмите «Повторить»"
         private fun exportName(id: String) = "export-" + name(id)
         fun name(id:String)="download-"+downloadPrefix(id).removeSuffix("|")
     }

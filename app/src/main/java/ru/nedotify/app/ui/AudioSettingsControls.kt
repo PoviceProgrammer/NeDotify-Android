@@ -179,14 +179,14 @@ internal fun AudioControls(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (storage && compact) SettingsControlGroup(true) {
-            SettingSwitch("Скачивать только по Wi-Fi", "Не тратить мобильный трафик на фоновые загрузки", value.wifiOnlyDownloads) { enabled ->
+            SettingSwitch("Скачивать только по Wi-Fi", "Только безлимитная сеть: загрузки приостанавливаются в мобильной и тарифицируемой сети", value.wifiOnlyDownloads) { enabled ->
                 onChange { it.copy(wifiOnlyDownloads = enabled) }
             }
         }
         if (storage && !compact) Row(Modifier.fillMaxWidth().glass().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("Скачивать только по Wi-Fi", style = MaterialTheme.typography.titleSmall)
-                Text("Не использовать мобильную сеть для фоновых загрузок", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Только безлимитная сеть: загрузки приостанавливаются в мобильной и тарифицируемой сети", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             BrandedSwitch(value.wifiOnlyDownloads, { enabled -> onChange { it.copy(wifiOnlyDownloads = enabled) } },
                 modifier = Modifier.semantics { contentDescription = "Скачивать только по Wi-Fi" })

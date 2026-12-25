@@ -125,11 +125,10 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     }
     val playerOpen by rememberUpdatedState(navigation.playerOpen)
     LaunchedEffect(events, snack, playback) {
-        events.message.filterNotNull().collect { message ->
+        events.messages.collect { message ->
             launch {
                 if (!playerOpen || playback.playback.value.error != message) snack.showSnackbar(message)
             }
-            events.acknowledgeMessage(message)
         }
     }
     LaunchedEffect(playback, snack) {

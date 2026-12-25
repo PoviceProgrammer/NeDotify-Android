@@ -87,6 +87,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
     private var bootstrap: Job? = null
     private var search: Job? = null
     private var linkCheck: Job? = null
+    private var linkCheckGeneration = 0L
     private var warmup: Job? = null
 
     fun load() {
@@ -309,6 +310,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
     fun importPlaylistFile(uri: Uri) {
         val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink } ?: return
         linkCheck?.cancel()
+        val generation = ++linkCheckGeneration
         store(current.copy(checkingLink = true, preview = null, linkError = null, extracted = 0))
         linkCheck = viewModelScope.launch {
             try {
@@ -336,6 +338,14 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                         checkingLink = false,
                     )
                 }
+            } finally {
+                if (linkCheckGeneration == generation) {
+                    val live = _draft.value
+                    if (live != null && live.checkingLink) {
+                        if (live.submitting) _draft.value = live.copy(checkingLink = false)
+                        else store(live.copy(checkingLink = false))
+                    }
+                }
             }
         }
     }
@@ -361,6 +371,8 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
     fun checkLink() {
         val current = _draft.value?.takeIf { !it.submitting && !it.checkingLink && it.link.isNotBlank() } ?: return
         if (current.platform?.importEnabled == false) return
+        linkCheck?.cancel()
+        val generation = ++linkCheckGeneration
         store(current.copy(checkingLink = true, preview = null, linkError = null, extracted = 0, fileName = null))
         linkCheck = viewModelScope.launch {
             try {
@@ -380,6 +392,14 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
                 edit { it.copy(linkError = (error as? SourceFailure)?.message ?: "Не удалось проверить ссылку", checkingLink = false) }
+            } finally {
+                if (linkCheckGeneration == generation) {
+                    val live = _draft.value
+                    if (live != null && live.checkingLink) {
+                        if (live.submitting) _draft.value = live.copy(checkingLink = false)
+                        else store(live.copy(checkingLink = false))
+                    }
+                }
             }
         }
     }

@@ -40,11 +40,14 @@ class DownloadPolicyTest {
         assertNull(expectedTotal(0))
         assertNull(expectedTotal(-1))
     }
-    @Test fun `a server retry date is honored on 429 and 503`() {
+    @Test fun `a server retry date is honored on 429 and 503 and capped at max backoff`() {
         val now = java.time.Instant.parse("2026-11-26T08:00:00Z").toEpochMilli()
         assertEquals(now + 600_000, downloadRetryNotBefore(SourceFailure("stop", 429, "600"), 429, now))
+        assertEquals(now + MAX_RETRY_AFTER_MS, downloadRetryNotBefore(SourceFailure("stop", 429, "86400"), 429, now))
         assertEquals(now + 600_000,
             downloadRetryNotBefore(SourceFailure("unavailable", 503, "Thu, 26 Nov 2026 08:10:00 GMT"), 503, now))
+        assertEquals(now + MAX_RETRY_AFTER_MS,
+            retryAfterTime("Fri, 27 Nov 2026 08:00:00 GMT", now))
         assertNull(downloadRetryNotBefore(SourceFailure("unavailable", 500, "600"), 500, now))
         assertNull(retryAfterTime("-600", now))
         assertNull(retryAfterTime("999999999999999999", now))

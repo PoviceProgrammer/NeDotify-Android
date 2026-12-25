@@ -28,16 +28,19 @@ internal class WaveRecommendations(
     random: Random = Random.Default,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val catalogue = WaveCatalog(repository.network, config)
+    private val catalogue = WaveCatalog(repository.network, config, repository.searchProviderBudget)
     private val dao = repository.dao
     private val confirmed = ConcurrentHashMap<String, WavePlaybackRoute>()
     private val failedUntil = ConcurrentHashMap<String, Long>()
+    private val featuredArtistRegex = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+""")
     private data class Profile(
         val library: WaveLibrary,
         val taste: WaveTaste,
         val artistFrequencies: Map<String, ArtistTasteFrequency>,
         val activeSessionId: String?,
         val playlistNamesByTrack: Map<String, List<String>> = emptyMap(),
+        val favoriteArtists: List<String> = emptyList(),
+        val blocked: Set<Long> = emptySet(),
     )
     @Volatile private var profile: Profile? = null
     val timePreferences get() = profile?.taste?.timePreferences.orEmpty()
@@ -62,8 +65,19 @@ internal class WaveRecommendations(
         failedUntil.entries.removeAll { it.value <= now }
         val offline = repository.preferences.appearance.first().offline
         val artistFrequencies = repository.preferences.tasteArtistFrequencies.first()
-        val current = profile?.takeIf { it.artistFrequencies == artistFrequencies }
-            ?: loadProfile(now, emptyList(), emptyList(), artistFrequencies).also { profile = it }
+        val favoriteArtists = repository.preferences.favoriteArtists.first()
+        val blockedNow = dao.observeWaveBlocked().first().mapTo(mutableSetOf()) { it.id }
+        val current = profile?.takeIf {
+            it.artistFrequencies == artistFrequencies &&
+                it.favoriteArtists == favoriteArtists &&
+                it.blocked == blockedNow
+        } ?: loadProfile(
+            now,
+            emptyList(),
+            emptyList(),
+            artistFrequencies,
+            favoriteArtists = favoriteArtists,
+        ).also { profile = it }
         val snapshot = current.library
         val taste = current.taste
         val rows = snapshot.rows
@@ -71,16 +85,16 @@ internal class WaveRecommendations(
         val shelf = repository.discoveryEngine.cachedRecommendations()?.tracks.orEmpty()
         val mutedArtists = artistFrequencies.filterValues { it == ArtistTasteFrequency.NEVER }.keys
         val seeds = rotation.next(
-            taste.anchors,
-            seedArtist ?: seedTrack?.artist,
-            (shelf + rows.take(24).map { it.track }).map { it.artist },
+            taste.anchors.map(::cleanSeedArtist).filter(String::isNotBlank),
+            (seedArtist ?: seedTrack?.artist)?.let(::cleanSeedArtist)?.takeIf(String::isNotBlank),
+            (shelf + rows.take(24).map { it.track }).map { cleanSeedArtist(it.artist) }.filter(String::isNotBlank),
             waveSignals(selection.feedback, now, config),
             avoid = selection.avoidAnchors,
             muted = mutedArtists,
         )
         val artist = seeds.firstOrNull()
         val artistKey = artist?.let(HomeRecordingIdentity::artistKey).orEmpty()
-        val blocked = dao.observeWaveBlocked().first().mapTo(mutableSetOf()) { it.id } + selection.blocked
+        val blocked = blockedNow + selection.blocked
         val mode = selection.settings.mode
         val playlistNamesByTrack = current.playlistNamesByTrack
         val signalCache = ConcurrentHashMap<String, TrackMoodSignal>()
@@ -167,7 +181,7 @@ internal class WaveRecommendations(
 
         val effective = selection.copy(
             blocked = blocked,
-            memory = snapshot.memory,
+            memory = mergeWaveMemory(selection.memory, snapshot.memory),
             artistFrequencies = artistFrequencies,
             trackSignals = signalCache,
             timePreferences = taste.timePreferences,
@@ -252,7 +266,11 @@ internal class WaveRecommendations(
             },
             reserve = {
                 val anchors = (listOfNotNull(seedTrack) + rows.map(DiscoveryCandidate::track))
-                    .filter { HomeRecordingIdentity.artistKey(it) == artistKey }.distinctBy { it.id }.take(40)
+                    .filter {
+                        !DeletedTracks.isDeleted(it.id) &&
+                            snapshot.links[it.id] !in blocked &&
+                            HomeRecordingIdentity.artistKey(it) == artistKey
+                    }.distinctBy { it.id }.take(40)
                 val seed = anchors.firstOrNull()
                 val local = rows.asSequence().map { it.track }
                     .filter { artistKey in taste.neighbors[HomeRecordingIdentity.artistKey(it)].orEmpty() }
@@ -320,20 +338,58 @@ internal class WaveRecommendations(
         shows: List<WaveEvent>,
         artistFrequencies: Map<String, ArtistTasteFrequency>? = null,
         activeSessionId: String? = profile?.activeSessionId,
+        favoriteArtists: List<String>? = null,
+        blocked: Set<Long>? = null,
     ): Profile {
         val library = dao.waveLibrary(now, config, pending, shows)
         val frequencies = artistFrequencies ?: repository.preferences.tasteArtistFrequencies.first()
+        val favorites = favoriteArtists ?: repository.preferences.favoriteArtists.first()
+        val resolvedBlocked = blocked ?: library.blocked
         val playlistsById = dao.allPlaylists().associate { it.id to it.name }
         val playlistNamesByTrack = library.playlistLinks
             .groupBy({ it.trackId }, { playlistsById[it.playlistId] })
             .mapValues { (_, names) -> names.filterNotNull().distinct() }
         return Profile(
             library,
-            waveTaste(library, repository.preferences.favoriteArtists.first(), now, config, frequencies, activeSessionId),
+            waveTaste(library, favorites, now, config, frequencies, activeSessionId),
             frequencies,
             activeSessionId,
             playlistNamesByTrack,
+            favorites,
+            resolvedBlocked,
         )
+    }
+
+    private fun cleanSeedArtist(raw: String): String =
+        RiffTrackIdentity.stripYoutubeTopic(raw).split(featuredArtistRegex, limit = 2).first().trim()
+
+    private fun mergeWaveMemory(a: WaveMemory, b: WaveMemory): WaveMemory {
+        if (a.records.isEmpty()) return b
+        if (b.records.isEmpty()) return a
+        val merged = HashMap<Long, WaveRecall>(a.records.size + b.records.size)
+        merged.putAll(a.records)
+        for ((id, other) in b.records) {
+            val existing = merged[id]
+            merged[id] = if (existing == null) other else {
+                val useOtherLoad = other.repeatLoadAt > existing.repeatLoadAt ||
+                    (other.repeatLoadAt == existing.repeatLoadAt && other.repeatLoad > existing.repeatLoad)
+                WaveRecall(
+                    shown = maxOfNullable(existing.shown, other.shown),
+                    heard = maxOfNullable(existing.heard, other.heard),
+                    waveUntil = maxOf(existing.waveUntil, other.waveUntil),
+                    skipUntil = maxOf(existing.skipUntil, other.skipUntil),
+                    repeatLoad = if (useOtherLoad) other.repeatLoad else existing.repeatLoad,
+                    repeatLoadAt = if (useOtherLoad) other.repeatLoadAt else existing.repeatLoadAt,
+                )
+            }
+        }
+        return WaveMemory(merged)
+    }
+
+    private fun maxOfNullable(a: Long?, b: Long?): Long? = when {
+        a == null -> b
+        b == null -> a
+        else -> maxOf(a, b)
     }
 
     private fun WaveCandidate.personalize(tasteProfile: WaveTaste): WaveCandidate {

@@ -16,7 +16,9 @@ import coil3.request.allowHardware
 import coil3.size.Scale
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import ru.nedotify.app.MainActivity
@@ -53,11 +55,16 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
     private val isSlotWorker get() = inputData.getBoolean(KEY_SLOT_WORKER, false)
     private val slotIndex get() = inputData.getInt(KEY_SLOT_INDEX, 0)
 
+    private data class TrackExecutionOutcome(
+        val result: Result,
+        val postAction: (suspend () -> Unit)? = null,
+    )
+
     override suspend fun doWork(): Result {
         if (isSlotWorker) return runSlotWorker()
         val trackId = inputData.getString("trackId") ?: return Result.failure()
         val generation = id.toString()
-        return downloads.trackLocks.withLock(trackId) {
+        val outcome = downloads.trackLocks.withLock(trackId) {
             val job = currentCoroutineContext().job
             downloads.registerActiveTrackJob(trackId, generation, job)
             try {
@@ -66,14 +73,21 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 downloads.clearActiveTrackJob(trackId, generation, job)
             }
         }
+        outcome.postAction?.invoke()
+        return outcome.result
     }
 
     private suspend fun runSlotWorker(): Result {
-        var foreground = tryDownloadForeground { setForeground(notification("Загрузка музыки")) }
+        var foreground = false
         downloads.registerSlotWorker(slotIndex, id)
         try {
             while (currentCoroutineContext().isActive) {
                 if (app.repository.preferences.appearance.first().offline) break
+                if (shouldDeferForMeteredNetwork(downloads.currentWifiOnly(), downloads.isActiveNetworkMetered())) {
+                    downloads.unregisterSlotWorker(slotIndex, id)
+                    downloads.rescheduleSlotForUnmetered(slotIndex)
+                    break
+                }
                 val claimed: OfflineDownload? = downloads.slotDispatchLock.withLock {
                     val next = dao.nextQueuedDownload(System.currentTimeMillis())
                     if (next == null) {
@@ -94,22 +108,24 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 val claimGen = claimed.generation
                 supervisorScope {
                     val trackJob = launch {
-                        downloads.trackLocks.withLock(trackId) {
-                            executeTrack(
-                                trackId = trackId,
-                                generation = claimGen,
-                                slotMode = true,
-                                initialForeground = foreground,
-                                onForegroundUpdated = { foreground = it },
-                            )
+                        val outcome = downloads.trackLocks.withLock(trackId) {
+                            val job = currentCoroutineContext().job
+                            downloads.registerActiveTrackJob(trackId, claimGen, job)
+                            try {
+                                executeTrack(
+                                    trackId = trackId,
+                                    generation = claimGen,
+                                    slotMode = true,
+                                    initialForeground = foreground,
+                                    onForegroundUpdated = { foreground = it },
+                                )
+                            } finally {
+                                downloads.clearActiveTrackJob(trackId, claimGen, job)
+                            }
                         }
+                        outcome.postAction?.invoke()
                     }
-                    downloads.registerActiveTrackJob(trackId, claimGen, trackJob)
-                    try {
-                        trackJob.join()
-                    } finally {
-                        downloads.clearActiveTrackJob(trackId, claimGen, trackJob)
-                    }
+                    trackJob.join()
                 }
                 currentCoroutineContext().ensureActive()
             }
@@ -127,18 +143,26 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         slotMode: Boolean,
         initialForeground: Boolean,
         onForegroundUpdated: (Boolean) -> Unit = {},
-    ): Result {
+    ): TrackExecutionOutcome {
         val record = dao.download(trackId)
         if (record?.generation != generation || record.state !in setOf("queued", "preparing", "downloading")) {
-            return Result.success()
+            return TrackExecutionOutcome(Result.success())
         }
-        val track = dao.track(trackId) ?: return Result.failure()
-        val startBytes = withContext(Dispatchers.IO) { downloads.storage.bytes(trackId) }
+        val track = dao.track(trackId) ?: return TrackExecutionOutcome(Result.failure())
+        var startBytes = 0L
         try {
             if (app.repository.preferences.appearance.first().offline) {
                 dao.downloadState(trackId, generation, "paused")
-                return Result.success()
+                return TrackExecutionOutcome(Result.success())
             }
+            suspend fun checkUnmeteredOrThrow() {
+                if (downloads.isMeteredNetworkBlocked()) throw MeteredNetworkDeferredException()
+            }
+            fun checkUnmeteredSync() {
+                if (downloads.isMeteredNetworkBlockedNow()) throw MeteredNetworkDeferredException()
+            }
+            checkUnmeteredOrThrow()
+            startBytes = withContext(Dispatchers.IO) { downloads.storage.bytes(trackId) }
             val quality = app.repository.audioSettings.settings.first().quality
             var foreground = initialForeground
             suspend fun transferAsset(url: String, mime: String, hlsManifest: HlsPackage?) {
@@ -153,9 +177,10 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 if(free==null)throw FreeSpaceUnknownException()
                 if(!freeSpaceSufficient(free,MIN_FREE_BYTES))throw diskFullFailure()
                 // Refresh signed manifest URLs before resuming the package.
+                checkUnmeteredOrThrow()
                 if (hlsManifest != null) withContext(Dispatchers.IO) { storage.prepareHls(trackId, hlsManifest) }
                 val observed=DownloadStorage.observedKeys()
-                val downloader=withContext(Dispatchers.IO){storage.downloader(trackId,url,mime,observed)}
+                val downloader=withContext(Dispatchers.IO){storage.downloader(trackId,url,mime,observed,networkGuard=::checkUnmeteredSync)}
                 var declared=-1L
                 val stopped=AtomicReference<Exception?>()
                 val progressClock=DownloadProgressClock(SystemClock.elapsedRealtime())
@@ -184,12 +209,25 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             if(remaining<=0)throw IOException("Загрузка остановилась")
                         }
                     }
+                    val policyWatcher = launch {
+                        app.repository.audioSettings.settings
+                            .map { it.wifiOnlyDownloads }
+                            .distinctUntilChanged()
+                            .collect { wifiOnly ->
+                                if (shouldDeferForMeteredNetwork(wifiOnly, downloads.isActiveNetworkMetered())) {
+                                    if (stopped.compareAndSet(null, MeteredNetworkDeferredException())) {
+                                        downloader.cancel()
+                                    }
+                                }
+                            }
+                    }
                     var lastUpdate=0L
                     var lastSpaceCheckAt = 0L
                     var lastSpaceCheckBytes = 0L
                     var lastSpaceDeclared = -1L
                     var lastFreeBytes: Long? = free
                     try {
+                        checkUnmeteredOrThrow()
                         awaitDownload(downloader,Downloader.ProgressListener {total,bytes,percent->
                             val now=SystemClock.elapsedRealtime()
                             progressClock.onProgress(bytes,now)
@@ -225,6 +263,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                         currentCoroutineContext().ensureActive()
                         throw (stopped.get()?:error)
                     } finally {
+                        policyWatcher.cancel()
                         watchdog.cancel()
                         updates.close()
                     }
@@ -247,6 +286,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 when(verdict) {
                     is DownloadCompletion.Incomplete->{
                         withContext(Dispatchers.IO) { if (hls) storage.remove(trackId) else storage.removeProgressive(trackId, url) }
+                        dao.resetDownloadProgress(trackId, generation)
                         throw InvalidDownloadedAudio(verdict.reason)
                     }
                     DownloadCompletion.Complete->Unit
@@ -255,11 +295,13 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     storage.verifyAudio(trackId, url, mime, track.durationMs, hlsManifest)
                 } catch (defect: DeterministicAudioDefect) {
                     withContext(Dispatchers.IO) { storage.remove(trackId) }
+                    dao.resetDownloadProgress(trackId, generation)
                     throw defect
                 } catch (invalid: SourceFailure) {
                     // The bytes passed the transfer check but failed audio validation.
                     // A retry has to fetch them again instead of reusing the same package.
                     withContext(Dispatchers.IO) { storage.remove(trackId) }
+                    dao.resetDownloadProgress(trackId, generation)
                     throw InvalidDownloadedAudio(invalid.message.orEmpty()).also { it.initCause(invalid) }
                 }
                 if(dao.completeDownload(trackId,generation,size,maxOf(size,declared))==0)
@@ -285,22 +327,39 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 val storage = withContext(Dispatchers.IO) { downloads.storage }
                 val rejected = mutableSetOf<String>()
                 var rejectedTransfer: Exception? = null
+                var hlsIoVariantSwitches = 0
                 while (true) {
+                    checkUnmeteredOrThrow()
                     val pack = try {
-                        storage.verifyVod(stream.url, quality, rejected, originSource)
+                        storage.verifyVod(stream.url, quality, rejected, originSource, networkGuard = ::checkUnmeteredSync)
+                    } catch (metered: MeteredNetworkDeferredException) {
+                        throw metered
                     } catch (error: SourceFailure) {
+                        if (isMeteredDeferredError(error)) throw error
                         if (mediaOriginRequestsDelay(error) || downloadRetry(error, 0, mediaResponseStatus(error))) throw error
                         rejectedTransfer?.let { throw it }
-                        if (error.httpCode != null || error is SourceConnectionFailure) throw error
+                        if (error is DeterministicAudioDefect || error.httpCode != null || error is SourceConnectionFailure) throw error
                         throw InvalidDownloadedAudio(error.message.orEmpty()).also { it.initCause(error) }
                     }
                     try {
                         transferAsset(pack.url, mime, pack)
                         return
                     } catch (error: Exception) {
-                        // The manifest alone is not progress. Only cached media resources can be resumed.
+                        // The manifest, init block, and keys are not audio progress. Only cached media segment ranges can be resumed.
                         transferMadeProgress = withContext(Dispatchers.IO) { storage.mediaBytes(trackId, pack) > 0 }
-                        if (pack.variant == null || !canTryAnotherDownloadCandidate(error, transferMadeProgress)) throw error
+                        if (!transferMadeProgress) {
+                            withContext(Dispatchers.IO) { storage.removeHlsPackageResources(trackId, pack) }
+                        }
+                        val status = mediaResponseStatus(error)
+                        val canSwitchVariant = pack.variant != null && (
+                            canTryAnotherDownloadCandidate(error, transferMadeProgress) ||
+                                (status == null && hlsIoVariantSwitches < MAX_HLS_IO_VARIANT_SWITCHES &&
+                                    canTrySameRecordingFormat(error, transferMadeProgress, downloads.isNetworkConnected()))
+                        )
+                        if (!canSwitchVariant) throw error
+                        if (status == null && !canTryAnotherDownloadCandidate(error, transferMadeProgress)) {
+                            hlsIoVariantSwitches++
+                        }
                         rejected += pack.variant
                         rejectedTransfer = error
                         if (dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
@@ -317,65 +376,125 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     canTryNext = { canTryAnotherDownloadCandidate(it, transferMadeProgress) },
                     quality = quality,
                     hasTransferProgress = { transferMadeProgress },
+                    beforeTransfer = { checkUnmeteredOrThrow() },
+                    cleanupFailedFormat = { failed ->
+                        if (!failed.mimeType.equals("application/x-mpegURL", true)) {
+                            withContext(Dispatchers.IO) { downloads.storage.removeProgressive(trackId, failed.url) }
+                            dao.resetDownloadProgress(trackId, generation)
+                        }
+                    },
                 ) { stream ->
+                    checkUnmeteredOrThrow()
                     if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
                     transfer(stream)
                 }
             }
-            downloads.retryLedger.clear(trackId)
-            downloads.transientDownloads.clear(trackId)
+            withContext(Dispatchers.IO) {
+                downloads.retryLedger.clear(trackId)
+                downloads.transientDownloads.clear(trackId)
+            }
             cacheTrackArtwork(track.coverUrl, { app.repository.preferences.appearance.first().offline })
-            return Result.success()
+            return TrackExecutionOutcome(
+                result = Result.success(),
+                postAction = { downloads.triggerPendingAudioExport(trackId) },
+            )
+        } catch (metered: MeteredNetworkCancellationException) {
+            val needsSlots = downloads.rescheduleTrackForUnmetered(trackId, generation)
+            return TrackExecutionOutcome(
+                result = Result.success(),
+                postAction = if (!slotMode && needsSlots) ({
+                    withContext(NonCancellable) { downloads.ensureSlotWorkers() }
+                }) else null,
+            )
         } catch(cancelled:CancellationException) {
+            if (downloads.isMeteredNetworkBlockedNow()) {
+                val needsSlots = downloads.rescheduleTrackForUnmetered(trackId, generation)
+                return TrackExecutionOutcome(
+                    result = Result.success(),
+                    postAction = if (!slotMode && needsSlots) ({
+                        withContext(NonCancellable) { downloads.ensureSlotWorkers() }
+                    }) else null,
+                )
+            }
             withContext(NonCancellable){dao.downloadInterrupted(trackId,generation)}
             throw cancelled
         } catch(error:Exception) {
+            if (isMeteredDeferredError(error)) {
+                val needsSlots = downloads.rescheduleTrackForUnmetered(trackId, generation)
+                return TrackExecutionOutcome(
+                    result = Result.success(),
+                    postAction = if (!slotMode && needsSlots) ({
+                        withContext(NonCancellable) { downloads.ensureSlotWorkers() }
+                    }) else null,
+                )
+            }
             val status=mediaResponseStatus(error)
-            val currentBytes = withContext(Dispatchers.IO) { runCatching { downloads.storage.bytes(trackId) }.getOrDefault(startBytes) }
             val isMediaAccess = isMediaAccessFailure(error)
-            val authProgressed = (status == 401 || status == 403) &&
-                isMediaAccess &&
-                currentBytes > maxOf(startBytes, downloads.retryLedger.lastProgressedBytes(trackId)) &&
-                downloads.retryLedger.progressedAuthAttempts(trackId) < MAX_PROGRESSED_AUTH_RETRIES
-            val attempts = when {
-                authProgressed -> 0
-                status == 401 || status == 403 -> downloads.retryLedger.authAttempts(trackId)
-                status == 429 || status == 503 -> record.retryAttempts + downloads.retryLedger.ioAttempts(trackId) + runAttemptCount
-                else -> downloads.retryLedger.ioAttempts(trackId) + runAttemptCount
+            val (currentBytes, authProgressed, attempts) = withContext(Dispatchers.IO) {
+                val bytes = runCatching { downloads.storage.bytes(trackId) }.getOrDefault(startBytes)
+                val progressed = (status == 401 || status == 403) &&
+                    isMediaAccess &&
+                    bytes > maxOf(startBytes, downloads.retryLedger.lastProgressedBytes(trackId)) &&
+                    downloads.retryLedger.progressedAuthAttempts(trackId) < MAX_PROGRESSED_AUTH_RETRIES
+                val retryAttempts = when {
+                    progressed -> 0
+                    status == 401 || status == 403 -> downloads.retryLedger.authAttempts(trackId)
+                    status == 429 || status == 503 -> record.retryAttempts + downloads.retryLedger.ioAttempts(trackId) + runAttemptCount
+                    else -> downloads.retryLedger.ioAttempts(trackId) + runAttemptCount
+                }
+                Triple(bytes, progressed, retryAttempts)
             }
             val retry=downloadRetry(error,attempts,status)
             val message = failureText(error, status)
             val notBefore = if (retry) downloadRetryNotBefore(error, status, System.currentTimeMillis()) else null
             if (notBefore != null) {
-                return if (downloads.deferRetry(record.copy(generation = generation), notBefore, record.retryAttempts + 1, message)) {
-                    Result.success()
+                return if (downloads.deferRetry(record.copy(generation = generation), notBefore, record.retryAttempts + 1, message, fromSlotWorker = slotMode)) {
+                    TrackExecutionOutcome(Result.success())
                 } else {
+                    withContext(Dispatchers.IO) { downloads.retryLedger.clear(trackId) }
                     notifyDownloadFailed(trackId, track.title, message)
-                    Result.failure()
+                    TrackExecutionOutcome(
+                        result = Result.failure(),
+                        postAction = { downloads.clearPendingAudioExportOnFailure(trackId, track.title, message) },
+                    )
                 }
             } else if (retry) {
-                when {
-                    authProgressed -> downloads.retryLedger.recordProgressedAuth(trackId, currentBytes)
-                    status == 401 || status == 403 -> downloads.retryLedger.incrementAuth(trackId)
-                    slotMode -> downloads.retryLedger.incrementIo(trackId)
+                withContext(Dispatchers.IO) {
+                    when {
+                        authProgressed -> downloads.retryLedger.recordProgressedAuth(trackId, currentBytes)
+                        status == 401 || status == 403 -> downloads.retryLedger.incrementAuth(trackId)
+                        else -> downloads.retryLedger.incrementIo(trackId)
+                    }
                 }
-                if (slotMode) {
-                    val delayMs = if (status == 401 || status == 403) 2_000L
-                    else minOf(30_000L shl attempts.coerceAtMost(3), 5 * 60_000L)
-                    return if (downloads.deferTransientRetry(record.copy(generation = generation),
-                            System.currentTimeMillis() + delayMs, message)) Result.success()
-                    else Result.failure()
+                val delayMs = if (status == 401 || status == 403) 2_000L
+                else minOf(30_000L shl attempts.coerceAtMost(3), 5 * 60_000L)
+                if (downloads.deferTransientRetry(
+                        record.copy(generation = generation),
+                        System.currentTimeMillis() + delayMs,
+                        message,
+                        fromSlotWorker = slotMode,
+                    )
+                ) {
+                    return TrackExecutionOutcome(Result.success())
                 }
-                dao.downloadState(trackId,generation,"queued",message)
-                return Result.retry()
+                withContext(Dispatchers.IO) { downloads.retryLedger.clear(trackId) }
+                notifyDownloadFailed(trackId, track.title, message)
+                return TrackExecutionOutcome(
+                    result = Result.failure(),
+                    postAction = { downloads.clearPendingAudioExportOnFailure(trackId, track.title, message) },
+                )
             } else {
                 if (isDiskFull(error)) {
                     withContext(Dispatchers.IO) { runCatching { downloads.storage.remove(trackId) } }
+                    dao.resetDownloadProgress(trackId, generation)
                 }
-                downloads.retryLedger.clear(trackId)
+                withContext(Dispatchers.IO) { downloads.retryLedger.clear(trackId) }
                 dao.downloadState(trackId,generation,"failed",message)
                 notifyDownloadFailed(trackId, track.title, message)
-                return Result.failure()
+                return TrackExecutionOutcome(
+                    result = Result.failure(),
+                    postAction = { downloads.clearPendingAudioExportOnFailure(trackId, track.title, message) },
+                )
             }
         }
     }
@@ -447,6 +566,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
          * recorded, not claimed away.
          */
         const val STALL_TIMEOUT_MS=60_000L
+        private const val MAX_HLS_IO_VARIANT_SWITCHES = 2
         private const val ARTWORK_WARM_TIMEOUT_MS = 15_000L
         private const val ARTWORK_WARM_MAX_PX = 512
     }
@@ -479,8 +599,11 @@ internal fun canTryAnotherDownloadCandidate(
     error: Exception,
     madeProgress: Boolean = false,
 ): Boolean {
-    if (error is CancellationException || error is FreeSpaceUnknownException || isDiskFull(error)) return false
+    if (error is CancellationException || error is MeteredNetworkCancellationException ||
+        error is FreeSpaceUnknownException || isDiskFull(error)
+    ) return false
     val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+    if (chain.any { it is MeteredNetworkDeferredException }) return false
     if (chain.any { it is DeterministicAudioDefect }) return true
     if (error is InvalidDownloadedAudio) return true
     val status = mediaResponseStatus(error)
@@ -492,6 +615,32 @@ internal fun canTryAnotherDownloadCandidate(
     if (madeProgress || mediaOriginRequestsDelay(error, status)) return false
     return status != null && status in 500..599
 }
+
+internal fun canTrySameRecordingFormat(
+    error: Exception,
+    madeProgress: Boolean = false,
+    networkConnected: Boolean = true,
+): Boolean {
+    if (error is CancellationException || error is MeteredNetworkCancellationException ||
+        isDiskFull(error)
+    ) return false
+    val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+    if (chain.any {
+            it is MeteredNetworkDeferredException || it is MeteredNetworkCancellationException ||
+                it is FreeSpaceUnknownException || it is java.io.FileNotFoundException ||
+                it is OfflineReadLeaseTimeoutException
+        }
+    ) return false
+    if (canTryAnotherDownloadCandidate(error, madeProgress)) return true
+    if (madeProgress || !networkConnected) return false
+    val status = mediaResponseStatus(error)
+    if (status != null || mediaOriginRequestsDelay(error, status)) return false
+    if (chain.any { it is SourceFailure && it !is SourceConnectionFailure }) return false
+    return chain.any { it is IOException || it is SourceConnectionFailure }
+}
+
+internal fun shouldDeferForMeteredNetwork(wifiOnly: Boolean, isMetered: Boolean): Boolean =
+    wifiOnly && isMetered
 
 /** A normal WorkManager JobService retains its execution budget when Android refuses FGS. */
 internal suspend fun tryDownloadForeground(start:suspend ()->Unit):Boolean = try {start();true}
@@ -519,16 +668,18 @@ class RemoveDownloadWorker(context:Context,params:WorkerParameters):CoroutineWor
             try {
                 app.downloads.offlineReads.withRemoval(trackId) {withContext(Dispatchers.IO){app.downloads.storage.remove(trackId)}}
                 app.repository.dao.deleteDownload(trackId,id.toString())
-                app.downloads.retryLedger.clear(trackId)
-                if (app.downloads.transientDownloads.isTransient(trackId)) {
-                    app.repository.dao.deleteTransientTrackIfUnused(trackId)
-                    app.downloads.transientDownloads.clear(trackId)
+                withContext(Dispatchers.IO) {
+                    app.downloads.retryLedger.clear(trackId)
+                    if (app.downloads.transientDownloads.isTransient(trackId)) {
+                        app.repository.dao.deleteTransientTrackIfUnused(trackId)
+                        app.downloads.transientDownloads.clear(trackId)
+                    }
                 }
                 Result.success()
             } catch(cancelled:CancellationException) {
                 throw cancelled
             } catch(error:Exception){
-                if(error is IOException && runAttemptCount<3)Result.retry() else {
+                if(error is IOException && error !is OfflineReadLeaseTimeoutException && runAttemptCount<3)Result.retry() else {
                     app.repository.dao.downloadState(trackId,id.toString(),"remove_failed","Не удалось удалить файлы. Повторите удаление")
                     Result.failure()
                 }

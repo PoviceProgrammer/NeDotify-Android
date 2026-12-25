@@ -1,6 +1,7 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -93,7 +94,7 @@ class ResolutionCascadeTest {
         val youtube=Track("youtube:abcdefghijk","Song Name",artist="Artist Name",source="youtube",sourceId="abcdefghijk")
         val yandex=Track("yandex:1","Song Name",artist="Artist Name",source="yandex",sourceId="1")
         assertEquals(listOf("youtube"),ResolutionIdentity.fallbackSources(soundcloud))
-        assertEquals(listOf("soundcloud"),ResolutionIdentity.fallbackSources(youtube))
+        assertEquals(listOf("soundcloud", "lmusic"), ResolutionIdentity.fallbackSources(youtube))
         assertEquals(listOf("youtube","soundcloud"),ResolutionIdentity.fallbackSources(yandex))
     }
     @Test fun `a search that fails does not break the resolution`()=runTest {
@@ -142,6 +143,90 @@ class ResolutionCascadeTest {
         assertEquals(listOf("soundcloud" to "Elektronomia Sky High", "soundcloud" to "Sky High",
             "youtube" to "Elektronomia Sky High"), searched)
         assertEquals("https://rr1---sn.googlevideo.com/videoplayback", stream.url)
+    }
+
+    @Test fun youtubePlaybackSearchesAlternativesWhileResolvingAndPrefersTheOriginal() = runTest {
+        val original = Track("youtube:abcdefghijk", "Paint It, Black", "The Rolling Stones",
+            durationMs = 202_000, source = "youtube", sourceId = "abcdefghijk")
+        val other = original.copy(id = "soundcloud:42", source = "soundcloud", sourceId = "42")
+        val originalStarted = CompletableDeferred<Unit>()
+        val searchStarted = CompletableDeferred<Unit>()
+        val mappings = mutableListOf<ProviderMapping>()
+        val coordinator = testCoordinator(
+            searchTracks = { source, _ ->
+                if (source == "soundcloud") {
+                    searchStarted.complete(Unit)
+                    originalStarted.await()
+                    listOf(other)
+                } else emptyList()
+            },
+            resolveDirect = { track, source, _ ->
+                if (source == "youtube") {
+                    assertEquals(original.sourceId, track.sourceId)
+                    originalStarted.complete(Unit)
+                    searchStarted.await()
+                    delay(100)
+                    ResolvedStream("https://rr1.googlevideo.com/videoplayback")
+                } else ResolvedStream("https://cf-media.sndcdn.com/other.mp3")
+            },
+            putProviderMapping = { mappings += it },
+        )
+        val originalStream = coordinator.resolveRemote(original)
+        assertTrue(originalStream.url.contains("googlevideo.com"))
+        assertTrue(mappings.isEmpty())
+        val recovered = coordinator.resolveRemote(original, failedSource = "youtube")
+        assertTrue(recovered.url.contains("sndcdn.com"))
+        assertEquals(other.sourceId, mappings.single().sourceId)
+    }
+
+    @Test fun youtubeDownloadDefersFallbackSearchUntilAfterRefreshingTheOriginal() = runTest {
+        val original = Track("youtube:abcdefghijk", "Paint It, Black", "The Rolling Stones",
+            durationMs = 202_000, source = "youtube", sourceId = "abcdefghijk")
+        val other = original.copy(id = "soundcloud:42", source = "soundcloud", sourceId = "42")
+        val searchedBeforeFallback = mutableListOf<String>()
+        var youtubeTransferFinished = false
+        val transfers = mutableListOf<String>()
+        var youtubeResolutions = 0
+        val coordinator = testCoordinator(
+            searchTracks = { source, _ ->
+                if (!youtubeTransferFinished) searchedBeforeFallback += source
+                if (source == "soundcloud") listOf(other) else emptyList()
+            },
+            resolveDirect = { track, source, _ ->
+                assertEquals("youtube", source)
+                assertEquals(original.sourceId, track.sourceId)
+                ResolvedStream("https://rr1.googlevideo.com/videoplayback?sig=${++youtubeResolutions}")
+            },
+            resolveSoundCloudRenditions = { _, _ ->
+                listOf(SoundCloudRendition("endpoint", "audio/mpeg"))
+            },
+            resolveSoundCloudRendition = { ResolvedStream("https://cf-media.sndcdn.com/other.mp3") },
+        )
+        val download = coordinator.resolveDownload(original, { false }, false, hasTransferProgress = { true }) {
+            transfers += it.url
+            if (it.url.contains("googlevideo.com")) {
+                if (youtubeResolutions >= 2) youtubeTransferFinished = true
+                throw MediaAccessFailure(403)
+            }
+        }
+        assertTrue("Fallback searches must not run eagerly before direct YouTube fails", searchedBeforeFallback.isEmpty())
+        assertEquals("https://cf-media.sndcdn.com/other.mp3", download.url)
+        assertEquals(2, youtubeResolutions)
+        assertEquals(listOf("https://rr1.googlevideo.com/videoplayback?sig=1",
+            "https://rr1.googlevideo.com/videoplayback?sig=2", download.url), transfers)
+    }
+
+    @Test fun slowYouTubeCanStillFinishWhenNoAlternativeIsAvailable() = runTest {
+        val original = Track("youtube:abcdefghijk", "Paint It, Black", "The Rolling Stones",
+            durationMs = 202_000, source = "youtube", sourceId = "abcdefghijk")
+        val coordinator = testCoordinator(
+            searchTracks = { _, _ -> emptyList() },
+            resolveDirect = { _, _, _ ->
+                delay(9_000)
+                ResolvedStream("https://rr1.googlevideo.com/videoplayback")
+            },
+        )
+        assertTrue(coordinator.resolveRemote(original).url.contains("googlevideo.com"))
     }
 
     @Test fun `AUD-002 and AUD-008 warm YouTube StreamCache is reused before cold SoundCloud and invalidated on 403`() = runTest {
@@ -309,13 +394,14 @@ class ResolutionCascadeTest {
     }
 
     @Test fun waveAdmissionFallsBackWhenTheFirstResolvedUrlCannotBeOpened() = runTest {
-        val original = Track("youtube:abcdefghijk", "Song Name", "Artist Name", durationMs = 180_000,
-            source = "youtube", sourceId = "abcdefghijk")
+        val original = Track("spotify:catalogue", "Song Name", "Artist Name", durationMs = 180_000,
+            source = "spotify", sourceId = "catalogue")
+        val youtube = original.copy(id = "youtube:abcdefghijk", source = "youtube", sourceId = "abcdefghijk")
         val fallback = original.copy(id = "soundcloud:123", source = "soundcloud", sourceId = "123")
         val fetched = mutableListOf<String>()
         val checked = mutableListOf<String>()
         val coordinator = testCoordinator(
-            searchTracks = { source, _ -> if (source == "soundcloud") listOf(fallback) else emptyList() },
+            searchTracks = { source, _ -> if (source == "soundcloud") listOf(fallback) else listOf(youtube) },
             resolveDirect = { _, source, _ ->
                 fetched += source
                 if (source == "youtube") ResolvedStream("https://rr1---sn.googlevideo.com/videoplayback")
@@ -365,10 +451,11 @@ class ResolutionCascadeTest {
     }
 
     @Test fun `a missing fallback file does not hide a later temporary YouTube error`() = runTest {
-        val track = Track("youtube:abc", "Midnight", "Artist", durationMs = 180_000, source = "youtube", sourceId = "abc")
+        val track = Track("spotify:abc", "Midnight", "Artist", durationMs = 180_000, source = "spotify", sourceId = "abc")
         val soundCloud = track.copy(id = "soundcloud:42", source = "soundcloud", sourceId = "42")
+        val youtube = track.copy(id = "youtube:abcdefghijk", source = "youtube", sourceId = "abcdefghijk")
         val coordinator = testCoordinator(
-            searchTracks = { source, _ -> if (source == "soundcloud") listOf(soundCloud) else emptyList() },
+            searchTracks = { source, _ -> if (source == "soundcloud") listOf(soundCloud) else listOf(youtube) },
             resolveSoundCloudRenditions = { _, _ -> listOf(SoundCloudRendition("endpoint", "audio/mpeg")) },
             resolveSoundCloudRendition = { ResolvedStream("https://cf-media.sndcdn.com/gone.mp3") },
             resolveDirect = { _, _, _ -> throw SourceConnectionFailure("Timed out", IOException()) },
@@ -397,16 +484,20 @@ class ResolutionCascadeTest {
     }
 
     @Test fun `cooldowns remain independent across download attempts`() = runTest {
-        val track = Track("youtube:abc", "Midnight", "Artist", source = "youtube", sourceId = "abc")
+        val track = Track("spotify:abc", "Midnight", "Artist", source = "spotify", sourceId = "abc")
+        val youtube = track.copy(id = "youtube:abcdefghijk", source = "youtube", sourceId = "abcdefghijk")
         val cooldown = DownloadOriginCooldown()
         var time = 10_000L
         var soundCloudRequests = 0
         var youtubeRequests = 0
         var youtubeAvailable = false
         fun coordinator() = testCoordinator(
-            searchTracks = { _, _ ->
-                soundCloudRequests++
-                throw SourceFailure("Limited", 429, "120")
+            searchTracks = { source, _ ->
+                if (source == "soundcloud") {
+                    soundCloudRequests++
+                    throw SourceFailure("Limited", 429, "120")
+                }
+                listOf(youtube)
             },
             resolveDirect = { _, _, _ ->
                 youtubeRequests++
@@ -429,6 +520,97 @@ class ResolutionCascadeTest {
         assertTrue(result.url.contains("googlevideo.com"))
         assertEquals(1, soundCloudRequests)
         assertEquals(2, youtubeRequests)
+    }
+
+    @Test fun `locally expired stream triggers refresh via 401 status`() = runTest {
+        val time = 100_000L
+        val track = Track("soundcloud:42", "Midnight", "Artist", source = "soundcloud", sourceId = "42")
+        var calls = 0
+        val coordinator = testCoordinator(
+            resolveSoundCloudRenditions = { _, _ -> listOf(SoundCloudRendition("endpoint", "audio/mpeg")) },
+            resolveSoundCloudRendition = {
+                calls++
+                if (calls == 1) ResolvedStream("https://cf-media.sndcdn.com/stale.mp3", expiresAt = time + 1_000L)
+                else ResolvedStream("https://cf-media.sndcdn.com/fresh.mp3", expiresAt = time + 600_000L)
+            },
+            now = { time },
+        )
+        val transferred = mutableListOf<String>()
+        val result = coordinator.resolveDownload(
+            track = track,
+            canTryNext = { true },
+            rememberFallback = false,
+            hasTransferProgress = { true },
+            transfer = { transferred += it.url },
+        )
+        assertEquals(2, calls)
+        assertEquals(listOf("https://cf-media.sndcdn.com/fresh.mp3"), transferred)
+        assertEquals("https://cf-media.sndcdn.com/fresh.mp3", result.url)
+    }
+
+    @Test fun `high20 spotify warm youtube 403 refreshes via mapping or falls through to matched youtube`() = runTest {
+        val spotifyTrack = Track("spotify:abc", "Midnight", "Artist", durationMs = 180_000L, source = "spotify", sourceId = "abc")
+        val ytCandidate = Track("youtube:abcdefghijk", "Artist - Midnight", "Artist", durationMs = 180_000L, source = "youtube", sourceId = "abcdefghijk")
+        val staleUrl = "https://rr1---sn-old.googlevideo.com/videoplayback?id=1"
+        val refreshedUrl = "https://rr2---sn-new.googlevideo.com/videoplayback?id=1"
+
+        // Case 1: mapping exists -> refresh() resolves mapped YouTube candidate.
+        var directCalls = 0
+        val withMapping = testCoordinator(
+            freshStream = { ResolvedStream(staleUrl, "audio/mp4") },
+            providerMappings = {
+                listOf(ProviderMapping("spotify:abc", "youtube", "abcdefghijk", ytCandidate.title, ytCandidate.artist, "", ytCandidate.durationMs))
+            },
+            resolveDirect = { track, source, _ ->
+                directCalls++
+                assertEquals("youtube", source)
+                assertEquals(ytCandidate.id, track.id)
+                ResolvedStream(refreshedUrl, "audio/mp4")
+            },
+        )
+        val result1 = withMapping.resolveDownload(
+            track = spotifyTrack,
+            canTryNext = { false },
+            rememberFallback = false,
+            hasTransferProgress = { true },
+            transfer = { stream -> if (stream.url == staleUrl) throw MediaAccessFailure(403) },
+        )
+        assertEquals(refreshedUrl, result1.url)
+        assertEquals(1, directCalls)
+
+        // Case 2: mapping absent -> does not abort with 403, falls through to tryMatchedSource("youtube").
+        var searchedYoutube = false
+        val withoutMapping = testCoordinator(
+            freshStream = { ResolvedStream(staleUrl, "audio/mp4") },
+            searchTracks = { source, _ ->
+                if (source == "youtube") { searchedYoutube = true; listOf(ytCandidate) } else emptyList()
+            },
+            resolveDirect = { _, source, _ ->
+                if (source == "youtube") ResolvedStream(refreshedUrl, "audio/mp4")
+                else throw SourceFailure("Unavailable")
+            },
+        )
+        val result2 = withoutMapping.resolveDownload(
+            track = spotifyTrack,
+            canTryNext = { false },
+            rememberFallback = false,
+            hasTransferProgress = { true },
+            transfer = { stream -> if (stream.url == staleUrl) throw MediaAccessFailure(403) },
+        )
+        assertTrue(searchedYoutube)
+        assertEquals(refreshedUrl, result2.url)
+    }
+
+    @Test fun `med09 youtube download does not eagerly search fallbacks when direct youtube succeeds`() = runTest {
+        val ytTrack = Track("youtube:abcdefghijk", "Midnight", "Artist", durationMs = 180_000L, source = "youtube", sourceId = "abcdefghijk")
+        var fallbackSearches = 0
+        val coordinator = testCoordinator(
+            searchTracks = { _, _ -> fallbackSearches++; emptyList() },
+            resolveDirect = { _, _, _ -> ResolvedStream("https://rr1---sn-ok.googlevideo.com/videoplayback?id=1", "audio/mp4") },
+        )
+        val result = coordinator.resolveDownload(ytTrack, { true }, rememberFallback = false) {}
+        assertTrue(result.url.contains("googlevideo.com"))
+        assertEquals(0, fallbackSearches)
     }
 
     private fun testCoordinator(

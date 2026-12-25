@@ -1,0 +1,30 @@
+// Opt-in instrumentation only. The unmodified production APK runs all probes.
+gradle.beforeProject { p ->
+    p.pluginManager.withPlugin('com.android.application') {
+        p.androidComponents.finalizeDsl { dsl ->
+            def out = p.layout.buildDirectory.dir('audit-yt-sc-probes').get().asFile
+            out.mkdirs()
+            def fixtures = p.file('src/androidTest/java/ru/nedotify/app/downloads')
+            def visitor = '''"music.youtube.com" to "/youtubei/v1/visitor_id" -> Response.Builder()
+                .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("{}".toResponseBody("application/json".toMediaType())).build()
+                '''
+            def worker = 'TrackDownloadWorkerIntegrationTest'
+            [worker, 'DownloadRetryDeferralTest'].each { name ->
+                def stub = new File(fixtures, name + '.kt').getText('UTF-8')
+                def token = 'when (request.url.host to request.url.encodedPath) {'
+                assert stub.count(token) == 1
+                def expanded = stub.replace(token, token + '\n                ' + visitor)
+                new File(out, 'Audit' + name + '.kt').setText(expanded.replace("class " + name, "class Audit" + name), 'UTF-8')
+                if (name == worker) {
+                    def template = p.rootProject.file('audit/downloads-2026-12-22/WorkerChecks.kt.inc').getText('UTF-8')
+                    def prefix = expanded.substring(0, expanded.indexOf('    @Test fun singleTrackWorker'))
+                    def helpers = expanded.substring(expanded.indexOf('    private fun buildTrackWorker('))
+                    new File(out, 'AuditWorkerChecks.kt').setText(
+                        prefix.replace('class ' + worker, 'class AuditWorkerChecks') + template + '\n' + helpers, 'UTF-8')
+                }
+            }
+            dsl.sourceSets.androidTest.kotlin.srcDir(out)
+        }
+    }
+}

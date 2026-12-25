@@ -90,6 +90,8 @@ import ru.nedotify.app.data.GestureSlot
 import ru.nedotify.app.data.PlayerQueueStyle
 import ru.nedotify.app.data.PlayerStyle
 import ru.nedotify.app.data.PlayerTitleAlignment
+import ru.nedotify.app.data.WaveSettings
+import ru.nedotify.app.data.WaveStatus
 import ru.nedotify.app.data.artworkModel
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
@@ -149,6 +151,12 @@ internal fun LiquidPlayerContent(
     onOpenPlayerSettings: (() -> Unit)? = null,
     source: String? = null,
     resolveSourceLabel: Boolean = false,
+    waveActive: Boolean = false,
+    waveSettings: WaveSettings = WaveSettings(),
+    waveStatus: WaveStatus = WaveStatus.IDLE,
+    waveStatusMessage: String? = null,
+    onOpenWaveSettings: (() -> Unit)? = null,
+    onRetryWave: (() -> Unit)? = null,
 ) {
     val frost = LocalPlayerFrost.current
     val resolvedSourceLabel = if (resolveSourceLabel) playerSourceLabel(source, now.id, frost != null) else sourceLabel
@@ -240,6 +248,50 @@ internal fun LiquidPlayerContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val showWaveStatus = waveActive &&
+                    (waveStatus == WaveStatus.TEMPORARY_ERROR || waveStatus == WaveStatus.EXHAUSTED) &&
+                    now.error == null
+                if (showWaveStatus) {
+                    val waveErrorMessage = waveStatusMessage?.takeIf { it.isNotBlank() }
+                        ?: if (waveStatus == WaveStatus.EXHAUSTED) {
+                            "Нет доступных треков для продолжения волны"
+                        } else {
+                            "Временная ошибка подбора треков"
+                        }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .testTag("player-wave-status")
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Text(
+                            text = waveErrorMessage,
+                            color = frost?.ink ?: MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = if (onRetryWave != null) TextAlign.Start else TextAlign.Center,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (onRetryWave != null) {
+                            TextButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRetryWave()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = frost?.active ?: MaterialTheme.colorScheme.primary,
+                                ),
+                            ) {
+                                Text("Повторить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(if (compact) 2.dp else 8.dp))
                 timeline()
                 val showQueueBlock = upcoming.isNotEmpty() ||
@@ -285,6 +337,12 @@ internal fun LiquidPlayerContent(
         val onMenuWithHaptic: () -> Unit = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             menu.targetState = true
+        }
+        val onOpenWaveSettingsWithHaptic: (() -> Unit)? = onOpenWaveSettings?.let { open ->
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                open()
+            }
         }
 
         if (!wide) {
@@ -340,7 +398,14 @@ internal fun LiquidPlayerContent(
                     )
                 },
                 header = {
-                    PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, resolvedSourceLabel)
+                    PlayerHeader(
+                        onCloseWithHaptic,
+                        onMenu = onMenuWithHaptic,
+                        sourceLabel = resolvedSourceLabel,
+                        waveActive = waveActive,
+                        waveSettings = waveSettings,
+                        onOpenWaveSettings = onOpenWaveSettingsWithHaptic,
+                    )
                 },
                 details = {
                     Box(Modifier.fillMaxWidth().padding(horizontal = gutter), contentAlignment = Alignment.Center) {
@@ -360,7 +425,14 @@ internal fun LiquidPlayerContent(
                 Modifier.fillMaxSize().padding(contentInsets).then(rootAccessibility),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                PlayerHeader(onCloseWithHaptic, onMenu = onMenuWithHaptic, resolvedSourceLabel)
+                PlayerHeader(
+                    onCloseWithHaptic,
+                    onMenu = onMenuWithHaptic,
+                    sourceLabel = resolvedSourceLabel,
+                    waveActive = waveActive,
+                    waveSettings = waveSettings,
+                    onOpenWaveSettings = onOpenWaveSettingsWithHaptic,
+                )
                 Row(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = gutter),
                     horizontalArrangement = Arrangement.spacedBy(gutter),
@@ -512,14 +584,37 @@ private fun PortraitMorphingPlayerLayout(
 }
 
 @Composable
-private fun PlayerHeader(onClose: () -> Unit, onMenu: () -> Unit, sourceLabel: String?) {
+private fun PlayerHeader(
+    onClose: () -> Unit,
+    onMenu: () -> Unit,
+    sourceLabel: String?,
+    waveActive: Boolean = false,
+    waveSettings: WaveSettings = WaveSettings(),
+    onOpenWaveSettings: (() -> Unit)? = null,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        PlayerHeaderRow(onClose, onMenu, sourceLabel, maxWidth < 350.dp)
+        PlayerHeaderRow(
+            onClose,
+            onMenu,
+            sourceLabel,
+            maxWidth < 350.dp,
+            waveActive = waveActive,
+            waveSettings = waveSettings,
+            onOpenWaveSettings = onOpenWaveSettings,
+        )
     }
 }
 
 @Composable
-private fun PlayerHeaderRow(onClose: () -> Unit, onMenu: () -> Unit, sourceLabel: String?, narrow: Boolean) {
+private fun PlayerHeaderRow(
+    onClose: () -> Unit,
+    onMenu: () -> Unit,
+    sourceLabel: String?,
+    narrow: Boolean,
+    waveActive: Boolean = false,
+    waveSettings: WaveSettings = WaveSettings(),
+    onOpenWaveSettings: (() -> Unit)? = null,
+) {
     val frost = LocalPlayerFrost.current
     val padding = if (frost == null) 8.dp else if (narrow) 12.dp else 16.dp
     val largeText = LocalDensity.current.fontScale >= 1.55f
@@ -538,7 +633,7 @@ private fun PlayerHeaderRow(onClose: () -> Unit, onMenu: () -> Unit, sourceLabel
         ) {
             val titleSize = if (frost == null) MaterialTheme.typography.titleMedium.fontSize else if (largeText) 16.sp else 19.sp
             Text(
-                "Сейчас играет",
+                if (waveActive) "Моя волна" else "Сейчас играет",
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 fontSize = titleSize,
@@ -548,7 +643,48 @@ private fun PlayerHeaderRow(onClose: () -> Unit, onMenu: () -> Unit, sourceLabel
                 color = frost?.ink ?: MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (LocalShowPlatforms.current) {
+            if (waveActive) {
+                val modeCaption = waveModeCaption(waveSettings)
+                val ink = frost?.ink ?: MaterialTheme.colorScheme.onSurface
+                val clickMod = if (onOpenWaveSettings != null) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = "Настроить «Мою волну»",
+                        onClick = onOpenWaveSettings,
+                    )
+                } else {
+                    Modifier
+                }
+                Row(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .testTag("player-wave-mode-pill")
+                        .heightIn(min = 32.dp)
+                        .clip(CircleShape)
+                        .background(ink.copy(alpha = if (frost != null) 0.14f else 0.08f))
+                        .border(Dp.Hairline, ink.copy(alpha = 0.22f), CircleShape)
+                        .then(clickMod)
+                        .semantics { contentDescription = "Режим волны: $modeCaption" }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    AnimatedIcon(
+                        imageVector = LiquidIcons.Wave,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = ink,
+                    )
+                    Text(
+                        text = modeCaption,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            } else if (LocalShowPlatforms.current) {
                 sourceLabel?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         it,

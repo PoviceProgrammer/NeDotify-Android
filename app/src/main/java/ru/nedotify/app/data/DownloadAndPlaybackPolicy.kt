@@ -29,7 +29,7 @@ internal object DownloadAndPlaybackPolicy {
         "yandex" to SourceRoute(directSource = "yandex", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
         "yandex-public" to SourceRoute(directSource = "yandex", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
         "vk" to SourceRoute(directSource = "vk", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
-        "youtube" to SourceRoute(directSource = "youtube", fallbackSources = listOf("soundcloud")),
+        "youtube" to SourceRoute(directSource = "youtube", fallbackSources = listOf("soundcloud", "lmusic")),
         "soundcloud" to SourceRoute(directSource = "soundcloud", fallbackSources = listOf("youtube")),
         "lmusic" to SourceRoute(directSource = "lmusic", fallbackSources = listOf("soundcloud", "youtube")),
         "hitmos" to SourceRoute(directSource = null, fallbackSources = emptyList(), catalogueOnly = false),

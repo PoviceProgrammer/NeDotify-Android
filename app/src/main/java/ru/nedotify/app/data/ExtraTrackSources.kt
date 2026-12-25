@@ -34,15 +34,26 @@ internal class ExtraTrackSources(
         else -> error("Unknown track source")
     }
 
-    suspend fun resolveLMusic(id: String, expectedDurationMs: Long): ResolvedStream {
+    suspend fun resolveLMusic(
+        id: String,
+        expectedDurationMs: Long,
+        probeDuration: suspend (String) -> Mp3DurationProbe = { network.probeMp3DurationDetailed(it, "lmusic") },
+    ): ResolvedStream {
         if (!webTrackId.matches(id)) throw SourceFailure("Некорректный идентификатор LMusic")
         val url = "https://lmusic.kz/api/stream/$id"
-        val duration = withinBudget(4_000L, "LMusic не ответил вовремя. Повторите попытку") {
-            network.probeMp3Duration(url, "lmusic")
-        } ?: throw SourceFailure("Аудиофайл LMusic недоступен")
-        if (expectedDurationMs > 0 && !matchesRecordingDuration(expectedDurationMs, duration))
+        val probe = withinBudget(4_000L, "LMusic не ответил вовремя. Повторите попытку") {
+            val detailed = probeDuration(url)
+            if (detailed.durationMs == null && !network.probeMp3(url)) {
+                throw SourceFailure("Аудиофайл LMusic недоступен")
+            }
+            detailed
+        }
+        if (expectedDurationMs > 0 && probe.durationMs != null && probe.hasSeekHeader &&
+            !matchesLMusicRecordingDuration(expectedDurationMs, probe.durationMs)
+        ) {
             throw SourceFailure("LMusic не предоставил полную запись")
-        return ResolvedStream(url, "audio/mpeg")
+        }
+        return ResolvedStream(url, "audio/mpeg", expiresAt = System.currentTimeMillis() + 15 * 60_000L)
     }
 
     private suspend fun catalogue(
@@ -75,11 +86,15 @@ internal fun catalogueAudioSources(source: String): List<String> =
     DownloadAndPlaybackPolicy.catalogueFallbackSources(source)
 
 internal fun canDownloadTrack(track: Track): Boolean =
-    track.localUri.isBlank() && track.sourceId.isNotBlank() &&
-        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic", "vk")
+    track.localUri.isBlank() && track.sourceId.isNotBlank() && (
+        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic", "vk") ||
+            (track.source == "musicbrainz" && musicBrainzUuid.matches(track.sourceId))
+        )
 
 private val webOrigins = mapOf("hitmos" to "https://rus.hitmos.fm", "lmusic" to "https://lmusic.kz")
 private val webTrackId = Regex("[0-9]{1,12}")
+private val hitmosSongPath = Regex("/song/[0-9]{1,12}")
+private val musicBrainzUuid = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 private val numericTrackId = Regex("[1-9][0-9]{0,23}")
 private val spotifyTrackId = Regex("[A-Za-z0-9]{22}")
 private const val WEB_PAGE_BYTES = 1024 * 1024
@@ -177,13 +192,27 @@ internal fun appleCatalogTrack(id: String, title: String, artist: String, cover:
 internal fun parseWebTrackSearch(source: String, html: String): List<Track> {
     val document = Jsoup.parse(html)
     val tracks = when (source) {
-        "hitmos" -> document.select(".track-item").asSequence().mapNotNull { row ->
-            val link = row.selectFirst("a.track-item__title") ?: return@mapNotNull null
-            val path = link.attr("href").trimEnd('/')
-            if (!Regex("/song/[0-9]{1,12}").matches(path)) return@mapNotNull null
-            catalogueTrack(source, path.substringAfterLast('/'), link.text(),
-                row.selectFirst(".track-item__artist")?.text().orEmpty(), duration = row.trackDuration(),
-                cover = row.selectFirst("img[src]")?.attr("src").orEmpty())
+        "hitmos" -> {
+            val originUrl = webOrigins.getValue(source).toHttpUrl()
+            document.select(".track-item").asSequence().mapNotNull { row ->
+                val link = row.selectFirst("a.track-item__title") ?: return@mapNotNull null
+                val rawHref = link.attr("href").trim()
+                if (rawHref.isEmpty()) return@mapNotNull null
+                val resolved = originUrl.resolve(rawHref) ?: return@mapNotNull null
+                if (!resolved.isHttps || resolved.port != 443 || resolved.host != originUrl.host ||
+                    resolved.username.isNotEmpty() || resolved.password.isNotEmpty()
+                ) return@mapNotNull null
+                val path = resolved.encodedPath.trimEnd('/')
+                if (!hitmosSongPath.matches(path)) return@mapNotNull null
+                val cover = row.selectFirst("img[data-src]")?.attr("data-src")?.trim()?.takeIf(String::isNotBlank)
+                    ?: row.selectFirst("img[src]")?.attr("src")?.trim().orEmpty()
+                catalogueTrack(
+                    source, path.substringAfterLast('/'), link.text(),
+                    row.selectFirst(".track-item__artist")?.text().orEmpty(),
+                    duration = row.trackDuration(),
+                    cover = cover,
+                )
+            }
         }
         "lmusic" -> document.select(".c-card-mp3").asSequence().mapNotNull { row ->
             catalogueTrack(source, row.attr("data-mp3_id"), row.attr("data-song_name"),
