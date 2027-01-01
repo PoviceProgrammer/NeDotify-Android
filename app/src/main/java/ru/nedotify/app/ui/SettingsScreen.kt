@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,7 +28,9 @@ import ru.nedotify.app.data.message
 
 @Composable
 fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewModel, transfers:TransfersViewModel, downloadsModel:DownloadsViewModel, searchModel:SearchViewModel, onImport: () -> Unit, onScan: () -> Unit, onExportBackup: () -> Unit, onImportBackup: () -> Unit, backupPickerOpen: Boolean, onImportDesktop: (String) -> Unit = {},
-    onReopenWelcome: (() -> Unit)? = null, onImportLink: (() -> Unit)? = null) {
+    onReopenWelcome: (() -> Unit)? = null, onImportLink: (() -> Unit)? = null,
+    showDockSetting: Boolean = false, wideScreenNow: Boolean = false,
+    showInnerScreenToggle: Boolean = false, screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE) {
     val appearance by model.appearance.collectAsStateWithLifecycle()
     val backupBusy by transfers.backupBusy.collectAsStateWithLifecycle()
     val backupStatus by transfers.backupStatus.collectAsStateWithLifecycle()
@@ -39,7 +42,7 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
     val connections by connectionsModel.connections.collectAsStateWithLifecycle()
     val resets by model.pendingResets.collectAsStateWithLifecycle()
     var clearSearches by rememberSaveable { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 20.dp + LocalDockBottomPadding.current), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { PageTitle("Настройки", "Настройте приложение под себя") }
         if (onReopenWelcome != null) item {
             OutlinedButton(onReopenWelcome, Modifier.fillMaxWidth()) { Text("Пройти преднастройку заново") }
@@ -61,6 +64,19 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
             val systemDark = isSystemInDarkTheme()
             AppearanceControls(appearance, model::mode, {model.accent(it,systemDark)}, model::glass, model::background)
         }
+        if (showDockSetting) {
+            item(key = "dock-placement") {
+                DockPlacementControls(
+                    placement = appearance.dockPlacement,
+                    wideScreenNow = wideScreenNow,
+                    onSelect = model::dockPlacement,
+                    dockOnInnerScreen = appearance.dockOnInnerScreen,
+                    showInnerScreenToggle = showInnerScreenToggle,
+                    screenRole = screenRole,
+                    onInnerScreenChange = model::dockOnInnerScreen,
+                )
+            }
+        }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
                 SettingSwitch("Режим производительности", "Убирает размытие и упрощает анимации", appearance.reduceMotion, model::reduceMotion)
@@ -73,6 +89,13 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
                 SettingSwitch("Следовать тексту песни", "Прокручивать синхронизированный текст к текущей строке", appearance.lyricsAutoScroll, model::lyricsAutoScroll)
                 Text("Текст загружается при открытии вкладки. Уже полученные тексты доступны офлайн из ограниченного кэша. Android может очистить этот кэш.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
+                SettingSwitch(
+                    "Перемотка свайпом по полоске",
+                    "Удерживайте палец на полоске воспроизведения 0,5 с, затем проведите для перемотки трека",
+                    appearance.miniPlayerScrub,
+                    model::miniPlayerScrub,
+                )
             }
         }
         item { SettingsHeading("Музыка и хранилище") }
@@ -181,6 +204,66 @@ fun AppearanceControls(appearance: Appearance, onMode: (String) -> Unit, onAccen
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         SettingSwitch("Стеклянные панели", "Мини-плеер; непрозрачный вариант при экономии энергии", appearance.glass, onGlass)
         SettingSwitch("Атмосферный фон", "Размытые цвета текущей обложки с затемнением под текстом", appearance.background, onBackground)
+    }
+}
+
+@Composable
+internal fun DockPlacementControls(
+    placement: String,
+    wideScreenNow: Boolean,
+    onSelect: (String) -> Unit,
+    dockOnInnerScreen: Boolean = true,
+    showInnerScreenToggle: Boolean = false,
+    screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE,
+    onInnerScreenChange: (Boolean) -> Unit = {},
+) {
+    Column(Modifier.fillMaxWidth().testTag("dock-placement-setting").glass().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Расположение нижней панели", style = MaterialTheme.typography.titleMedium)
+        Text(
+            when {
+                screenRole == DisplayScreenRole.INNER && !dockOnInnerScreen && placement != "bottom" ->
+                    "Сейчас открыт внутренний экран — боковая панель для него отключена переключателем ниже."
+                wideScreenNow ->
+                    "Переносит плеер (сверху) и навигацию (снизу) в вертикальную боковую панель вдоль левой или правой рамки экрана."
+                else ->
+                    "Применяется автоматически на широком экране (внешнем экране широких фолдов или в разложенном виде). На узком экране используется стандартная нижняя панель."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                Triple("bottom", "Снизу", Icons.Outlined.BorderBottom),
+                Triple("left", "Слева", Icons.Outlined.BorderLeft),
+                Triple("right", "Справа", Icons.Outlined.BorderRight),
+            ).forEach { (id, title, icon) ->
+                FilterChip(
+                    selected = placement == id,
+                    onClick = { onSelect(id) },
+                    label = { Text(title) },
+                    leadingIcon = { Icon(icon, null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                )
+            }
+        }
+        if (showInnerScreenToggle) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .35f))
+            Box(Modifier.testTag("dock-inner-screen-switch")) {
+                SettingSwitch(
+                    title = "Боковая панель на внутреннем экране",
+                    description = if (dockOnInnerScreen)
+                        "Включено: при раскрытии устройства используется выбранное боковое расположение панели."
+                    else
+                        "Выключено: на внутреннем экране всегда отображается стандартная нижняя панель.",
+                    checked = dockOnInnerScreen,
+                    onChange = onInnerScreenChange,
+                )
+            }
+        }
     }
 }
 

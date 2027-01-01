@@ -8,6 +8,7 @@ data class UserProfile(val name: String = "Моя музыка", val bio: String
 /** Bounded, local-only personalisation. It is deliberately excluded from library exports. */
 object PreferenceValues {
     val accents = listOf("cyan", "blue", "violet", "mint", "system")
+    val dockPlacements = listOf("bottom", "left", "right")
 
     /** The bounds of the model. The UI must not offer a value outside them. */
     const val MAX_NAME = 40

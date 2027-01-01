@@ -87,7 +87,7 @@ private fun FlowHeading(title:String,action:String?,onAction:()->Unit) {
 @Composable
 fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
-    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(0.dp)) {
+    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp+LocalDockBottomPadding.current),verticalArrangement=Arrangement.spacedBy(0.dp)) {
         item(key="return-label") {Text("Снова к любимому",fontSize=13.sp,fontWeight=FontWeight.SemiBold,
             color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=1.dp,bottom=14.dp))}
         item(key="hero") {LiquidSwap(state.hero,label="home-feature",contentKey={it?.id}) { track -> LiquidHomeHero(track,actions,cover) }}
@@ -267,7 +267,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
     header:(@Composable ()->Unit)?=null,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     val columns=if(!state.grid || LocalDensity.current.fontScale>=1.6f)1 else 2
-    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),
+    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp+LocalDockBottomPadding.current),
         horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
         if (header != null) item(key="setup",span={GridItemSpan(maxLineSpan)}) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { header() }
@@ -300,7 +300,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
 fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistActions,modifier:Modifier=Modifier,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)},
     trackRow:(@Composable (Track,Int)->Unit)?=null) {
-    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp)) {
+    LazyColumn(modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp+LocalDockBottomPadding.current)) {
         item(key="top") {Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically) {
             IconButton(actions.back,Modifier.size(48.dp)){Icon(LiquidIcons.Back,"Все плейлисты")};Spacer(Modifier.weight(1f))
             Text(if(state.smart)"Умный плейлист" else "Плейлист",fontSize=14.sp,fontWeight=FontWeight.SemiBold);Spacer(Modifier.weight(1f))

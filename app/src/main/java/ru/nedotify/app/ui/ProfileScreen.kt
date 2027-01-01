@@ -41,7 +41,7 @@ fun ProfileScreen(model:ProfileViewModel,library:LibraryViewModel,downloadsModel
     var editing by rememberSaveable {mutableStateOf(false)}
     var historyLimit by rememberSaveable(period) {mutableIntStateOf(10)}
     val report=state.report
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=20.dp,top=12.dp,end=20.dp,bottom=12.dp+LocalDockBottomPadding.current),verticalArrangement=Arrangement.spacedBy(18.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(top=4.dp,bottom=6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Box(Modifier.size(132.dp),contentAlignment=Alignment.Center) {

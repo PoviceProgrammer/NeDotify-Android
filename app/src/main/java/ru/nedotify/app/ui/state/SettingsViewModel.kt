@@ -20,6 +20,9 @@ class SettingsViewModel(application:Application,savedState:SavedStateHandle):Fea
     fun mode(mode:String)=task {repository.preferences.mode(mode)}
     fun glass(value:Boolean)=task {repository.preferences.glass(value)}
     fun reduceMotion(value:Boolean)=task {repository.preferences.reduceMotion(value)}
+    fun dockPlacement(value:String)=task {repository.preferences.dockPlacement(value)}
+    fun dockOnInnerScreen(value:Boolean)=task {repository.preferences.dockOnInnerScreen(value)}
+    fun miniPlayerScrub(value:Boolean)=task {repository.preferences.miniPlayerScrub(value)}
     fun updateAudio(transform:(AudioSettings)->AudioSettings)=task {repository.audioSettings.update(transform)}
     fun accent(value:String,systemDark:Boolean)=task {repository.preferences.accent(value,systemDark)}
     fun background(value:Boolean)=task {repository.preferences.background(value)}

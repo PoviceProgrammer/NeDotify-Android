@@ -57,7 +57,13 @@ internal fun WelcomeWizardScreen(
         val colors = MaterialTheme.colorScheme
         val backdrop = remember { HazeState() }
         Surface(Modifier.fillMaxSize(), color = colors.background) {
-            Box {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val screenCapabilities = rememberDeviceScreenCapabilities(maxWidth.value.toInt(), maxHeight.value.toInt())
+                val preferredDock = DockPlacement.fromId(draft.appearance.dockPlacement)
+                val showDockSetting = shouldShowDockSetting(screenCapabilities, preferredDock, draft.appearance.dockOnInnerScreen)
+                val showInnerScreenToggle = shouldShowInnerScreenDockSetting(screenCapabilities, draft.appearance.dockOnInnerScreen)
+                val screenRole = currentDisplayScreenRole(screenCapabilities)
+                val wideScreenNow = isWideScreenForDock(screenCapabilities)
                 if (draft.appearance.background) Box(Modifier.matchParentSize().hazeSource(backdrop)
                     .background(Brush.verticalGradient(
                         listOf(colors.primaryContainer.copy(alpha = .5f), colors.background))))
@@ -77,7 +83,14 @@ internal fun WelcomeWizardScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 when (step) {
                                     0 -> WelcomeIntro(draft.name, model::name)
-                                    1 -> WelcomeAppearance(draft.appearance, model)
+                                    1 -> WelcomeAppearance(
+                                        appearance = draft.appearance,
+                                        model = model,
+                                        showDockSetting = showDockSetting,
+                                        wideScreenNow = wideScreenNow,
+                                        showInnerScreenToggle = showInnerScreenToggle,
+                                        screenRole = screenRole,
+                                    )
                                     2 -> WelcomeEffects(draft.appearance, model)
                                     3 -> WelcomeAccess(permissions, draft.scan, model::scan)
                                     ARTIST_WELCOME_STEP -> {
@@ -140,7 +153,14 @@ private fun WelcomeIntro(name: String, onName: (String) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WelcomeAppearance(appearance: Appearance, model: WelcomeViewModel) {
+private fun WelcomeAppearance(
+    appearance: Appearance,
+    model: WelcomeViewModel,
+    showDockSetting: Boolean = false,
+    wideScreenNow: Boolean = false,
+    showInnerScreenToggle: Boolean = false,
+    screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE,
+) {
     PageTitle("Внешний вид", "Выберите тему и цвет акцента.")
     val systemDark = isSystemInDarkTheme()
     val modes = listOf("artwork" to "Обложка", "material" to "Material You", "dark" to "Тёмная", "light" to "Светлая")
@@ -180,6 +200,17 @@ private fun WelcomeAppearance(appearance: Appearance, model: WelcomeViewModel) {
                     }
                 }, label = { Text(title) })
             }
+    }
+    if (showDockSetting) {
+        DockPlacementControls(
+            placement = appearance.dockPlacement,
+            wideScreenNow = wideScreenNow,
+            onSelect = { placement -> model.appearance { it.copy(dockPlacement = placement) } },
+            dockOnInnerScreen = appearance.dockOnInnerScreen,
+            showInnerScreenToggle = showInnerScreenToggle,
+            screenRole = screenRole,
+            onInnerScreenChange = { enabled -> model.appearance { it.copy(dockOnInnerScreen = enabled) } },
+        )
     }
 }
 

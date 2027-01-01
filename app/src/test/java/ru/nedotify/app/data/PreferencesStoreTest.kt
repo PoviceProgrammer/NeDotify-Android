@@ -105,20 +105,81 @@ class PreferencesStoreTest {
             assertEquals(false, store.data.first()[booleanPreferencesKey("welcome_done_v1")])
             assertEquals(WelcomeGateState.SHOW_WIZARD, prefs.resolveWelcomeGate { error("Already decided") })
 
-            prefs.applyWelcomeSetup(Appearance(mode = "light", accent = "mint", reduceMotion = true),
-                "Ника", listOf("9mice", "9MICE", "  Radiohead  ", "KINO"), true, "staged-playlist")
+            prefs.applyWelcomeSetup(
+                Appearance(
+                    mode = "light",
+                    accent = "mint",
+                    reduceMotion = true,
+                    dockPlacement = "right",
+                    dockOnInnerScreen = false,
+                    miniPlayerScrub = false,
+                ),
+                "Ника",
+                listOf("9mice", "9MICE", "  Radiohead  ", "KINO"),
+                true,
+                "staged-playlist",
+            )
 
             val saved = store.data.first()
             assertEquals(true, saved[booleanPreferencesKey("welcome_done_v1")])
             assertEquals("light", saved[stringPreferencesKey("mode")])
             assertEquals("Ника", saved[stringPreferencesKey("profile_name_v1")])
             assertEquals(true, saved[booleanPreferencesKey("reduce_motion_v1")])
+            assertEquals("right", saved[stringPreferencesKey("dock_placement_v1")])
+            assertEquals(false, saved[booleanPreferencesKey("dock_on_inner_screen_v1")])
+            assertEquals(false, saved[booleanPreferencesKey("mini_player_scrub_v1")])
             assertEquals(listOf("9mice", "Radiohead", "KINO"), prefs.favoriteArtists.first())
             val pending = prefs.pendingWelcomeWork()
             assertNotNull(pending.first)
             assertEquals("staged-playlist", pending.second)
             assertEquals(WelcomeGateState.SHOW_APP, prefs.resolveWelcomeGate { error("Already completed") })
         } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun dockPlacementDefaultsPersistsAndFallsBackSafely() = runBlocking {
+        val settingsFile = File(folder.root, "dock.preferences_pb")
+        val queueFile = File(folder.root, "dock-queue.preferences_pb")
+        val (first, firstJob) = scope()
+        try {
+            val prefs = Preferences(diskStore(settingsFile, first), diskStore(queueFile, first, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), first)
+            assertEquals("bottom", prefs.appearance.first().dockPlacement)
+            assertTrue(prefs.appearance.first().dockOnInnerScreen)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+            prefs.miniPlayerScrub(false)
+            assertFalse(prefs.appearance.first().miniPlayerScrub)
+            prefs.miniPlayerScrub(true)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+            prefs.dockPlacement("right")
+            assertEquals("right", prefs.appearance.first().dockPlacement)
+            prefs.dockPlacement("left")
+            assertEquals("left", prefs.appearance.first().dockPlacement)
+            prefs.dockOnInnerScreen(false)
+            assertFalse(prefs.appearance.first().dockOnInnerScreen)
+            val rejected = runCatching { prefs.dockPlacement("top") }.isFailure
+            assertTrue(rejected)
+            assertEquals("left", prefs.appearance.first().dockPlacement)
+        } finally { firstJob.cancelAndJoin() }
+        val (second, secondJob) = scope()
+        try {
+            val store = diskStore(settingsFile, second)
+            val prefs = Preferences(store, diskStore(queueFile, second, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), second)
+            assertEquals("left", prefs.appearance.first().dockPlacement)
+            assertFalse(prefs.appearance.first().dockOnInnerScreen)
+            prefs.dockOnInnerScreen(true)
+            assertTrue(prefs.appearance.first().dockOnInnerScreen)
+            store.edit { it[stringPreferencesKey("dock_placement_v1")] = "invalid" }
+        } finally { secondJob.cancelAndJoin() }
+        val (third, thirdJob) = scope()
+        try {
+            val prefs = Preferences(diskStore(settingsFile, third), diskStore(queueFile, third, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), third)
+            assertEquals("bottom", prefs.appearance.first().dockPlacement)
+            assertTrue(prefs.appearance.first().dockOnInnerScreen)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+            prefs.miniPlayerScrub(false)
+            assertFalse(prefs.appearance.first().miniPlayerScrub)
+            prefs.miniPlayerScrub(true)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+        } finally { thirdJob.cancelAndJoin() }
     }
 
     @Test fun welcomeMigrationKeepsSettingsQueueAndLibraryForExistingInstalls() = runBlocking {

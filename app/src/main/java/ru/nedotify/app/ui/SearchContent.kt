@@ -77,7 +77,7 @@ fun LiquidSearchContent(
         LazyColumn(
             Modifier.fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 24.dp + LocalDockBottomPadding.current),
         ) {
             if (state.offline) item(key = "offline") {
                 Text("Офлайн · музыка на устройстве", style = MaterialTheme.typography.bodySmall,

@@ -114,8 +114,15 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
             SharedTransitionLayout(Modifier.fillMaxSize()) {
                 val playerMotion = this
                 BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val screenCapabilities = rememberDeviceScreenCapabilities(maxWidth.value.toInt(), maxHeight.value.toInt())
+                    val preferredDock = DockPlacement.fromId(appearance.dockPlacement)
+                    val activeDock = effectiveDockPlacement(preferredDock, screenCapabilities, appearance.dockOnInnerScreen)
+                    val showDockSetting = shouldShowDockSetting(screenCapabilities, preferredDock, appearance.dockOnInnerScreen)
+                    val showInnerScreenToggle = shouldShowInnerScreenDockSetting(screenCapabilities, appearance.dockOnInnerScreen)
+                    val screenRole = currentDisplayScreenRole(screenCapabilities)
+                    val wideScreenNow = isWideScreenForDock(screenCapabilities)
                     val libraryOverview=destination.page==AppPage.LIBRARY && destination.filter.isBlank()
-                    val supportsPlayerPane=!libraryOverview && maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp
+                    val supportsPlayerPane=activeDock==DockPlacement.BOTTOM && !libraryOverview && maxWidth>=DesignTokens.Layout.paneBreakpoint.dp && maxHeight>=480.dp
                     val playerPane=supportsPlayerPane && widePlayerVisible
                     val playerOverlay=navigation.playerOpen && !playerPane
                     LaunchedEffect(playerPane,navigation.playerOpen) {
@@ -143,6 +150,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         showProfile=destination.page !in setOf(AppPage.PROFILE,AppPage.SETTINGS),
                         onPlayer=if(!widePlayerVisible && supportsPlayerPane)onOpenPlayer else null,
                         onSettings=if(destination.page!=AppPage.SETTINGS){{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}}else null,
+                        dockPlacement=activeDock,
                         showHeader=destination.page!=AppPage.COLLECTION,
                         canGoBack=librarySection || destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS,AppPage.ARTIST,AppPage.ALBUM,AppPage.SEARCH_RESULTS),onBack=::goBack,
                         onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={
@@ -150,7 +158,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                             else navigate(navigation.openTabRoot(it))
                         },
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
-                        miniPlayer={MiniPlayerHost(playback,library,onOpenPlayer,visible=!playerPane && !playerOverlay,sharedMotion=playerMotion)},
+                        miniPlayer={MiniPlayerHost(playback,library,onOpenPlayer,visible=!playerPane && !playerOverlay,scrubEnabled=appearance.miniPlayerScrub,sharedMotion=playerMotion)},
                         snackbar={if(!navigation.playerOpen)SnackbarHost(snack)}) {
                         Row(Modifier.fillMaxSize()) {
                             LiquidSwap(destination,Modifier.weight(1f).fillMaxHeight(),label="app-page",
@@ -190,7 +198,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                                     OutlinedButton(openLinkImport, Modifier.fillMaxWidth()) { Text("Импорт по ссылке") }
                                                 })
                                         AppPage.PROFILE->ProfileScreen(profile,library,downloads,playback,openLibrary,{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))})
-                                        AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop,onReopenWelcome,openLinkImport)
+                                        AppPage.SETTINGS->SettingsScreen(settings,connections,transfers,downloads,search,onImport,onScan,onExportBackup,onImportBackup,backupPickerOpen,onImportDesktop,onReopenWelcome,openLinkImport,showDockSetting=showDockSetting,wideScreenNow=wideScreenNow,showInnerScreenToggle=showInnerScreenToggle,screenRole=screenRole)
                                     }
                                 }
                             }
@@ -263,7 +271,7 @@ internal fun RootNavigation(selected:RootTab,rail:Boolean,onSelect:(RootTab)->Un
 }
 
 @Composable
-private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,onOpen:()->Unit,visible:Boolean,sharedMotion:SharedTransitionScope) {
+private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,onOpen:()->Unit,visible:Boolean,scrubEnabled:Boolean,sharedMotion:SharedTransitionScope) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val tracks by library.tracks.collectAsStateWithLifecycle()
     val active=remember(tracks,now.id) {tracks.firstOrNull {it.id==now.id}}
@@ -272,7 +280,7 @@ private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,
     AnimatedVisibility(visible && now.id.isNotBlank(), enter=expandVertically(tween(350,easing=LiquidEase))+fadeIn(tween(225)),
         exit=shrinkVertically(tween(260,easing=LiquidEase))+fadeOut(tween(155))) {
         CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion,this)) {
-            MiniPlayer(playback,if(now.id.isBlank())lastTrack else now,active?.favorite==true,onOpen,playback::toggle,{active?.let(library::favorite)})
+            MiniPlayer(playback,if(now.id.isBlank())lastTrack else now,active?.favorite==true,onOpen,playback::toggle,{active?.let(library::favorite)},scrubEnabled=scrubEnabled)
         }
     }
 }

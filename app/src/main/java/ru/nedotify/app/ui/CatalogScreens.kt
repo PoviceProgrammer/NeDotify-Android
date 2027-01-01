@@ -98,7 +98,7 @@ internal fun ArtistScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = albumColumns(maxWidth)
         LazyColumn(
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + LocalDockBottomPadding.current),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "search") { CatalogSearchLink(onSearch) }
@@ -155,7 +155,7 @@ internal fun AlbumScreen(
 ) {
     val load = rememberCatalogLoad(key) { model.album(key) }
     val page = load.data
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "search") { CatalogSearchLink(onSearch) }
         if (page == null) item(key = "loading") { CatalogStatus(load, "Не удалось открыть альбом") }

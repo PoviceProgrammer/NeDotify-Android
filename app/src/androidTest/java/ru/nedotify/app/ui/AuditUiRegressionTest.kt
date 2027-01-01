@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -97,6 +98,159 @@ class AuditUiRegressionTest {
         compose.runOnIdle { assertEquals(RootTab.HOME, tab) }
         compose.onNodeWithText("Поиск").assertIsDisplayed()
         compose.onNodeWithText("Библиотека").assertIsDisplayed()
+    }
+
+    @Test fun rightCornerDockCombinesMiniPlayerAboveNavigationInRightHalf() {
+        var tab = RootTab.LIBRARY
+        content {
+            Box(Modifier.requiredSize(720.dp, 800.dp).testTag("dock-root")) {
+                LiquidAppChrome(tab, onTab = { tab = it }, dockPlacement = DockPlacement.RIGHT,
+                    miniPlayer = { MiniPlayerBar(LiquidNativeFixtures.now(), LiquidNativeFixtures.positionMs, false, {}, {}, {}, artworkPainter = LiquidNativeFixtures.painter()) }) {}
+            }
+        }
+        val root = compose.onNodeWithTag("dock-root", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dock = compose.onNodeWithTag("liquid-corner-dock", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Right rail (${dock.height}) should span most of root height (${root.height})", dock.height > root.height * 0.7f)
+        assertTrue("Right rail (${dock.width}) should stay slim (< 25% of ${root.width})", dock.width < root.width * 0.25f)
+        assertTrue("Right rail (${dock.left}) should sit on right edge (${root.width * 0.75f})", dock.left > root.width * 0.75f)
+        assertTrue("MiniPlayer (${mini.bottom}) should sit above navigation (${nav.top}) inside side rail", mini.bottom <= nav.top)
+        compose.onNodeWithContentDescription("Главная").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(RootTab.HOME, tab) }
+    }
+
+    @Test fun leftCornerDockCombinesMiniPlayerAboveNavigationInLeftHalf() {
+        content {
+            Box(Modifier.requiredSize(720.dp, 800.dp).testTag("dock-root")) {
+                LiquidAppChrome(RootTab.HOME, onTab = {}, dockPlacement = DockPlacement.LEFT,
+                    miniPlayer = { MiniPlayerBar(LiquidNativeFixtures.now(), LiquidNativeFixtures.positionMs, false, {}, {}, {}, artworkPainter = LiquidNativeFixtures.painter()) }) {}
+            }
+        }
+        val root = compose.onNodeWithTag("dock-root", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dock = compose.onNodeWithTag("liquid-corner-dock", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Left rail (${dock.height}) should span most of root height (${root.height})", dock.height > root.height * 0.7f)
+        assertTrue("Left rail (${dock.width}) should stay slim (< 25% of ${root.width})", dock.width < root.width * 0.25f)
+        assertTrue("Left rail (${dock.right}) should sit on left edge (${root.width * 0.25f})", dock.right < root.width * 0.25f)
+        assertTrue("MiniPlayer (${mini.bottom}) should sit above navigation (${nav.top}) inside side rail", mini.bottom <= nav.top)
+    }
+
+    @Test fun dockPlacementControlsShowNarrowNoticeAndInvokeSelection() {
+        val selected = mutableListOf<String>()
+        content {
+            DockPlacementControls(placement = "bottom", wideScreenNow = false, onSelect = { selected += it })
+        }
+        compose.onNodeWithText("Применяется автоматически", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Слева").performClick()
+        compose.onNodeWithText("Справа").performClick()
+        compose.onNodeWithText("Снизу").performClick()
+        compose.runOnIdle { assertEquals(listOf("left", "right", "bottom"), selected) }
+    }
+
+    @Test fun dockPlacementControlsExposeAndToggleInnerScreenSetting() {
+        var innerEnabled = true
+        content {
+            DockPlacementControls(
+                placement = "right",
+                wideScreenNow = true,
+                onSelect = {},
+                dockOnInnerScreen = innerEnabled,
+                showInnerScreenToggle = true,
+                screenRole = DisplayScreenRole.INNER,
+                onInnerScreenChange = { innerEnabled = it },
+            )
+        }
+        compose.onNodeWithText("Боковая панель на внутреннем экране").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(false, innerEnabled) }
+    }
+
+    @Test fun wideFoldOuterViewportRendersRightCornerDockWithoutClipping() {
+        content {
+            Box(Modifier.requiredSize(460.dp, 780.dp).testTag("outer-fold-root")) {
+                LiquidAppChrome(RootTab.HOME, onTab = {}, dockPlacement = DockPlacement.RIGHT,
+                    miniPlayer = { MiniPlayerBar(LiquidNativeFixtures.now(), LiquidNativeFixtures.positionMs, false, {}, {}, {}, artworkPainter = LiquidNativeFixtures.painter()) }) {}
+            }
+        }
+        val root = compose.onNodeWithTag("outer-fold-root", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dock = compose.onNodeWithTag("liquid-corner-dock", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Dock (${dock.left}..${dock.right}) must fit within outer root (0..${root.width})", dock.left >= 0f && dock.right <= root.width)
+        assertTrue("Outer rail (${dock.height}) should span most of root height (${root.height})", dock.height > root.height * 0.7f)
+        assertTrue("Outer rail (${dock.width}) should stay slim (< 25% of ${root.width})", dock.width < root.width * 0.25f)
+        assertTrue("MiniPlayer (${mini.bottom}) should sit above navigation (${nav.top})", mini.bottom <= nav.top)
+    }
+
+    @Test fun verticalMiniPlayerScrubRequiresHoldAndRespectsDisabledSetting() {
+        val seeks = mutableListOf<Long>()
+        val duration = 200_000L
+        content {
+            Box(Modifier.requiredSize(74.dp, 320.dp)) {
+                CompositionLocalProvider(LocalVerticalMiniPlayer provides true) {
+                    MiniPlayerBar(
+                        now = LiquidNativeFixtures.now().copy(duration = duration),
+                        position = 20_000L,
+                        favorite = false,
+                        onOpen = {},
+                        onToggle = {},
+                        onLike = {},
+                        artworkPainter = LiquidNativeFixtures.painter(),
+                        scrubEnabled = true,
+                        onSeek = { seeks += it },
+                    )
+                }
+            }
+        }
+        val zone = compose.onNodeWithTag("liquid-mini-scrub-zone", useUnmergedTree = true).assertIsDisplayed()
+        // Immediate swipe without 500ms hold must NOT seek
+        zone.performTouchInput {
+            down(center)
+            moveTo(bottomCenter)
+            up()
+        }
+        compose.runOnIdle { assertTrue("Immediate swipe should not seek: $seeks", seeks.isEmpty()) }
+
+        // Holding >= 500ms and dragging MUST seek once on release
+        zone.performTouchInput {
+            down(center)
+            advanceEventTime(550L)
+            moveTo(androidx.compose.ui.geometry.Offset(centerX, height * 0.75f))
+            up()
+        }
+        compose.runOnIdle {
+            assertEquals(1, seeks.size)
+            assertTrue("Expected seek near 75% of $duration, got ${seeks.first()}", seeks.first() in 120_000L..180_000L)
+        }
+    }
+
+    @Test fun verticalMiniPlayerScrubDoesNothingWhenDisabled() {
+        val seeks = mutableListOf<Long>()
+        content {
+            Box(Modifier.requiredSize(74.dp, 320.dp)) {
+                CompositionLocalProvider(LocalVerticalMiniPlayer provides true) {
+                    MiniPlayerBar(
+                        now = LiquidNativeFixtures.now().copy(duration = 200_000L),
+                        position = 20_000L,
+                        favorite = false,
+                        onOpen = {},
+                        onToggle = {},
+                        onLike = {},
+                        artworkPainter = LiquidNativeFixtures.painter(),
+                        scrubEnabled = false,
+                        onSeek = { seeks += it },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("liquid-mini-scrub-zone", useUnmergedTree = true).performTouchInput {
+            down(center)
+            advanceEventTime(600L)
+            moveTo(bottomCenter)
+            up()
+        }
+        compose.runOnIdle { assertTrue("Disabled scrub must not seek: $seeks", seeks.isEmpty()) }
     }
 
     private fun content(body:@androidx.compose.runtime.Composable ()->Unit) {

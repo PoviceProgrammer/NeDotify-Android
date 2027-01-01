@@ -1,4 +1,4 @@
-﻿# Android: проверка исходников — 2026-11-11
+﻿# Android: проверка исходников — 2027-01-01
 
 _Сгенерировано `tools/update-review.ps1` из реальных результатов
 прогона. Правка вручную этого файла невозможна: числа должны совпадать с
@@ -19,24 +19,25 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
   `app/build/reports/source-gate/run.json`. Изменение дерева во время или после
   запуска делает доказательство непригодным для этого отчёта.
 
-- **JVM: 688 тестов, 0 failures, 0 errors, 0 skipped**
-  (92 файлов JUnit XML).
+- **JVM: 717 тестов, 0 failures, 0 errors, 0 skipped**
+  (97 файлов JUnit XML).
   * Пропущенных тестов **нет**: сетевой `LiveProviderProbeTest` не «пропущен»,
     а **исключён** из прогона (`app/build.gradle`, `tasks.withType(Test)`,
     `exclude '**/LiveProviderProbeTest*'`). Он запускается только с
     `-PliveProviderProbes=true`.
-- **Lint: 0 errors, 10 warnings, 0 hints.**
+- **Lint: 0 errors, 12 warnings, 0 hints.**
   Разбивка по идентификаторам (из
   `app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt`):
 
   | Issue | Count |
   |---|---|
 | ExportedService | 1 |
+| InlinedApi | 1 |
 | ModifierFactoryExtensionFunction | 1 |
 | ModifierParameter | 1 |
 | ObsoleteSdkInt | 4 |
 | UseKtx | 1 |
-| UseOfNonLambdaOffsetOverload | 2 |
+| UseOfNonLambdaOffsetOverload | 3 |
 
   Подавлены только две вещи, и обе поименно:
   * **PropertyEscape** — для одного машинно-локального файла
@@ -49,12 +50,12 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
     версиях вынесен в отдельную, **не блокирующую** задачу
     `:reportNewerVersions`.
   Все остальные проверки включены, и lint останавливает сборку на ошибке.
-- **117 инструментальных тестов скомпилированы, НЕ выполнены**
-  (30 файлов в `app/src/androidTest`). Instrumentation не запускался
+- **126 инструментальных тестов скомпилированы, НЕ выполнены**
+  (31 файлов в `app/src/androidTest`). Instrumentation не запускался
   ни на устройстве, ни на эмуляторе.
 - **Свежесть.** Все числа взяты из прогона, который **новее** самого свежего
-  исходника дерева (`app/src/androidTest/java/ru/nedotify/app/ui/Media3LiquidMirrorTest.kt`).
-- **Снимок исходников**: файлов в манифесте — 381; расхождений —
+  исходника дерева (`app/src/main/java/ru/nedotify/app/ui/MiniPlayer.kt`).
+- **Снимок исходников**: файлов в манифесте — 434; расхождений —
   новых 0, изменённых 0, удалённых 0, не перечисленных 0.
 
 ## Ограничения

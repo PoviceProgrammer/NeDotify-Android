@@ -103,7 +103,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
             LiquidLibraryContent(LiquidLibraryState(ordered,if(sort=="title")"По названию" else "Недавно созданные",grid),
                 LiquidLibraryActions(onOpenPlaylist,onCreate,{sortMenu=true},{grid=!grid},{contextPlaylist=it}), header = playlistHeader)
         }
-        else->LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        else->LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom=24.dp+LocalDockBottomPadding.current),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(filter=="downloads") {
                 item(key="download-heading") {
                     BrowseHeading("Загрузки",if(ready.isEmpty())null else "Слушать всё"){ready.firstOrNull()?.let {playback.play(it,ready)}}

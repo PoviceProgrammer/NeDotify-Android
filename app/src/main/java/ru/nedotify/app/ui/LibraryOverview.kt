@@ -50,7 +50,7 @@ internal fun LibraryOverview(onSection: (String) -> Unit, header: @Composable ()
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val columns = if (maxWidth < 290.dp || LocalDensity.current.fontScale >= 1.6f) 1 else 2
         Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, top = 34.dp, bottom = 24.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 34.dp, bottom = 24.dp + LocalDockBottomPadding.current),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             header()
             LibraryCategory.entries.dropLast(1).chunked(columns).forEach { row ->

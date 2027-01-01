@@ -95,6 +95,9 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                     background = it.getBoolean("background"),
                     lyricsAutoScroll = it.getBoolean("lyrics"),
                     reduceMotion = it.getBoolean("motion"),
+                    dockPlacement = it.getString("dock_placement") ?: initial.appearance.dockPlacement,
+                    dockOnInnerScreen = it.getBoolean("dock_on_inner", initial.appearance.dockOnInnerScreen),
+                    miniPlayerScrub = it.getBoolean("mini_scrub", initial.appearance.miniPlayerScrub),
                 ),
             )
         } ?: initial
@@ -115,6 +118,9 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
             putBoolean("background", draft.appearance.background)
             putBoolean("lyrics", draft.appearance.lyricsAutoScroll)
             putBoolean("motion", draft.appearance.reduceMotion)
+            putString("dock_placement", draft.appearance.dockPlacement)
+            putBoolean("dock_on_inner", draft.appearance.dockOnInnerScreen)
+            putBoolean("mini_scrub", draft.appearance.miniPlayerScrub)
             putStringArrayList("artists", ArrayList(draft.artists))
             putBoolean("scan", draft.scan)
             putString("link", draft.link)
