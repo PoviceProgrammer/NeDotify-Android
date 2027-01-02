@@ -1,0 +1,342 @@
+package ru.nedotify.app.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import ru.nedotify.app.R
+import ru.nedotify.app.ui.style.brandedShimmer
+import ru.nedotify.app.ui.tokens.DesignTokens
+
+internal enum class StartupRevealPhase {
+    SPLASH,
+    SKELETON,
+    REVEALING,
+    CONTENT,
+}
+
+internal val LocalStartupRevealPhase = staticCompositionLocalOf { StartupRevealPhase.CONTENT }
+internal val LocalStartupContentAlpha = staticCompositionLocalOf<State<Float>?> { null }
+
+internal val SplashEaseOut = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
+
+internal const val SPLASH_LETTER_WIDTH_FRACTION = 0.22f
+internal const val SPLASH_LETTER_ASPECT_HEIGHT_OVER_WIDTH = 386f / 306f
+internal const val SPLASH_SLIDE_FRACTION_OF_LETTER = 0.13f
+internal const val SPLASH_PART_DURATION_MS = 260
+internal const val SPLASH_DELAY_TOP_MS = 0L
+internal const val SPLASH_DELAY_MIDDLE_MS = 80L
+internal const val SPLASH_DELAY_BOTTOM_MS = 160L
+internal const val SPLASH_HOLD_MS = 600L
+internal const val SPLASH_SKELETON_MIN_MS = 140L
+internal const val SPLASH_CONTENT_REVEAL_MS = 200
+
+/**
+ * Cold-start splash screen: pure black background, centered white 3-part S ribbon (~22% screen width).
+ * Top, middle, and bottom parts stagger in at 0 / 80 / 160 ms with alpha 0->1 and left slide 13% of letter width
+ * over 260 ms ease-out, then hold for 600 ms while app data loads in parallel.
+ */
+@Composable
+internal fun StartupSplashOverlay(
+    dataReady: Boolean,
+    onAnimationSettled: () -> Unit = {},
+    onFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val topProgress = remember { Animatable(0f) }
+    val middleProgress = remember { Animatable(0f) }
+    val bottomProgress = remember { Animatable(0f) }
+    var animationCompleted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val spec = tween<Float>(durationMillis = SPLASH_PART_DURATION_MS, easing = SplashEaseOut)
+        val topJob = async {
+            if (SPLASH_DELAY_TOP_MS > 0L) delay(SPLASH_DELAY_TOP_MS)
+            topProgress.animateTo(1f, spec)
+        }
+        val middleJob = async {
+            delay(SPLASH_DELAY_MIDDLE_MS)
+            middleProgress.animateTo(1f, spec)
+        }
+        val bottomJob = async {
+            delay(SPLASH_DELAY_BOTTOM_MS)
+            bottomProgress.animateTo(1f, spec)
+        }
+        awaitAll(topJob, middleJob, bottomJob)
+        onAnimationSettled()
+        delay(SPLASH_HOLD_MS)
+        animationCompleted = true
+    }
+
+    LaunchedEffect(animationCompleted, dataReady) {
+        if (animationCompleted && dataReady) {
+            onFinished()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent() }
+            }
+            .testTag("cold-start-splash"),
+        contentAlignment = Alignment.Center,
+    ) {
+        val letterWidth = maxWidth * SPLASH_LETTER_WIDTH_FRACTION
+        val letterHeight = letterWidth * SPLASH_LETTER_ASPECT_HEIGHT_OVER_WIDTH
+        val slidePx = with(LocalDensity.current) { (letterWidth * SPLASH_SLIDE_FRACTION_OF_LETTER).toPx() }
+
+        Box(
+            modifier = Modifier
+                .size(letterWidth, letterHeight)
+                .testTag("cold-start-splash-logo"),
+        ) {
+            SplashLogoPart(
+                resId = R.drawable.ic_splash_logo_top,
+                progress = topProgress.asState(),
+                slidePx = slidePx,
+                tag = "splash-part-top",
+            )
+            SplashLogoPart(
+                resId = R.drawable.ic_splash_logo_middle,
+                progress = middleProgress.asState(),
+                slidePx = slidePx,
+                tag = "splash-part-middle",
+            )
+            SplashLogoPart(
+                resId = R.drawable.ic_splash_logo_bottom,
+                progress = bottomProgress.asState(),
+                slidePx = slidePx,
+                tag = "splash-part-bottom",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SplashLogoPart(
+    resId: Int,
+    progress: State<Float>,
+    slidePx: Float,
+    tag: String,
+) {
+    Image(
+        painter = painterResource(resId),
+        contentDescription = null,
+        contentScale = ContentScale.FillBounds,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = progress.value.coerceIn(0f, 1f)
+                alpha = p
+                translationX = -slidePx * (1f - p)
+            }
+            .testTag(tag),
+    )
+}
+
+/**
+ * Full-screen skeleton placeholder overlay shown on the Home screen immediately after the cold splash
+ * while real content fades in over 200 ms. Matches BrandedHomeContent geometry to avoid layout shift.
+ */
+@Composable
+internal fun HomeStartupSkeletonOverlay(
+    gutter: Dp,
+    columns: Int,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    alpha: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MaterialTheme.colorScheme
+    val cardColor = palette.surfaceContainerHigh.copy(alpha = 0.72f)
+    val subtleColor = palette.surfaceContainerHighest.copy(alpha = 0.48f)
+    val cardShape = RoundedCornerShape(DesignTokens.Radius.medium.dp)
+    val shimmer = Modifier.brandedShimmer()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer { this.alpha = alpha().coerceIn(0f, 1f) }
+            .background(palette.background)
+            .padding(top = topPadding, bottom = bottomPadding)
+            .testTag("home-startup-skeleton"),
+    ) {
+        // My Wave centerpiece placeholder matching real BrandedHomeContent geometry
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = gutter, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(cardColor)
+                    .then(shimmer),
+            )
+            Spacer(Modifier.height(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .width(156.dp)
+                            .height(24.dp)
+                            .clip(CircleShape)
+                            .background(cardColor)
+                            .then(shimmer),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.90f)
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(subtleColor)
+                            .then(shimmer),
+                    )
+                    Box(
+                        Modifier
+                            .width(84.dp)
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(subtleColor)
+                            .then(shimmer),
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(cardColor)
+                        .then(shimmer),
+                )
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(cardColor)
+                        .then(shimmer),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // "Быстрый доступ" heading + 2x2 grid placeholder
+        Box(
+            Modifier
+                .padding(horizontal = gutter)
+                .width(188.dp)
+                .height(22.dp)
+                .clip(CircleShape)
+                .background(cardColor)
+                .then(shimmer),
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = gutter, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val rows = if (columns == 1) 4 else 2
+            repeat(rows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    repeat(columns) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(68.dp)
+                                .clip(cardShape)
+                                .background(cardColor)
+                                .then(shimmer),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        // "Для тебя" section placeholder
+        Box(
+            Modifier
+                .padding(horizontal = gutter)
+                .width(116.dp)
+                .height(22.dp)
+                .clip(CircleShape)
+                .background(cardColor)
+                .then(shimmer),
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = gutter),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            repeat(2) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(180.dp)
+                        .clip(cardShape)
+                        .background(cardColor)
+                        .then(shimmer),
+                )
+            }
+        }
+    }
+}

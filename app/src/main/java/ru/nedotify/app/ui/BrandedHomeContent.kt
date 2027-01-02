@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -133,6 +134,10 @@ internal fun BrandedHomeContent(
         glassStyle.tier != "none" && !LocalPowerSave.current && contentVisible
     val fallbackHaze = remember { HazeState() }
 
+    val revealPhase = LocalStartupRevealPhase.current
+    val startupContentAlpha = LocalStartupContentAlpha.current
+    val showingStartupSkeleton = revealPhase != StartupRevealPhase.CONTENT
+
     BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
         val contentWidth = (maxWidth - gutter * 2).coerceAtLeast(0.dp)
         val columns = if (contentWidth < 272.dp || density.fontScale >= 1.45f) 1 else 2
@@ -140,6 +145,11 @@ internal fun BrandedHomeContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (showingStartupSkeleton && startupContentAlpha != null) {
+                        Modifier.graphicsLayer { alpha = startupContentAlpha.value }
+                    } else Modifier,
+                )
                 .then(if (headerBlurEnabled) Modifier.hazeSource(fallbackHaze) else Modifier)
                 .testTag("branded-home"),
             state = listState,
@@ -300,6 +310,17 @@ internal fun BrandedHomeContent(
                     }
                 }
             }
+        }
+
+        if (showingStartupSkeleton) {
+            HomeStartupSkeletonOverlay(
+                gutter = gutter,
+                columns = columns,
+                topPadding = expandedHeaderHeight,
+                bottomPadding = 24.dp + chromeBottomPadding(),
+                alpha = { 1f - (startupContentAlpha?.value ?: 0f) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         // Section 1: Translucent blurred backdrop and wordmark header.

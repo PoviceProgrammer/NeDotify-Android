@@ -8,14 +8,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.ContextCompat
@@ -41,6 +44,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material3.Text
@@ -65,6 +71,10 @@ class OAuthDeliveryViewModel:ViewModel() {
 }
 
 class MainActivity:ComponentActivity() {
+    private companion object {
+        @Volatile
+        var coldSplashPlayed = false
+    }
     private fun whenReady(action:()->Unit) {lifecycleScope.launch {
         (application as NeDotifyApp).awaitUiBootstrap()
         action()
@@ -115,11 +125,51 @@ class MainActivity:ComponentActivity() {
                 }
             }
         }
+        val shouldShowColdSplash = !coldSplashPlayed && savedInstanceState == null
+        if (shouldShowColdSplash) coldSplashPlayed = true
         setContent {
             val gate by welcome.gate.collectAsStateWithLifecycle()
             val draft by welcome.draft.collectAsStateWithLifecycle()
             val startupError by welcome.startupError.collectAsStateWithLifecycle()
             val ready = gate == WelcomeGateState.SHOW_APP
+            var revealPhase by rememberSaveable {
+                mutableStateOf(if (shouldShowColdSplash) StartupRevealPhase.SPLASH else StartupRevealPhase.CONTENT)
+            }
+            var splashPartsSettled by rememberSaveable { mutableStateOf(!shouldShowColdSplash) }
+            val startupContentAlpha = remember { Animatable(if (shouldShowColdSplash) 0f else 1f) }
+            val homeLibraryLoaded by remember(home) {
+                home.homeLibrary.map { it != null }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(false)
+            LaunchedEffect(ready) {
+                if (ready) home.discovery.loadRecommendations()
+            }
+            val latestHomeLoaded by rememberUpdatedState(homeLibraryLoaded)
+            LaunchedEffect(revealPhase, ready) {
+                when (revealPhase) {
+                    StartupRevealPhase.SKELETON -> {
+                        if (!ready) {
+                            startupContentAlpha.snapTo(1f)
+                            revealPhase = StartupRevealPhase.CONTENT
+                        } else {
+                            delay(SPLASH_SKELETON_MIN_MS)
+                            var waited = 0L
+                            while (!latestHomeLoaded && waited < 1_500L) {
+                                delay(25L)
+                                waited += 25L
+                            }
+                            revealPhase = StartupRevealPhase.REVEALING
+                        }
+                    }
+                    StartupRevealPhase.REVEALING -> {
+                        startupContentAlpha.animateTo(
+                            1f,
+                            tween(durationMillis = SPLASH_CONTENT_REVEAL_MS, easing = SplashEaseOut),
+                        )
+                        revealPhase = StartupRevealPhase.CONTENT
+                    }
+                    else -> Unit
+                }
+            }
             var musicPermissionAsked by rememberSaveable {mutableStateOf(false)}
             LaunchedEffect(Unit) {
                 welcome.load()
@@ -133,8 +183,9 @@ class MainActivity:ComponentActivity() {
             }}
             val appearance by if(ready)settings.appearance.collectAsStateWithLifecycle() else remember {mutableStateOf(ru.nedotify.app.data.Appearance())}
             val dark=appearanceIsDark(draft?.appearance ?: appearance,isSystemInDarkTheme())
-            LaunchedEffect(dark) {
-                val bars=if(dark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            val splashBarsDark = revealPhase == StartupRevealPhase.SPLASH
+            LaunchedEffect(dark, splashBarsDark) {
+                val bars=if(dark || splashBarsDark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle=bars,navigationBarStyle=bars)
             }
@@ -257,10 +308,16 @@ class MainActivity:ComponentActivity() {
             }
             val reducedMotion = systemReducedMotion || appearance.reduceMotion
             val homeReveal = animateFloatAsState(if (ready) 1f else 0f,
-                if (reducedMotion) snap() else tween(220, easing = LiquidEase), label = "startup-home")
-            LaunchedEffect(ready) {
-                if (ready) window.setBackgroundDrawable(null)
+                if (reducedMotion || shouldShowColdSplash) snap() else tween(220, easing = LiquidEase), label = "startup-home")
+            LaunchedEffect(ready, revealPhase) {
+                if (ready && revealPhase != StartupRevealPhase.SPLASH) window.setBackgroundDrawable(null)
             }
+            Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(
+                LocalStartupRevealPhase provides revealPhase,
+                LocalStartupContentAlpha provides startupContentAlpha.asState(),
+            ) {
+            if (splashPartsSettled) {
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
                 if(!documentsOpen) {
                     documentsOpen=true
@@ -289,8 +346,10 @@ class MainActivity:ComponentActivity() {
                     catch(_:Exception) {backupPickerOpen=false;events.message.value="Не удалось открыть выбор БД"}
                 }
             }, onReopenWelcome = welcome::reopen,
-                modifier = Modifier.graphicsLayer { alpha = .65f + .35f * homeReveal.value })
-            if (gate == WelcomeGateState.LOADING) NeDotifyTheme(appearance, dark, null) {
+                modifier = Modifier.graphicsLayer { alpha = if (shouldShowColdSplash) 1f else .65f + .35f * homeReveal.value })
+            }
+            }
+            if (gate == WelcomeGateState.LOADING && (revealPhase != StartupRevealPhase.SPLASH || startupError != null)) NeDotifyTheme(appearance, dark, null) {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                     Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         val error = startupError
@@ -308,6 +367,21 @@ class MainActivity:ComponentActivity() {
                     onDismissRequest = welcome::skip,
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
                 ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true, playback = playback) }
+            }
+            if (revealPhase == StartupRevealPhase.SPLASH && startupError == null) {
+                StartupSplashOverlay(
+                    dataReady = gate != WelcomeGateState.LOADING,
+                    onAnimationSettled = { splashPartsSettled = true },
+                    onFinished = {
+                        splashPartsSettled = true
+                        if (gate == WelcomeGateState.SHOW_APP) {
+                            revealPhase = StartupRevealPhase.SKELETON
+                        } else {
+                            revealPhase = StartupRevealPhase.CONTENT
+                        }
+                    },
+                )
+            }
             }
             }
         }
