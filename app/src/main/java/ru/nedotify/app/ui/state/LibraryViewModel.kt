@@ -13,7 +13,8 @@ import ru.nedotify.app.ui.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class LibraryViewModel(application:Application,savedState:SavedStateHandle):FeatureViewModel(application,savedState) {
     val tracks=repository.dao.observeTracks().stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyList())
-    val trackIndex=tracks.map {rows->rows.associateBy {it.id}}.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
+    val trackIndex=tracks.map {rows->rows.associateBy {it.id}}.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     private val _playlistsLoaded=MutableStateFlow(false)
     val playlistsLoaded:StateFlow<Boolean> = _playlistsLoaded.asStateFlow()
     val playlists=repository.dao.playlists().onEach {_playlistsLoaded.value=true}
@@ -22,6 +23,7 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     val waveBlocked = repository.dao.observeWaveBlocked()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val playlistCovers=repository.dao.playlistCovers().map {rows->rows.associate {it.playlistId to it.coverUrl}}
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
     val availabilityStates: StateFlow<Map<String, TrackAvailabilityRecord>> = repository.availability.statuses
     val playlistAvailabilitySummaries: StateFlow<Map<String, PlaylistAvailabilitySummaryRow>> =

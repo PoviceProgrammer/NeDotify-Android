@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import ru.nedotify.app.data.AudioSettings
 
 /**
@@ -135,8 +136,26 @@ internal class DualDeckPlayer(
     }
     private val tick:Job
     private val polling=MutableStateFlow(false)
+    private val pollWake=MutableStateFlow(0L)
     private fun needsPolling()=!closed && (fadeDuration>0 ||
         (!sleepAtTrackEnd && focusState.canPlay && settings.crossfadeSeconds>0 && active.isPlaying))
+
+    private fun nextPollDelayMs(): Long {
+        if (fadeDuration > 0L) return 40L
+        val current = active
+        if (!current.isPlaying || current.isCurrentMediaItemLive || current.isPlayingAd) return 200L
+        val duration = current.duration
+        if (duration == C.TIME_UNSET || duration <= 0L) return 200L
+        val speed = current.playbackParameters.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val remainingMs = ((duration - current.currentPosition).coerceAtLeast(0L) / speed).toLong()
+        val prepareWindowMs = settings.crossfadeSeconds * 1000L + 12_000L
+        val untilWindowMs = remainingMs - prepareWindowMs
+        return if (untilWindowMs > 400L) {
+            minOf(2_000L, untilWindowMs / 2L).coerceAtLeast(200L)
+        } else {
+            200L
+        }
+    }
 
     init {
         decks.forEachIndexed {slot,deck->
@@ -178,9 +197,9 @@ internal class DualDeckPlayer(
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_NOT_EXPORTED)
         manager.registerAudioDeviceCallback(outputDeviceCallback, Handler(Looper.getMainLooper()))
         tick=scope.launch {
-            polling.collectLatest {enabled->if(enabled) {
+            polling.combine(pollWake) { enabled, _ -> enabled }.collectLatest {enabled->if(enabled) {
                 while(isActive && needsPolling()) {
-                    delay(if(fadeDuration>0)40L else 200L)
+                    delay(nextPollDelayMs())
                     if(!closed)advanceTransition()
                 }
                 polling.value=needsPolling()
@@ -672,6 +691,7 @@ internal class DualDeckPlayer(
             seekCommand in setOf(Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
                 Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,Player.COMMAND_SEEK_TO_PREVIOUS))
             onQueueMediaSelected()
+        pollWake.value++
         super.handleSeek(mediaItemIndex,positionMs,seekCommand)
     }
     override fun handleSetMediaItems(mediaItems:List<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*> {

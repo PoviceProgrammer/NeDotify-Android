@@ -45,6 +45,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -157,6 +158,15 @@ internal fun MyWaveHero(
     val shouldSpinVinyl = state.waveActive && !waveBlockedByError && isPlayingActive
     val waveMotionEnabled = isVisible && lifecycleStarted && !reduced && !powerSave
     val shouldAnimateWave = shouldSpinVinyl && waveMotionEnabled
+
+    DisposableEffect(shouldAnimateWave) {
+        if (shouldAnimateWave) {
+            AudioLevelBridge.acquireConsumer()
+            onDispose { AudioLevelBridge.releaseConsumer() }
+        } else {
+            onDispose {}
+        }
+    }
 
     val backdropArtwork = if (state.waveActive) {
         now?.artwork?.takeIf { it.isNotBlank() }.orEmpty()

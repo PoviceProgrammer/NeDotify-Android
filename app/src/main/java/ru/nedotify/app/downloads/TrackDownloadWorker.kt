@@ -255,7 +255,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                             }
                             if(failure!=null) {
                                 if(stopped.compareAndSet(null,failure))downloader.cancel()
-                            } else if(now-lastUpdate>=750) {
+                            } else if(lastUpdate == 0L || now-lastUpdate>=1_500) {
                                 lastUpdate=now
                                 val reported=if(declared>0)(bytes.toDouble()/declared*100).coerceIn(0.0,98.0).toFloat()
                                     else percent.coerceAtMost(98f)

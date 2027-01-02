@@ -715,6 +715,8 @@ interface LibraryDao {
     fun recent(): kotlinx.coroutines.flow.Flow<List<Track>>
     @Transaction @Query("SELECT * FROM offline_downloads ORDER BY updatedAt DESC,trackId")
     fun downloads():kotlinx.coroutines.flow.Flow<List<DownloadWithTrack>>
+    @Query("SELECT trackId, uri, mimeType, generation FROM offline_downloads WHERE state='complete' AND uri!=''")
+    fun observeCompletedOfflineAssets(): kotlinx.coroutines.flow.Flow<List<CompletedOfflineRow>>
     @Query("SELECT * FROM offline_downloads WHERE trackId=:id") suspend fun download(id:String):OfflineDownload?
     @Query("SELECT * FROM offline_downloads WHERE trackId=:id")
     fun observeDownload(id:String): kotlinx.coroutines.flow.Flow<OfflineDownload?>
@@ -790,8 +792,18 @@ interface LibraryDao {
  */
 internal suspend fun LibraryDao.putTrack(track:Track) {
     if(DeletedTracks.isDeleted(track.id))return
-    put(track.preservingLibraryState(this.track(track.id)))
+    val existing = this.track(track.id)
+    val merged = track.preservingLibraryState(existing)
+    if (merged == existing) return
+    put(merged)
 }
+
+data class CompletedOfflineRow(
+    val trackId: String,
+    val uri: String,
+    val mimeType: String,
+    val generation: String,
+)
 
 /** Queue/search snapshots are not authority to replace a separately attached local grant. */
 internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolean=false):Track {

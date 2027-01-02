@@ -1,6 +1,7 @@
 package ru.nedotify.app.player
 
 import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -17,6 +18,24 @@ object AudioLevelBridge {
     )
 
     private val latest = AtomicReference<Levels?>(null)
+    private val activeConsumers = AtomicInteger(0)
+
+    fun acquireConsumer() {
+        activeConsumers.incrementAndGet()
+    }
+
+    fun releaseConsumer() {
+        while (true) {
+            val current = activeConsumers.get()
+            if (current <= 0) return
+            if (activeConsumers.compareAndSet(current, current - 1)) {
+                if (current == 1) latest.set(null)
+                return
+            }
+        }
+    }
+
+    fun hasActiveConsumers(): Boolean = activeConsumers.get() > 0
 
     fun update(
         bass: Float,

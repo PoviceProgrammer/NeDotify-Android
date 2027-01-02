@@ -30,7 +30,9 @@ internal class AudioToolsRenderers(context: Context, private val tools: AudioToo
 
 /** Each decoder has its own filter and delay history. Settings cross threads as an immutable snapshot. */
 @UnstableApi
-internal class AudioToolsProcessor : BaseAudioProcessor() {
+internal class AudioToolsProcessor(
+    private val demandGated: Boolean = false,
+) : BaseAudioProcessor() {
     @Volatile var settings = AudioToolsSettings()
     @Volatile var trackGain = 1f
     private var rack: AudioToolsRack? = null
@@ -76,7 +78,11 @@ internal class AudioToolsProcessor : BaseAudioProcessor() {
         // Media3 uses the shared empty buffer to drain stages of the pipeline.
         if (!inputBuffer.hasRemaining()) return
         val rack = checkNotNull(rack)
-        observeLevels(inputBuffer)
+        if (!demandGated || AudioLevelBridge.hasActiveConsumers()) {
+            observeLevels(inputBuffer)
+        } else if (hasPublished) {
+            resetMeter()
+        }
         rack.update(settings, trackGain)
         val output = replaceOutputBuffer(inputBuffer.remaining())
         if (rack.dry) output.put(inputBuffer)

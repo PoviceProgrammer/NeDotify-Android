@@ -173,7 +173,7 @@ class PlaybackService:MediaSessionService() {
     private val checkpoint=QueueCheckpoint(POSITION_STEP_MS)
     private val checkpointRequests=Channel<QueueCheckpointRequest>(Channel.UNLIMITED)
     private var audioSettings=AudioSettings()
-    private val audioToolsProcessors = List(2) { AudioToolsProcessor() }
+    private val audioToolsProcessors = List(2) { AudioToolsProcessor(demandGated = true) }
     private var autoplayRetryAt=0L
     private var destroyed=false
     private var restoreCompleted=false
@@ -377,31 +377,55 @@ class PlaybackService:MediaSessionService() {
                 }
             }
         }
-        fun buildDeck(processor: AudioToolsProcessor) = ExoPlayer.Builder(this, AudioToolsRenderers(this, processor))
-            .setMediaSourceFactory(OfflineSources(online,{app.downloads},loadErrors)).build().apply {
-            setAudioAttributes(AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build(),false)
-            setHandleAudioBecomingNoisy(false);setWakeMode(C.WAKE_MODE_NETWORK)
-            addAnalyticsListener(object : AnalyticsListener {
-                override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
-                    if (!PlaybackDiagnostics.enabled || eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
-                    val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
-                    val selectedAt = item.searchSelectedAt() ?: return
-                    val key = item.mediaId to selectedAt
-                    if (measuredSearchSelections.add(key)) {
-                        while (measuredSearchSelections.size > 128)
-                            measuredSearchSelections.remove(measuredSearchSelections.first())
-                        PlaybackDiagnostics.record("search.timeToPlay", "ms" to
-                            (SystemClock.elapsedRealtime() - selectedAt).coerceAtLeast(0L))
+        fun isLocalMediaItem(item: MediaItem?): Boolean {
+            if (item == null) return true
+            if (item.localConfiguration?.tag is OfflineAsset) return true
+            val scheme = item.localConfiguration?.uri?.scheme
+            return scheme == "content" || scheme == "file"
+        }
+        fun syncDeckWakeMode(deck: ExoPlayer) {
+            val mode = if (isLocalMediaItem(deck.currentMediaItem)) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+            deck.setWakeMode(mode)
+        }
+        fun buildDeck(processor: AudioToolsProcessor): ExoPlayer {
+            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
+                .setTargetBufferBytes(4 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            return ExoPlayer.Builder(this, AudioToolsRenderers(this, processor))
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(OfflineSources(online,{app.downloads},loadErrors)).build().apply {
+                setAudioAttributes(AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build(),false)
+                setHandleAudioBecomingNoisy(false);setWakeMode(C.WAKE_MODE_LOCAL)
+                addAnalyticsListener(object : AnalyticsListener {
+                    override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                        if (!PlaybackDiagnostics.enabled || eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
+                        val item = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
+                        val selectedAt = item.searchSelectedAt() ?: return
+                        val key = item.mediaId to selectedAt
+                        if (measuredSearchSelections.add(key)) {
+                            while (measuredSearchSelections.size > 128)
+                                measuredSearchSelections.remove(measuredSearchSelections.first())
+                            PlaybackDiagnostics.record("search.timeToPlay", "ms" to
+                                (SystemClock.elapsedRealtime() - selectedAt).coerceAtLeast(0L))
+                        }
                     }
-                }
-            })
-            addListener(object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (events.contains(Player.EVENT_TRACKS_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
-                        processor.trackGain = player.currentTracks.normalizationGain()
+                })
+                addListener(object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_TRACKS_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                            processor.trackGain = player.currentTracks.normalizationGain()
+                        }
+                        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                            events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                            events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                        ) {
+                            syncDeckWakeMode(this@apply)
+                        }
                     }
-                }
-            })
+                })
+            }
         }
         decks=DualDeckPlayer(this,buildDeck(audioToolsProcessors[0]),buildDeck(audioToolsProcessors[1]),scope).apply {
             onSleepTrackEnd = PlaybackSleepTimer::trackEnded
@@ -1052,12 +1076,12 @@ class PlaybackService:MediaSessionService() {
             }
         }
         scope.launch {checkpointPolling.collectLatest {playing->if(playing)while(isActive) {
-            delay(5000)
+            delay(20_000)
             if(player.isPlaying){history.checkpoint();checkpointQueue()}
         }}}
         scope.launch { wavePolling.collectLatest { enabled ->
             if (enabled) while (isActive) {
-                delay(1_500)
+                delay(5_000)
                 scheduleWave()
             }
         } }
@@ -1076,7 +1100,7 @@ class PlaybackService:MediaSessionService() {
             PlaybackSleepTimer.run(decks::setSleepAtTrackEnd, { decks.isPlaying }, decks::setSleepGain, decks::pause)
         }
         scope.launch {autoplayPolling.collectLatest {enabled->if(enabled)while(isActive) {
-            delay(2000)
+            delay(5_000)
             if(waveRun != null || !audioSettings.autoplay || !decks.playWhenReady || player.mediaItemCount==0 ||
                 player.playerError!=null || (!player.isPlaying && player.playbackState!=Player.STATE_ENDED) ||
                 player.repeatMode!=Player.REPEAT_MODE_OFF || SystemClock.elapsedRealtime()<autoplayRetryAt)continue
@@ -1118,8 +1142,8 @@ class PlaybackService:MediaSessionService() {
         }}}
         launchReady {
             var previousOffline:Boolean?=null
-            val completed=repository.dao.downloads().map {rows->rows.mapNotNull {row->
-                row.download.takeIf {it.state=="complete" && it.uri.isNotBlank()}?.let {OfflineAsset(it.trackId,it.uri,it.mimeType,it.generation)}
+            val completed=repository.dao.observeCompletedOfflineAssets().map {rows->rows.map {row->
+                OfflineAsset(row.trackId,row.uri,row.mimeType,row.generation)
             }.associateBy {it.id}}.distinctUntilChanged()
             combine(repository.preferences.appearance.map {it.offline}.distinctUntilChanged().onEach {offlineMode.value=it},completed,sourceRefreshVersion) {offline,assets,_->offline to assets}
                 .collectLatest {(offline,assets)->
