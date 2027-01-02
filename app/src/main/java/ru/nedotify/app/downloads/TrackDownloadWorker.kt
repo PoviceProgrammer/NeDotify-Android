@@ -428,7 +428,15 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 downloads.transientDownloads.clear(trackId)
             }
             app.repository.availability.recordPlaybackOutcome(trackId, TrackAvailability.AVAILABLE)
-            cacheTrackArtwork(track.coverUrl, { app.repository.preferences.appearance.first().offline })
+            val asyncScope = (applicationContext as? NeDotifyApp)?.ioScope
+            if (asyncScope != null) {
+                val coverUrl = track.coverUrl
+                asyncScope.launch {
+                    cacheTrackArtwork(coverUrl, { app.repository.preferences.appearance.first().offline })
+                }
+            } else {
+                cacheTrackArtwork(track.coverUrl, { app.repository.preferences.appearance.first().offline })
+            }
             return TrackExecutionOutcome(
                 result = Result.success(),
                 postAction = { downloads.triggerPendingAudioExport(trackId) },

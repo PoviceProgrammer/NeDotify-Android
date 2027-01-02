@@ -803,7 +803,10 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                 audioDurationDefect(expectedMs, hls.durationUs / 1000)?.let { throw DeterministicAudioDefect(it) }
                 val decodeBudget = (hls.durationUs / 1000L / 4L).coerceIn(180_000L, 900_000L)
                 val toleranceUs = hlsToleranceUs(hls.medianSegmentUs, hls.segmentCount, hls.durationUs)
-                val decodedUs = withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
+                val fastDecodedUs = withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
+                    verifyHlsAudioFast(hls, offlineFactory)
+                }
+                val decodedUs = fastDecodedUs ?: withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
                     verifyDecodedAudio(context, item, source)
                 }
                 validateHlsDecodedAudio(expectedMs, hls.durationUs, decodedUs, toleranceUs)
@@ -819,6 +822,35 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
             if (cachedLength <= 0L) throw SourceFailure("Источник вернул пустой файл")
             if (contentLength > 0L && (cachedLength != contentLength || !isComplete)) {
                 throw SourceFailure("Файл загружен не полностью")
+            }
+            val fastBudget = (expectedMs / 4L).coerceIn(60_000L, 300_000L)
+            val fast = withinBudget(fastBudget, "Проверка скачанного аудио не завершилась") {
+                verifyProgressiveAudioFast(url.toUri(), cachedLength, offlineFactory.createDataSource())
+            }
+            if (fast != null) {
+                val isMp3 = mime.equals(MimeTypes.AUDIO_MPEG, ignoreCase = true) ||
+                    fast.sampleMime.equals(MimeTypes.AUDIO_MPEG, ignoreCase = true)
+                val reliability = if (isMp3) {
+                    withContext(Dispatchers.IO) { inspectMp3Reliability(id, url, cachedLength) }
+                } else {
+                    ProgressiveDurationReliability.EXACT_CONTAINER
+                }
+                if (reliability == ProgressiveDurationReliability.EXACT_CONTAINER && fast.containerDurationMs > 0L) {
+                    audioDurationDefect(expectedMs, fast.containerDurationMs)?.let { throw DeterministicAudioDefect(it) }
+                }
+                validateProgressiveDecodedAudio(
+                    ProgressiveVerificationInput(
+                        expectedMs = expectedMs,
+                        containerDurationMs = fast.containerDurationMs,
+                        decodedUs = fast.decodedUs,
+                        reliability = reliability,
+                        cachedBytes = cachedLength,
+                        contentLength = contentLength,
+                        resourceComplete = isComplete,
+                        maxBytesRead = fast.maxBytesRead,
+                    )
+                )
+                return
             }
             val (durationMs, checkAacSamples, isMp3) = withinBudget(15_000, "Проверка скачанного аудио не завершилась") {
                 MetadataRetriever.Builder(context, item).setMediaSourceFactory(source).build().use { retriever ->
