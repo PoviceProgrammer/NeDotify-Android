@@ -14,6 +14,7 @@ class StartupSplashSpecTest {
         assertEquals(80L, SPLASH_DELAY_MIDDLE_MS)
         assertEquals(160L, SPLASH_DELAY_BOTTOM_MS)
         assertEquals(600L, SPLASH_HOLD_MS)
+        assertEquals(260, SPLASH_EXIT_FADE_MS)
         assertEquals(200, SPLASH_CONTENT_REVEAL_MS)
         // Standard ease-out decelerates: progress at t=0.5 is strictly greater than linear 0.5.
         assertEquals(0f, SplashEaseOut.transform(0f), 0.0001f)

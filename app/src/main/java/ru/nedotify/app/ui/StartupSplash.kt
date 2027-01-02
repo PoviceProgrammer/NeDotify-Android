@@ -49,6 +49,7 @@ import ru.nedotify.app.ui.tokens.DesignTokens
 
 internal enum class StartupRevealPhase {
     SPLASH,
+    SPLASH_EXIT,
     SKELETON,
     REVEALING,
     CONTENT,
@@ -67,7 +68,8 @@ internal const val SPLASH_DELAY_TOP_MS = 0L
 internal const val SPLASH_DELAY_MIDDLE_MS = 80L
 internal const val SPLASH_DELAY_BOTTOM_MS = 160L
 internal const val SPLASH_HOLD_MS = 600L
-internal const val SPLASH_SKELETON_MIN_MS = 140L
+internal const val SPLASH_EXIT_FADE_MS = 260
+internal const val SPLASH_SKELETON_MIN_MS = 180L
 internal const val SPLASH_CONTENT_REVEAL_MS = 200
 
 /**
@@ -78,6 +80,7 @@ internal const val SPLASH_CONTENT_REVEAL_MS = 200
 @Composable
 internal fun StartupSplashOverlay(
     dataReady: Boolean,
+    exitAlpha: State<Float>,
     onAnimationSettled: () -> Unit = {},
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -116,6 +119,7 @@ internal fun StartupSplashOverlay(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = exitAlpha.value.coerceIn(0f, 1f) }
             .background(Color.Black)
             .pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent() }
@@ -130,6 +134,12 @@ internal fun StartupSplashOverlay(
         Box(
             modifier = Modifier
                 .size(letterWidth, letterHeight)
+                .graphicsLayer {
+                    val exitT = (1f - exitAlpha.value).coerceIn(0f, 1f)
+                    val s = 1f + 0.03f * exitT
+                    scaleX = s
+                    scaleY = s
+                }
                 .testTag("cold-start-splash-logo"),
         ) {
             SplashLogoPart(
@@ -192,7 +202,8 @@ internal fun HomeStartupSkeletonOverlay(
     val palette = MaterialTheme.colorScheme
     val cardColor = palette.surfaceContainerHigh.copy(alpha = 0.72f)
     val subtleColor = palette.surfaceContainerHighest.copy(alpha = 0.48f)
-    val cardShape = RoundedCornerShape(DesignTokens.Radius.medium.dp)
+    val cardShape = RoundedCornerShape(14.dp)
+    val mixShape = RoundedCornerShape(DesignTokens.Radius.medium.dp)
     val shimmer = Modifier.brandedShimmer()
 
     Column(
@@ -203,29 +214,38 @@ internal fun HomeStartupSkeletonOverlay(
             .padding(top = topPadding, bottom = bottomPadding)
             .testTag("home-startup-skeleton"),
     ) {
-        // My Wave centerpiece placeholder matching real BrandedHomeContent geometry
+        // My Wave centerpiece placeholder matching exact MyWaveHero dp geometry
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = gutter, vertical = 14.dp),
+                .padding(top = 4.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .size(124.dp)
-                    .clip(CircleShape)
-                    .background(cardColor)
-                    .then(shimmer),
-            )
-            Spacer(Modifier.height(22.dp))
+                    .fillMaxWidth()
+                    .height(126.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(114.dp)
+                        .clip(CircleShape)
+                        .background(cardColor)
+                        .then(shimmer),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = gutter),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         Modifier
@@ -237,15 +257,7 @@ internal fun HomeStartupSkeletonOverlay(
                     )
                     Box(
                         Modifier
-                            .fillMaxWidth(0.90f)
-                            .height(14.dp)
-                            .clip(CircleShape)
-                            .background(subtleColor)
-                            .then(shimmer),
-                    )
-                    Box(
-                        Modifier
-                            .width(84.dp)
+                            .fillMaxWidth(0.92f)
                             .height(14.dp)
                             .clip(CircleShape)
                             .background(subtleColor)
@@ -254,7 +266,7 @@ internal fun HomeStartupSkeletonOverlay(
                 }
                 Box(
                     Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(cardColor)
                         .then(shimmer),
@@ -269,36 +281,40 @@ internal fun HomeStartupSkeletonOverlay(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        // "Быстрый доступ" heading + 2x2 grid placeholder
-        Box(
-            Modifier
-                .padding(horizontal = gutter)
-                .width(188.dp)
-                .height(22.dp)
-                .clip(CircleShape)
-                .background(cardColor)
-                .then(shimmer),
-        )
-        Spacer(Modifier.height(12.dp))
+        // Quick Access section matching exact HomeQuickAccessGrid dp geometry
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = gutter, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = gutter, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .width(188.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(cardColor)
+                        .then(shimmer),
+                )
+            }
             val rows = if (columns == 1) 4 else 2
             repeat(rows) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     repeat(columns) {
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(68.dp)
+                                .height(64.dp)
                                 .clip(cardShape)
                                 .background(cardColor)
                                 .then(shimmer),
@@ -308,19 +324,32 @@ internal fun HomeStartupSkeletonOverlay(
             }
         }
 
-        Spacer(Modifier.height(22.dp))
-
-        // "Для тебя" section placeholder
-        Box(
+        // "Для тебя" header + row matching exact HomeForYouHeader dp geometry
+        Row(
             Modifier
-                .padding(horizontal = gutter)
-                .width(116.dp)
-                .height(22.dp)
-                .clip(CircleShape)
-                .background(cardColor)
-                .then(shimmer),
-        )
-        Spacer(Modifier.height(12.dp))
+                .fillMaxWidth()
+                .padding(start = gutter, end = gutter, top = 14.dp, bottom = 2.dp)
+                .height(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                Modifier
+                    .width(116.dp)
+                    .height(22.dp)
+                    .clip(CircleShape)
+                    .background(cardColor)
+                    .then(shimmer),
+            )
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(subtleColor)
+                    .then(shimmer),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -331,8 +360,8 @@ internal fun HomeStartupSkeletonOverlay(
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(180.dp)
-                        .clip(cardShape)
+                        .height(164.dp)
+                        .clip(mixShape)
                         .background(cardColor)
                         .then(shimmer),
                 )

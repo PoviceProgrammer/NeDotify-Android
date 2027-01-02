@@ -318,7 +318,10 @@ internal fun BrandedHomeContent(
                 columns = columns,
                 topPadding = expandedHeaderHeight,
                 bottomPadding = 24.dp + chromeBottomPadding(),
-                alpha = { 1f - (startupContentAlpha?.value ?: 0f) },
+                alpha = {
+                    val t = startupContentAlpha?.value ?: 0f
+                    (1f - t * 1.25f).coerceIn(0f, 1f)
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

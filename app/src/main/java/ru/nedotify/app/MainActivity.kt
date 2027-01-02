@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
@@ -136,6 +137,7 @@ class MainActivity:ComponentActivity() {
                 mutableStateOf(if (shouldShowColdSplash) StartupRevealPhase.SPLASH else StartupRevealPhase.CONTENT)
             }
             var splashPartsSettled by rememberSaveable { mutableStateOf(!shouldShowColdSplash) }
+            val splashExitAlpha = remember { Animatable(if (shouldShowColdSplash) 1f else 0f) }
             val startupContentAlpha = remember { Animatable(if (shouldShowColdSplash) 0f else 1f) }
             val homeLibraryLoaded by remember(home) {
                 home.homeLibrary.map { it != null }.distinctUntilChanged()
@@ -146,6 +148,17 @@ class MainActivity:ComponentActivity() {
             val latestHomeLoaded by rememberUpdatedState(homeLibraryLoaded)
             LaunchedEffect(revealPhase, ready) {
                 when (revealPhase) {
+                    StartupRevealPhase.SPLASH_EXIT -> {
+                        // Ensure Home + skeleton has rendered at least 2 frames under the opaque black splash
+                        // before starting the smooth fade-out, eliminating any hard cut or first-frame hitch.
+                        withFrameNanos {}
+                        withFrameNanos {}
+                        splashExitAlpha.animateTo(
+                            0f,
+                            tween(durationMillis = SPLASH_EXIT_FADE_MS, easing = SplashEaseOut),
+                        )
+                        revealPhase = if (ready) StartupRevealPhase.SKELETON else StartupRevealPhase.CONTENT
+                    }
                     StartupRevealPhase.SKELETON -> {
                         if (!ready) {
                             startupContentAlpha.snapTo(1f)
@@ -157,10 +170,12 @@ class MainActivity:ComponentActivity() {
                                 delay(25L)
                                 waited += 25L
                             }
+                            withFrameNanos {}
                             revealPhase = StartupRevealPhase.REVEALING
                         }
                     }
                     StartupRevealPhase.REVEALING -> {
+                        withFrameNanos {}
                         startupContentAlpha.animateTo(
                             1f,
                             tween(durationMillis = SPLASH_CONTENT_REVEAL_MS, easing = SplashEaseOut),
@@ -183,7 +198,7 @@ class MainActivity:ComponentActivity() {
             }}
             val appearance by if(ready)settings.appearance.collectAsStateWithLifecycle() else remember {mutableStateOf(ru.nedotify.app.data.Appearance())}
             val dark=appearanceIsDark(draft?.appearance ?: appearance,isSystemInDarkTheme())
-            val splashBarsDark = revealPhase == StartupRevealPhase.SPLASH
+            val splashBarsDark = revealPhase == StartupRevealPhase.SPLASH || revealPhase == StartupRevealPhase.SPLASH_EXIT
             LaunchedEffect(dark, splashBarsDark) {
                 val bars=if(dark || splashBarsDark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)
@@ -310,7 +325,9 @@ class MainActivity:ComponentActivity() {
             val homeReveal = animateFloatAsState(if (ready) 1f else 0f,
                 if (reducedMotion || shouldShowColdSplash) snap() else tween(220, easing = LiquidEase), label = "startup-home")
             LaunchedEffect(ready, revealPhase) {
-                if (ready && revealPhase != StartupRevealPhase.SPLASH) window.setBackgroundDrawable(null)
+                if (ready && revealPhase != StartupRevealPhase.SPLASH && revealPhase != StartupRevealPhase.SPLASH_EXIT) {
+                    window.setBackgroundDrawable(null)
+                }
             }
             Box(Modifier.fillMaxSize()) {
             CompositionLocalProvider(
@@ -349,7 +366,7 @@ class MainActivity:ComponentActivity() {
                 modifier = Modifier.graphicsLayer { alpha = if (shouldShowColdSplash) 1f else .65f + .35f * homeReveal.value })
             }
             }
-            if (gate == WelcomeGateState.LOADING && (revealPhase != StartupRevealPhase.SPLASH || startupError != null)) NeDotifyTheme(appearance, dark, null) {
+            if (gate == WelcomeGateState.LOADING && ((revealPhase != StartupRevealPhase.SPLASH && revealPhase != StartupRevealPhase.SPLASH_EXIT) || startupError != null)) NeDotifyTheme(appearance, dark, null) {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
                     Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                         val error = startupError
@@ -368,16 +385,15 @@ class MainActivity:ComponentActivity() {
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
                 ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true, playback = playback) }
             }
-            if (revealPhase == StartupRevealPhase.SPLASH && startupError == null) {
+            if ((revealPhase == StartupRevealPhase.SPLASH || revealPhase == StartupRevealPhase.SPLASH_EXIT) && startupError == null) {
                 StartupSplashOverlay(
                     dataReady = gate != WelcomeGateState.LOADING,
+                    exitAlpha = splashExitAlpha.asState(),
                     onAnimationSettled = { splashPartsSettled = true },
                     onFinished = {
                         splashPartsSettled = true
-                        if (gate == WelcomeGateState.SHOW_APP) {
-                            revealPhase = StartupRevealPhase.SKELETON
-                        } else {
-                            revealPhase = StartupRevealPhase.CONTENT
+                        if (revealPhase == StartupRevealPhase.SPLASH) {
+                            revealPhase = StartupRevealPhase.SPLASH_EXIT
                         }
                     },
                 )
