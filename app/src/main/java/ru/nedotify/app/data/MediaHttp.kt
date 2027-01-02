@@ -4,6 +4,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import ru.nedotify.app.downloads.ProgressiveDownloadHttp
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,6 +33,30 @@ object MediaHttp {
     const val CONNECT_TIMEOUT_SECONDS = 12L
     const val READ_TIMEOUT_SECONDS = 20L
     const val MAX_REDIRECTS = 5
+    internal const val YOUTUBE_RANGE_BYTES = 512L * 1024
+
+    /** YouTube CDN requests need bounded byte ranges even during progressive playback. */
+    internal fun playbackClient(media: OkHttpClient): OkHttpClient {
+        val ranges = ProgressiveDownloadHttp(
+            validator = { null },
+            saveValidator = {},
+            requireRestart = {},
+            continuations = media,
+            rangeChunkBytes = YOUTUBE_RANGE_BYTES,
+            requireResumeValidator = false,
+        )
+        return media.newBuilder().apply {
+            interceptors().add(0, Interceptor { chain ->
+                val url = chain.request().url
+                val isYouTubeProgressive = MediaUrlPolicy.sourceFor(url) == "youtube" &&
+                    !url.host.equals("manifest.googlevideo.com", ignoreCase = true) &&
+                    !url.encodedPath.endsWith(".m3u8", ignoreCase = true) &&
+                    !url.encodedPath.contains("/api/manifest/", ignoreCase = true)
+                if (isYouTubeProgressive) ranges.intercept(chain)
+                else chain.proceed(chain.request())
+            })
+        }.build()
+    }
 
     /**
      * The media client.
@@ -66,7 +91,16 @@ object MediaHttp {
  * allow-list of *one* source: the hop is checked against the source of the
  * first URL, not against the union of the allow-lists.
  */
-data class MediaSourceTag(val source: String)
+data class MediaSourceTag(
+    val source: String,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val stripReferer: Boolean = false,
+    val isRedirectHop: Boolean = false,
+)
+
+internal class MediaAccessFailure(status: Int) :
+    SourceFailure(mediaStatusMessage(status) ?: "Источник ограничил доступ к аудио", status)
 
 /**
  * Rejects a URL the source may not use, sends the headers the CDNs expect and
@@ -79,14 +113,24 @@ data class MediaSourceTag(val source: String)
 class MediaPolicyInterceptor(private val policy: MediaHostPolicy) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val source = request.tag(MediaSourceTag::class.java)?.source
-            ?: policy.sourceFor(request.url)
-        if (source == null || !policy.accepts(source, request.url)) {
+        val tag = request.tag(MediaSourceTag::class.java)
+        val source = tag?.source ?: policy.sourceFor(request.url)
+        val accepted = source != null && if (tag?.isRedirectHop == true) {
+            policy.acceptsRedirect(source, request.url)
+        } else {
+            policy.accepts(source, request.url)
+        }
+        if (source == null || !accepted) {
             policy.onRefusedHost(request.url.host)
             throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
         }
-        val builder = request.newBuilder().header("User-Agent", MediaUrlPolicy.USER_AGENT)
-        val referer = policy.refererFor(source)
+        val userAgent = tag?.userAgent ?: policy.userAgentFor(source, request.url)
+        val builder = request.newBuilder().header("User-Agent", userAgent)
+        val referer = when {
+            tag?.stripReferer == true -> null
+            tag?.referer != null -> tag.referer
+            else -> policy.refererFor(source, request.url)
+        }
         if (referer == null) builder.removeHeader("Referer") else builder.header("Referer", referer)
         val response = chain.proceed(builder.build())
         val status = response.code
@@ -94,7 +138,7 @@ class MediaPolicyInterceptor(private val policy: MediaHostPolicy) : Interceptor 
             response.close()
             // The classification must survive the trip through Media3: the
             // streaming path reports it, the download path retries on it.
-            throw SourceFailure(mediaStatusMessage(status) ?: "Источник ограничил доступ к аудио", status)
+            throw MediaAccessFailure(status)
         }
         return response
     }
@@ -118,13 +162,14 @@ class MediaRedirectInterceptor(private val policy: MediaHostPolicy,
     private val maxRedirects: Int = MediaHttp.MAX_REDIRECTS) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
-        val origin = request.tag(MediaSourceTag::class.java)?.source
-            ?: policy.sourceFor(request.url)
+        val existingTag = request.tag(MediaSourceTag::class.java)
+        val origin = existingTag?.source ?: policy.sourceFor(request.url)
         if (origin == null) {
             policy.onRefusedHost(request.url.host)
             throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
         }
-        var response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, MediaSourceTag(origin)).build())
+        val activeTag = resolveActiveTag(origin, existingTag, request.url)
+        var response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, activeTag).build())
         var hops = 0
         while (isRedirect(response.code)) {
             val location = response.header("Location")
@@ -133,14 +178,26 @@ class MediaRedirectInterceptor(private val policy: MediaHostPolicy,
             val target = request.url.resolve(location)
             response.close()
             if (hops > maxRedirects) throw SourceFailure("Источник перенаправляет запрос слишком часто")
-            if (target == null || !policy.accepts(origin, target)) {
+            if (target == null || !policy.acceptsRedirect(origin, target)) {
                 policy.onRefusedHost(target?.host.orEmpty())
                 throw SourceFailure("Источник перенаправил запрос на неподдерживаемый адрес")
             }
             request = redirectRequest(request, target, response.code)
-            response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, MediaSourceTag(origin)).build())
+            response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, activeTag.copy(isRedirectHop = true)).build())
         }
         return response
+    }
+
+    private fun resolveActiveTag(origin: String, existing: MediaSourceTag?, url: okhttp3.HttpUrl): MediaSourceTag {
+        val base = existing?.let { if (it.source == origin) it else it.copy(source = origin) }
+            ?: MediaSourceTag(origin)
+        if (origin != "youtube" || base.userAgent != null) return base
+        val profile = YouTubeClientProfile.forMediaUrl(url) ?: return base
+        return base.copy(
+            userAgent = profile.userAgent,
+            referer = profile.mediaReferer,
+            stripReferer = profile.mediaReferer == null,
+        )
     }
     private fun redirectRequest(request: Request, target: okhttp3.HttpUrl, status: Int): Request {
         val builder = request.newBuilder().url(target)

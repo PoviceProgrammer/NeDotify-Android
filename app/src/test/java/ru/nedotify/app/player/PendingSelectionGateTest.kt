@@ -14,6 +14,55 @@ import org.junit.Test
  *  * an interruption never destroys the pending selection (REG P2-12).
  */
 class PendingSelectionGateTest {
+    @Test fun youtubeFallbackOpensOnlyTheSelectedTrackAndOnlyOnce() {
+        val intent = PlaybackStartIntent()
+        intent.armYouTubeFallback("youtube:TW9d8vYrVFQ")
+        assertNull(intent.takeYouTubeFallback("youtube:dQw4w9WgXcQ"))
+        assertEquals("https://www.youtube.com/watch?v=TW9d8vYrVFQ", intent.takeYouTubeFallback("youtube:TW9d8vYrVFQ"))
+        assertNull(intent.takeYouTubeFallback("youtube:TW9d8vYrVFQ"))
+    }
+
+    @Test fun interruptionCancelsTheAutomaticYouTubeFallback() {
+        val intent = PlaybackStartIntent()
+        intent.armYouTubeFallback("youtube:TW9d8vYrVFQ")
+        intent.interrupt()
+        assertNull(intent.takeYouTubeFallback("youtube:TW9d8vYrVFQ"))
+    }
+
+    @Test fun `a play dispatched after the pause keeps the age of its original selection`() {
+        val intent=PlaybackStartIntent()
+        val selected=intent.generation
+        intent.interrupt()
+
+        val gate=PendingSelectionGate()
+        val future=SettableFuture.create<String>()
+        gate.expectQueueChange("app")
+        gate.begin(future,"app",permitsPlayback={intent.permits(selected)})
+        gate.expectQueuedPlay("app")
+        future.set("requested item");gate.complete(future)
+
+        assertFalse(gate.canStartPlayback("app"))
+        assertTrue(gate.evaluatePlay(true,"app"))
+        assertEquals("requested item",future.get())
+        gate.finishCommands("app")
+        gate.expectQueuedPlay("app")
+        assertFalse(gate.evaluatePlay(true,"app"))
+    }
+
+    @Test fun `an interruption between installation and play still denies the selected start`() {
+        val intent=PlaybackStartIntent()
+        val selected=intent.generation
+        val gate=PendingSelectionGate()
+        val future=SettableFuture.create<String>()
+        gate.expectQueueChange("app")
+        gate.expectQueuedPlay("app")
+        gate.begin(future,"app",permitsPlayback={intent.permits(selected)})
+        future.set("requested item");gate.complete(future)
+        assertTrue(gate.canStartPlayback("app"))
+        intent.interrupt()
+        assertTrue(gate.evaluatePlay(true,"app"))
+    }
+
     @Test fun `a play that was enqueued before an interruption is refused`() {
         val gate=PendingSelectionGate()
         gate.begin(SettableFuture.create<String>())

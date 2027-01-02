@@ -23,4 +23,16 @@ class ListeningClockTest {
         now+=1_000;clock.tick()
         assertEquals(16_000L,clock.elapsedMs)
     }
+
+    @Test fun `reset restores measured time without counting the time before it`() {
+        var now = 0L
+        val clock = ListeningClock { now }
+        clock.playing(true)
+        now += 20_000
+        clock.reset(listenedMs = 1234L)
+        assertEquals(1234L, clock.elapsedMs)
+        now += 500
+        clock.tick()
+        assertEquals(1734L, clock.elapsedMs)
+    }
 }

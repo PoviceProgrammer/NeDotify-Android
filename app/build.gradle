@@ -10,9 +10,12 @@ android {
         applicationId = 'ru.nedotify.app'
         minSdk = 31
         targetSdk = 37
-        versionCode = 30201
+        versionCode = 30203
         versionName = '3.2.1'
-        testInstrumentationRunner = 'ru.nedotify.app.testing.IsolatedAndroidTestRunner'
+        resourceConfigurations += ['ru', 'en']
+        testInstrumentationRunner = providers.gradleProperty('waveDeviceTests').isPresent()
+            ? 'ru.nedotify.app.testing.WaveRestartTestRunner'
+            : 'ru.nedotify.app.testing.IsolatedAndroidTestRunner'
     }
     signingConfigs {
         release {
@@ -50,7 +53,6 @@ dependencies {
     implementation(compose)
     androidTestImplementation(compose)
     implementation(libs.compose.material3)
-    implementation(libs.compose.icons)
     implementation(libs.compose.preview)
     debugImplementation(libs.compose.tooling)
     implementation(libs.activity)
@@ -68,14 +70,17 @@ dependencies {
     // in both graphs instead of adding a second serializer runtime to the test APK.
     implementation(platform(libs.serialization.bom))
     implementation(libs.okhttp)
+    implementation(libs.jsoup)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
     implementation(libs.haze)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.hls)
+    implementation(libs.media3.inspector)
     implementation(libs.media3.session)
     implementation(libs.media3.okhttp)
     implementation(libs.media3.database)
+    implementation(libs.media3.transformer)
     testImplementation(libs.sqlite)
     testImplementation(libs.junit)
     testImplementation(libs.json)

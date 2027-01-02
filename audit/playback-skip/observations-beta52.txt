@@ -1,0 +1,160 @@
+youtube-deny-no.log
+1100 resolve A version=1 failed=null
+1158 serve v=1 0-524287
+1169 A 0 2 false -9223372036854775807
+1352 A 0 3 true 12287
+3271 A 1796 3 true 12287
+5164 403 offset=524288 pos=3758
+5178 403 offset=524288 pos=3758
+5354 A 3968 3 true 12287
+5541 A 4000 2 false 12287
+6185 403 offset=524288 pos=4000
+7447 A 4000 2 false 12287
+8192 403 offset=524288 pos=4000
+8215 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+8274 resolve A version=2 failed=youtube
+8282 serve v=2 0-524287
+8318 serve v=2 512044-1036331
+8320 cut pos=4000
+8335 403 offset=524288 pos=4000
+9340 403 offset=524288 pos=4000
+9589 A 4000 2 false 12287
+11345 403 offset=524288 pos=4000
+11365 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+11406 A 4000 1 false 12287
+11664 A 4000 1 false 12287
+13737 A 4000 1 false 12287
+15807 A 4000 1 false 12287
+17881 A 4000 1 false 12287
+19963 A 4000 1 false 12287
+22076 A 4000 1 false 12287
+24177 A 4000 1 false 12287
+24230 maxA=4000 last=A1false versions=2
+OK (1 test)
+
+youtube-deny-yes.log
+1070 resolve A version=1 failed=prefetch
+1074 resolve B version=0 failed=prefetch
+1149 serve v=1 0-524287
+1169 A 0 2 false -9223372036854775807
+1349 A 11 3 true 12287
+3305 A 1781 3 true 12287
+5100 403 offset=524288 pos=3763
+5387 A 3995 3 true 12287
+5436 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+5463 A 4000 1 false 12287
+5473 resolve A version=2 failed=wave
+5481 serve v=2 0-524287
+5519 A 4000 2 false -9223372036854775807
+5545 serve v=2 512044-1036331
+5554 cut pos=4000
+5583 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+5590 A 4000 1 false 12287
+5618 serve v=0 0-524287
+5651 serve v=0 524288-1048575
+5668 B 0 2 false 12287
+5671 serve v=0 1048576-1572863
+5722 B 0 3 true 12287
+5723 maxA=4000 last=B3true versions=2
+OK (1 test)
+
+youtube-ok-no.log
+1162 resolve A version=1 failed=null
+1209 serve v=1 0-524287
+1216 A 0 2 false -9223372036854775807
+1302 serve v=1 524288-1048575
+1319 serve v=1 1048576-1572863
+1387 A 0 3 true 12287
+1402 resolve B version=0 failed=null
+1411 serve v=0 0-524287
+1432 serve v=0 524288-1048575
+1441 serve v=0 1048576-1572863
+3345 A 1783 3 true 12287
+5473 A 3801 3 true 12287
+7569 A 6065 3 true 12287
+9677 A 8077 3 true 12287
+11781 A 10346 3 true 12287
+13749 B 16 3 true 12287
+13750 maxA=12268 last=B3true versions=1
+OK (1 test)
+
+youtube-ok-yes.log
+1070 resolve A version=1 failed=prefetch
+1072 resolve B version=0 failed=prefetch
+1140 serve v=1 0-524287
+1164 A 0 2 false -9223372036854775807
+1244 serve v=1 524288-1048575
+1260 serve v=1 1048576-1572863
+1327 serve v=0 0-524287
+1343 A 0 3 true 12287
+1353 serve v=0 524288-1048575
+1362 serve v=0 1048576-1572863
+3286 A 1790 3 true 12287
+5398 A 3803 3 true 12287
+7514 A 6065 3 true 12287
+9627 A 8074 3 true 12287
+11741 A 10336 3 true 12287
+13700 B 16 3 true 12287
+13714 maxA=12291 last=B3true versions=1
+OK (1 test)
+
+youtube-once-no.log
+1133 resolve A version=1 failed=null
+1180 serve v=1 0-524287
+1183 A 0 2 false -9223372036854775807
+1355 A 0 3 true 12287
+3281 A 1788 3 true 12287
+5213 403 offset=524288 pos=3760
+5234 403 offset=524288 pos=3814
+5376 A 3968 3 true 12287
+5534 A 4000 2 false 12287
+6243 403 offset=524288 pos=4000
+7464 A 4000 2 false 12287
+8253 403 offset=524288 pos=4000
+8281 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+8331 resolve A version=2 failed=youtube
+8339 serve v=2 0-524287
+8452 serve v=2 512044-1036331
+8541 serve v=2 1036332-1560619
+8559 A 4011 3 true 12287
+8580 serve v=2 1560620-1572863
+8764 resolve B version=0 failed=null
+8802 serve v=0 0-524287
+8851 serve v=0 524288-1048575
+8875 serve v=0 1048576-1572863
+9686 A 5092 3 true 12287
+11795 A 7102 3 true 12287
+13926 A 9392 3 true 12287
+16005 A 11400 3 true 12287
+16846 B 15 3 true 12287
+16849 maxA=12288 last=B3true versions=2
+OK (1 test)
+
+youtube-once-yes.log
+1235 resolve A version=1 failed=prefetch
+1237 resolve B version=0 failed=prefetch
+1418 serve v=1 0-524287
+1423 A 0 2 false -9223372036854775807
+1579 A 11 3 true 12287
+3513 A 1776 3 true 12287
+5337 403 offset=524288 pos=3787
+5602 A 3994 3 true 12287
+5671 error ERROR_CODE_IO_NETWORK_CONNECTION_FAILED pos=4000
+5710 resolve A version=2 failed=wave
+5721 serve v=2 0-524287
+5754 A 4000 2 false -9223372036854775807
+5757 serve v=2 512044-1036331
+5768 serve v=2 1036332-1560619
+5782 serve v=2 1560620-1572863
+5849 serve v=0 0-524287
+5860 A 4000 3 true 12287
+5876 serve v=0 524288-1048575
+5884 serve v=0 1048576-1572863
+7741 A 5792 3 true 12287
+9826 A 7803 3 true 12287
+11955 A 10065 3 true 12287
+14032 A 12153 3 true 12287
+14207 B 21 3 true 12287
+14207 maxA=12264 last=B3true versions=2
+OK (1 test)
+

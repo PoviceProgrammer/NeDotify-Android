@@ -6,21 +6,25 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import ru.nedotify.app.ui.style.BrandedReveal
+import ru.nedotify.app.ui.style.controls.*
 
 @Composable
-fun DesktopImportControls(busy:Boolean,onImport:(String)->Unit) {
+fun DesktopImportControls(busy:Boolean,onImport:(String)->Unit, compact: Boolean = false) {
     var origin by rememberSaveable {mutableStateOf("")}
     var closed by rememberSaveable {mutableStateOf(false)}
-    Column(Modifier.fillMaxWidth().glass().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    SettingsControlGroup(compact, 10.dp) {
         Text("Перенести библиотеку с ПК",style=MaterialTheme.typography.titleMedium)
-        Text("Можно выбрать БД и соответствующий файл -wal вместе. Выберите полную копию nedotify_storage.db после закрытия настольного плеера. Файл проверяется и открывается только для чтения.",
+        Text("Закройте настольный плеер, дождитесь его завершения и скопируйте nedotify_storage.db. В системном окне выберите этот файл. Приложение прочитает копию базы.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(origin,{origin=it.take(80)},label={Text("Имя источника, например «Домашний ПК»")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!busy)
+        BrandedField(origin,{origin=it.take(80)},label={Text("Имя источника, например «Домашний ПК»")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!busy)
         Text("Повторный перенос с того же ПК узнаётся по постоянному идентификатору внутри копии. Имя источника — только подпись для вас.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         SettingSwitch("Настольный плеер закрыт","В копии сохранены все изменения базы",closed,{closed=it})
-        OutlinedButton({onImport(origin.trim())},enabled=!busy&&closed&&origin.isNotBlank()&&origin.none {it.isISOControl()},modifier=Modifier.fillMaxWidth()) {
+        BrandedOutlinedButton({onImport(origin.trim())},enabled=!busy&&closed&&origin.isNotBlank()&&origin.none {it.isISOControl()},modifier=Modifier.fillMaxWidth()) {
             Text("Выбрать копию БД ПК")
         }
+        // Same busy pattern as BackupControls, revealed through the Branded voice only.
+        BrandedReveal(busy) { BrandedLinearProgress(null, Modifier.fillMaxWidth()) }
     }
 }

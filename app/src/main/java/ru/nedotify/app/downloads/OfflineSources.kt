@@ -10,9 +10,17 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import android.net.Uri
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import ru.nedotify.app.data.SourceFailure
+
+internal const val DEFAULT_OFFLINE_REMOVAL_TIMEOUT_MS = 12_000L
+
+internal class OfflineReadLeaseTimeoutException(message: String) : java.io.IOException(message)
 
 /** Disk removal waits for actual loader closes, not merely an asynchronous player stop. */
 class OfflineReadLeases {
@@ -32,10 +40,21 @@ class OfflineReadLeases {
             }
         }
     }
-    suspend fun awaitClosed(id:String) {changes.first {synchronized(lock){(readers[id] ?: 0)==0}}}
-    suspend fun <T> withRemoval(id:String,block:suspend ()->T):T {
+    suspend fun awaitClosed(id: String, timeoutMs: Long = DEFAULT_OFFLINE_REMOVAL_TIMEOUT_MS) {
+        try {
+            withTimeout(timeoutMs) {
+                changes.first { synchronized(lock) { (readers[id] ?: 0) == 0 } }
+            }
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw OfflineReadLeaseTimeoutException("Офлайн-файл всё ещё используется плеером. Повторите удаление").also {
+                it.initCause(timeout)
+            }
+        }
+    }
+    suspend fun <T> withRemoval(id: String, timeoutMs: Long = DEFAULT_OFFLINE_REMOVAL_TIMEOUT_MS, block: suspend () -> T): T {
         synchronized(lock){check(removing.add(id)){"Removal already in progress"}}
-        try {awaitClosed(id);return block()}
+        try {awaitClosed(id, timeoutMs);return block()}
         finally {synchronized(lock){removing.remove(id);changes.value++}}
     }
 }

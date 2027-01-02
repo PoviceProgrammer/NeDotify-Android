@@ -1,0 +1,33 @@
+NeDotify36 API 36, 320 × 640 mdpi; 2026-12-19.
+Debug APK SHA-256 ABC7841D22EBB55748610A27549F0B4DC140AB8F84B18C77CA2AAF8976A876FC
+Native diagnostic and integration results:
+ru.nedotify.app.ui.MotionAudit:
+MOTION mini home=266.0 drag=203.6 after=[203.6, 206.92566, 214.45729, 223.55183, 232.61763, 240.79005] id=A
+MOTION tab partial fraction=0.18181819 dockX=36.555748 initial=19.0
+MOTION tab cancel current=HOME target=HOME fraction=0.0 dockX=19.0 samples=[36.555748, 31.479284, 23.111423, 20.38707, 19.506302, 19.18224, 19.059166, 19.015446, 19.00259, 19.000141, 19.0, 19.0]
+MOTION tab beforeRelease fraction=0.8068182 incomingX=0.0.dp active=HOME dockX=88.95462
+MOTION position normal=[[10224, 10244, 10263, 10282], [10508, 10524, 10540, 10556], [10764, 10780, 10796, 10812]] lateTail=[11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368, 11368] resume=[11428, 11467, 11503]
+MOTION wave pause changed pixels first-to-during=273 during-to-rest=200
+MOTION row returning=84.0 regrab=false next=70.0
+MOTION lyrics initial=218.0 interval=192 values=[217.0, 218.0, 217.0, 218.0, 218.0, 217.0, 218.0] final=218.0
+MOTION glass=true samples=[10064, 10080, 10096, 10112, 10128, 10144, 10160, 10176, 10192, 10208, 10224, 10240, 10256, 10272, 10288, 10304] after=[10314, 10325, 10337]
+MOTION row returning=84.0 regrab=true next=78.0
+MOTION lyrics initial=218.0 interval=960 values=[217.0, 218.0, 217.0, 218.0, 218.0, 217.0, 218.0] final=218.0
+MOTION mini home=266.0 drag=203.6 after=[203.6, 206.92566, 214.45729, 223.55183, 232.61763, 240.79005] id=B
+MOTION lyrics initial=218.0 interval=400 values=[217.0, 218.0, 217.0, 218.0, 218.0, 217.0, 218.0] final=218.0
+MOTION scrim luminance start=0.17511792 first=0.17511792 during=0.12726301 end=0.07214797
+MOTION sheet Y=320.0 after1=320.0 during=549.0 calls1=0 final=1
+MOTION glass=false samples=[10064, 10080, 10096, 10112, 10128, 10144, 10160, 10176, 10192, 10208, 10224, 10240, 10256, 10272, 10288, 10304] after=[10314, 10325, 10337]
+ru.nedotify.app.ui.NavigationTest:........
+ru.nedotify.app.ui.WindowMotionTest:...
+ru.nedotify.app.ui.ScrollChromeTest:..
+ru.nedotify.app.ui.LiquidMiniPlayerNativeTest:..........
+ru.nedotify.app.ui.GestureControlsTest:.......
+ru.nedotify.app.ui.PlayerCustomizationScreenTest:.....
+ru.nedotify.app.ui.BrandedHomeNativeTest:..
+ru.nedotify.app.ui.BrandedPlaylistPageTest:......
+Time: 174.509
+OK (68 tests)
+Also included: ArtistProfileNativeTest (1) and LyricsNativeValidationTest (10).
+JVM: 1245 tests, 0 failures, 0 errors, 0 skipped.
+Gradle lintDebug: 0 errors, 22 warnings. compileReleaseKotlin: successful.

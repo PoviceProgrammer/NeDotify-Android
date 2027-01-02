@@ -17,11 +17,25 @@ class NowPlayingQueueTest {
                 "getDuration"->C.TIME_UNSET
                 "getPlaybackState"->Player.STATE_IDLE
                 "getCurrentMediaItemIndex","getRepeatMode","getMediaItemCount"->0
-                "isPlaying","getShuffleModeEnabled","getPlayWhenReady"->false
+                "isPlaying","getShuffleModeEnabled","getPlayWhenReady","isCommandAvailable"->false
                 else->throw AssertionError("Unexpected projection call ${method.name}")
             }
         } as Player
         assertEquals(12_000L,playbackSnapshot(player,NowPlaying(),false,null).duration)
+    }
+    @Test fun `next requires a successor in the actual traversal and an available command`() {
+        fun player(next:Boolean,allowed:Boolean)=Proxy.newProxyInstance(
+            Player::class.java.classLoader,arrayOf(Player::class.java),
+        ){_,method,args->
+            when(method.name) {
+                "isCommandAvailable"->{assertEquals(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,args.single());allowed}
+                "hasNextMediaItem"->next
+                else->throw AssertionError("Unexpected next command lookup ${method.name}")
+            }
+        } as Player
+        assertFalse(canSkipToNext(player(next=false,allowed=true)))
+        assertFalse(canSkipToNext(player(next=true,allowed=false)))
+        assertTrue(canSkipToNext(player(next=true,allowed=true)))
     }
     private fun media(id:String,title:String,artist:String="")=MediaItem.Builder().setMediaId(id)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build()).build()

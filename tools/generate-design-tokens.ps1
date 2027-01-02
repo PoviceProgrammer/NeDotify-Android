@@ -41,13 +41,13 @@ foreach ($theme in @('dark','light')) {
     $kt.Add('    }')
 }
 $css.Add(':root {')
-foreach ($group in @('spacing','radius','motion','layout')) {
+foreach ($group in @('spacing','radius','motion','motionBranded','interaction','elevation','layout')) {
     if (-not $tokens.$group) { throw "Missing token group '$group'." }
     $kt.Add("    object $($group.Substring(0,1).ToUpperInvariant() + $group.Substring(1)) {")
     foreach ($property in $tokens.$group.PSObject.Properties) {
         if ($property.Name -cnotmatch '^[a-z][a-zA-Z0-9]*$') { throw "Invalid token name '$($property.Name)'." }
         $value = Number $property.Value "$group.$($property.Name)"
-        $unit = if ($group -eq 'motion') { 'ms' } else { 'px' }
+        $unit = if ($group -in @('motion','motionBranded')) { 'ms' } elseif ($group -eq 'interaction') { '' } else { 'px' }
         $css.Add("  --$group-$(Kebab $property.Name): $value$unit;")
         $kt.Add("        const val $($property.Name): Int = $value")
     }

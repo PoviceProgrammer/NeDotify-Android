@@ -117,4 +117,132 @@ class StreamCacheTest {
         ready.complete(Unit)
         assertEquals("shared",second.await().url);assertEquals(1,calls)
     }
+
+    @Test fun `fresh returns non-expired entry, evicts expired entry, and ignores zero-expiry streams`() = runTest {
+        var now = 0L
+        var calls = 0
+        val cache = StreamCache(backgroundScope, now = { now }, expiryMarginMs = 5_000) { id ->
+            calls++
+            if (id == "ephemeral") ResolvedStream("https://cdn/ephemeral", expiresAt = 0L)
+            else ResolvedStream("https://cdn/$calls", expiresAt = now + 20_000L)
+        }
+        assertEquals("https://cdn/1", cache.get("yt").url)
+        assertEquals("https://cdn/1", cache.fresh("yt")?.url)
+        assertTrue(cache.hasFresh("yt"))
+
+        now = 15_000L
+        assertNull(cache.fresh("yt"))
+        assertFalse(cache.hasFresh("yt"))
+
+        assertEquals("https://cdn/ephemeral", cache.get("ephemeral").url)
+        assertNull(cache.fresh("ephemeral"))
+    }
+
+    @Test fun `invalidateIfUrl only removes matching stale url and keeps newer replacement`() = runTest {
+        var calls = 0
+        val cache = StreamCache(backgroundScope, now = { 0L }, expiryMarginMs = 0L) {
+            ResolvedStream("https://cdn/${++calls}", expiresAt = 1_000L)
+        }
+        val first = cache.get("yt")
+        cache.invalidateIfUrl("yt", "https://cdn/other")
+        assertEquals(first, cache.fresh("yt"))
+
+        cache.invalidateIfUrl("yt", first.url)
+        assertNull(cache.fresh("yt"))
+
+        val second = cache.get("yt")
+        cache.invalidateIfUrl("yt", first.url)
+        assertEquals(second, cache.fresh("yt"))
+    }
+
+    @Test fun searchWarmupAndPlaybackShareOneResolutionWithoutPersistedMetadata() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        var foregroundLoads = 0
+        var backgroundLoads = 0
+        val cache = StreamCache(backgroundScope, now = { 0L }, expiryMarginMs = 0L) {
+            foregroundLoads++
+            error("The foreground must join the search's existing flight")
+        }
+        val warmup = async {
+            cache.get("youtube:42|high") {
+                backgroundLoads++
+                ready.await()
+                ResolvedStream("https://cdn/search", expiresAt = 30_000L)
+            }
+        }
+        runCurrent()
+        val selected = async { cache.get("youtube:42|high") }
+        runCurrent()
+        warmup.cancelAndJoin()
+        ready.complete(Unit)
+        assertEquals("https://cdn/search", selected.await().url)
+        assertEquals("https://cdn/search", cache.get("youtube:42|high").url)
+        assertEquals(1, backgroundLoads)
+        assertEquals(0, foregroundLoads)
+    }
+
+    @Test fun switchingNetworkInvalidatesSignedUrlsAndOldInflightResolutions() = runTest {
+        var network = 1L
+        var calls = 0
+        val ready = CompletableDeferred<Unit>()
+        val cache = StreamCache(backgroundScope, now = { 0L }, expiryMarginMs = 0L, networkIdentity = { network }) { key ->
+            val call = ++calls
+            if (key == "inflight" && network == 1L) ready.await()
+            ResolvedStream("stream-$call", expiresAt = 30_000L)
+        }
+        assertEquals("stream-1", cache.get("cached").url)
+        val old = async { cache.get("inflight") }
+        runCurrent()
+        network = 2L
+        assertNull(cache.fresh("cached"))
+        assertEquals("stream-3", cache.get("inflight").url)
+        ready.complete(Unit)
+        runCurrent()
+        assertTrue(old.isCancelled)
+        assertEquals("stream-3", cache.get("inflight").url)
+    }
+
+    @Test fun explicitPlaybackRetriesAfterSpeculativeFlightFails() = runTest {
+        val finish = CompletableDeferred<Unit>()
+        var actualCalls = 0
+        val supervisor = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val cache = StreamCache(supervisor, now = { 0L }, expiryMarginMs = 0L) {
+            actualCalls++
+            ResolvedStream("actual", expiresAt = 100L)
+        }
+        try {
+            val warm = async { runCatching { cache.get("recording") { finish.await(); throw SourceFailure("temporary") } } }
+            runCurrent()
+            val play = async { cache.get("recording") }
+            runCurrent()
+            finish.complete(Unit)
+            assertTrue(warm.await().isFailure)
+            assertEquals("actual", play.await().url)
+            assertEquals(1, actualCalls)
+        } finally { supervisor.cancel() }
+    }
+
+    @Test fun exactStreamKeyDifferentiatesQualityScopeAndExternalNetworkSyncAvoidsDuplicateCallback() = runTest {
+        var network = "wifi|wlan0"
+        var callbacks = 0
+        val cache = StreamCache(
+            backgroundScope,
+            now = { 0L },
+            expiryMarginMs = 0L,
+            networkIdentity = { network },
+            onNetworkChanged = { callbacks++ },
+        ) { key -> ResolvedStream("https://cdn/$key", expiresAt = 60_000L) }
+
+        cache.get("yandex:1|high|yandex:guest:0|audio/mpeg")
+        assertTrue(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:user42:1|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|standard|yandex:guest:0|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mp4"))
+
+        network = "wifi,vpn|tun0"
+        cache.onExternalNetworkChange()
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mpeg"))
+        assertEquals(0, callbacks)
+    }
+
 }

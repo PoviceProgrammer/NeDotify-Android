@@ -53,13 +53,13 @@ class AuditUiRegressionTest {
             LiquidPlayerContent(NowPlaying(id="fixture",title="Тестовый трек"),favorite,
                 {favorite=!favorite;toggles++}, {},{},{},{},{},{},{},{},timeline={})
         }
-        compose.onNodeWithContentDescription("В избранное").performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithContentDescription("В избранное").assertIsOff().performClick()
         compose.onNodeWithContentDescription("Убрать из избранного").assertIsOn().performClick()
         compose.onNodeWithContentDescription("В избранное").assertIsOff()
         compose.runOnIdle {assertEquals(2,toggles)}
     }
 
-    @Test fun profileHeaderOffersSettingsWithoutAnotherProfileButton() {
+    @Test fun profileOffersSettingsInBottomNavigationWithoutAnotherProfileButton() {
         var settings=0
         content {
             LiquidAppChrome(RootTab.HOME,title="Профиль",showProfile=false,onTab={},onSettings={settings++}) {}
@@ -94,10 +94,10 @@ class AuditUiRegressionTest {
         val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("MiniPlayer (${mini.bottom}) should sit above bottom navigation (${nav.top})", mini.bottom <= nav.top)
-        compose.onNodeWithText("Главная").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Главная").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(RootTab.HOME, tab) }
-        compose.onNodeWithText("Поиск").assertIsDisplayed()
-        compose.onNodeWithText("Библиотека").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Поиск").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Библиотека").assertIsDisplayed()
     }
 
     @Test fun rightCornerDockCombinesMiniPlayerAboveNavigationInRightHalf() {
@@ -143,9 +143,17 @@ class AuditUiRegressionTest {
     @Test fun dockPlacementControlsShowNarrowNoticeAndInvokeSelection() {
         val selected = mutableListOf<String>()
         content {
-            DockPlacementControls(placement = "bottom", wideScreenNow = false, onSelect = { selected += it })
+            DockPlacementControls(
+                selectedPlacement = "bottom",
+                dockOnInnerScreen = true,
+                showInnerScreenToggle = false,
+                screenRole = DisplayScreenRole.SINGLE,
+                wideScreenNow = false,
+                onSelectPlacement = { selected += it },
+                onToggleInnerScreen = {},
+            )
         }
-        compose.onNodeWithText("Применяется автоматически", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Классическое расположение", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Слева").performClick()
         compose.onNodeWithText("Справа").performClick()
         compose.onNodeWithText("Снизу").performClick()
@@ -156,16 +164,16 @@ class AuditUiRegressionTest {
         var innerEnabled = true
         content {
             DockPlacementControls(
-                placement = "right",
-                wideScreenNow = true,
-                onSelect = {},
+                selectedPlacement = "right",
                 dockOnInnerScreen = innerEnabled,
                 showInnerScreenToggle = true,
                 screenRole = DisplayScreenRole.INNER,
-                onInnerScreenChange = { innerEnabled = it },
+                wideScreenNow = true,
+                onSelectPlacement = {},
+                onToggleInnerScreen = { innerEnabled = it },
             )
         }
-        compose.onNodeWithText("Боковая панель на внутреннем экране").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Включать на внутреннем экране").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(false, innerEnabled) }
     }
 

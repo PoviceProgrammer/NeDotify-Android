@@ -11,10 +11,11 @@ import org.json.JSONObject
 
 data class ProviderConnectionStatus(val spotifyConfigured:Boolean=false,val spotifyConnected:Boolean=false,
     val yandexConnected:Boolean=false,val yandexName:String="",val busy:Boolean=false,val error:String?=null,
-    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0,val spotifyRevision:Long=0)
+    val spotifyClientId:String="",val spotifyPending:Boolean=false,val yandexRevision:Long=0,val spotifyRevision:Long=0,
+    val lastFmConfigured:Boolean=false,val lastFmRevision:Long=0)
 
 /**
- * The credentials of the two music services.
+ * The credentials of the music services.
  *
  * Three rules hold the model together:
  *
@@ -34,9 +35,13 @@ data class ProviderConnectionStatus(val spotifyConfigured:Boolean=false,val spot
  */
 class ProviderConnections(
     private val store:ProviderSecretStore,http:OkHttpClient,
-    internal val endpoints:ProviderEndpoints=ProviderEndpoints(),private val now:()->Long=System::currentTimeMillis
+    internal val endpoints:ProviderEndpoints=ProviderEndpoints(),
+    private val spotifyRedirectUri: String = AuthPkce.REDIRECT,
+    private val now:()->Long=System::currentTimeMillis
 ) {
-    constructor(context:Context,http:OkHttpClient):this(SecureProviderStore(context.applicationContext),http)
+    constructor(context:Context,http:OkHttpClient):this(
+        SecureProviderStore(context.applicationContext), http, spotifyRedirectUri = AuthPkce.redirectUri(context)
+    )
     private val lock=Mutex()
     /**
      * The application scope. The token exchange and the token refresh outlive
@@ -47,6 +52,7 @@ class ProviderConnections(
     private var clientId=""
     private var token:ProviderToken?=null
     private var yandexToken:String?=null
+    private var lastFmKey:String?=null
     private var yandexUid=""
     private var pending:PendingLogins=PendingLogins.EMPTY
     private var spotifyGeneration=0L
@@ -61,13 +67,18 @@ class ProviderConnections(
     private val spotifyRefresh=SingleFlight<Access>()
     /** One re-validation at a time per credential. */
     private val yandexRevalidation=SingleFlight<YandexVerdict>()
+    /** One Spotify re-validation at a time per access token. */
+    private val spotifyRevalidation=SingleFlight<YandexVerdict>()
     /** One exchange at a time per callback: a repeated delivery spends the code once. */
     private val spotifyExchange=SingleFlight<Unit>()
     private val _status=MutableStateFlow(ProviderConnectionStatus())
     val status=_status.asStateFlow()
     val spotify=SpotifyCatalog(this)
     val yandex=YandexCatalog(this)
-    private companion object {const val YANDEX_CLIENT="YandexMusicAndroid/24023621"}
+    private companion object {
+        const val YANDEX_CLIENT="YandexMusicAndroid/24023621"
+        val lastFmKeyPattern=Regex("[0-9a-fA-F]{32}")
+    }
 
     /**
      * What the store holds for one key.
@@ -152,6 +163,7 @@ class ProviderConnections(
                 }
             }
             val credential=yandex.value
+            lastFmKey=recover("lastfm_key") { it.takeIf(lastFmKeyPattern::matches) }.value
             yandexToken=credential?.access;yandexUid=credential?.uid.orEmpty()
             _status.value=_status.value.copy(yandexName=credential?.name.orEmpty())
             if(yandex.state==RecordState.ABSENT||yandex.state==RecordState.CORRUPT)store.remove("yandex_user")
@@ -162,7 +174,7 @@ class ProviderConnections(
     private fun publish() {
         _status.value=_status.value.copy(spotifyConfigured=clientId.isNotEmpty(),spotifyConnected=token!=null,
             spotifyClientId=clientId,spotifyPending=pending.isNotEmpty(),yandexConnected=yandexToken!=null,yandexRevision=yandexGeneration,spotifyRevision=spotifyRevision,
-            busy=busyCount>0)
+            busy=busyCount>0,lastFmConfigured=lastFmKey!=null)
     }
     /**
      * One action at a time.
@@ -192,6 +204,23 @@ class ProviderConnections(
         }
     }
     suspend fun initialize()=action {Unit}
+    internal suspend fun lastFmApiKey():String? = withContext(Dispatchers.IO) {
+        load()
+        lock.withLock { lastFmKey }
+    }
+    suspend fun configureLastFm(value:String)=action {
+        val key=value.trim()
+        if(!lastFmKeyPattern.matches(key))throw SourceFailure("Ключ Last.fm должен содержать 32 шестнадцатеричных символа")
+        lock.withLock {
+            store.write("lastfm_key",key)
+            lastFmKey=key
+            _status.value=_status.value.copy(lastFmRevision=_status.value.lastFmRevision+1)
+        }
+    }
+    internal suspend fun hasSpotifyConnection(): Boolean = withContext(Dispatchers.IO) {
+        load()
+        lock.withLock { token != null }
+    }
     suspend fun configureSpotify(value:String)=action {
         val id=AuthPkce.validateClientId(value)
         lock.withLock {
@@ -221,7 +250,7 @@ class ProviderConnections(
             store.write("spotify_pending",updated.json());pending=updated
         }
         endpoints.spotifyAuthorize.newBuilder().addQueryParameter("client_id",id)
-            .addQueryParameter("response_type","code").addQueryParameter("redirect_uri",AuthPkce.REDIRECT)
+            .addQueryParameter("response_type","code").addQueryParameter("redirect_uri",spotifyRedirectUri)
             .addQueryParameter("scope",AuthPkce.SCOPE).addQueryParameter("state",next.state)
             .addQueryParameter("code_challenge_method","S256").addQueryParameter("code_challenge",AuthPkce.challenge(next.verifier)).build().toString()
     }
@@ -250,7 +279,7 @@ class ProviderConnections(
         }
     }.also {it.start()}
     private suspend fun exchange(raw:String) {
-        val callback=AuthPkce.parse(raw)
+        val callback=AuthPkce.parse(raw, spotifyRedirectUri)
         // One exchange per callback: a repeated delivery of the same intent must
         // not spend the code a second time.
         spotifyExchange.run(SecretKeyRef(callback.state),scope) {exchangeRedirect(callback)}
@@ -280,13 +309,13 @@ class ProviderConnections(
     private suspend fun exchangeToken(awaiting:PendingSpotify,code:String) {
         val client=lock.withLock {clientId}
         val body=FormBody.Builder().add("client_id",client).add("grant_type","authorization_code")
-            .add("code",code).add("redirect_uri",AuthPkce.REDIRECT).add("code_verifier",awaiting.verifier).build()
+            .add("code",code).add("redirect_uri",spotifyRedirectUri).add("code_verifier",awaiting.verifier).build()
         val received=try {ProviderToken.response(ProviderPayload.json(network,Request.Builder().url(endpoints.spotifyToken).post(body).build()),now())}
         catch(error:SourceFailure){throw providerFailure("spotify",error)}
         lock.withLock {
             // The pending login must still be there: a logout or a new login wins.
             if(pending.match(awaiting.state)==null)throw changed()
-            store.write("spotify_token",received.json());token=received;spotifyGeneration++
+            store.write("spotify_token",received.json());token=received;spotifyGeneration++;spotifyRevision++
             // The login is consumed only now: the token has been stored.
             dropPending(awaiting.state);publish()
         }
@@ -306,7 +335,12 @@ class ProviderConnections(
     }
     suspend fun logout(provider:String)=action {
         when(provider) {
-            "spotify"->lock.withLock {store.remove("spotify_token");store.remove("spotify_pending");token=null;pending=PendingLogins.EMPTY;spotifyGeneration++}
+            "lastfm"->lock.withLock {
+                store.remove("lastfm_key")
+                lastFmKey=null
+                _status.value=_status.value.copy(lastFmRevision=_status.value.lastFmRevision+1)
+            }
+            "spotify"->lock.withLock {store.remove("spotify_token");store.remove("spotify_pending");token=null;pending=PendingLogins.EMPTY;spotifyGeneration++;spotifyRevision++}
             "yandex"->lock.withLock {store.remove("yandex_token");store.remove("yandex_user");yandexToken=null;yandexUid="";yandexGeneration++;_status.value=_status.value.copy(yandexName="")}
             // The started login is abandoned. The account keeps its own state.
             "spotify-login"->cancelSpotifyLogin()
@@ -327,6 +361,7 @@ class ProviderConnections(
     private suspend fun refreshSpotify(current:ProviderToken,generation:Long):Access {
         // Another caller may have refreshed while this one waited for the flight.
         val live=lock.withLock {token to spotifyGeneration}
+        if(live.second!=generation)throw changed()
         val already=live.first
         if(already!=null && already.access!=current.access && already.fresh(now()))return Access(already.access,live.second)
         if(current.refresh.isBlank()) {
@@ -335,19 +370,19 @@ class ProviderConnections(
         }
         val client=lock.withLock {clientId}
         val body=FormBody.Builder().add("client_id",client).add("grant_type","refresh_token").add("refresh_token",current.refresh).build()
-        val response=try {ProviderPayload.json(network,Request.Builder().url(endpoints.spotifyToken).post(body).build())}
+        val response=try {network.oauthJson(Request.Builder().url(endpoints.spotifyToken).post(body).build())}
         catch(error:SourceFailure){
             // A rejected refresh token means the login is over: `invalid_grant`
             // (400) is the normal answer of Spotify for an expired refresh token,
             // and the message must name the credential.
-            val lost=error.httpCode==400||error.httpCode==401
+            val lost=error.httpCode==401 || (error.httpCode==400 && (error as? OAuthFailure)?.oauthError=="invalid_grant")
             if(lost)dropSpotify(current.access,generation)
             throw providerFailure("spotify",error,lost=lost)
         }
         val refreshed=ProviderToken.response(response,now(),current.refresh)
         return lock.withLock {
             // A logout or a new login during the refresh wins: the old token must not come back.
-            if(token?.access!=current.access)throw changed()
+            if(spotifyGeneration!=generation || token?.access!=current.access)throw changed()
             store.write("spotify_token",refreshed.json());token=refreshed;publish()
             Access(refreshed.access,spotifyGeneration)
         }
@@ -355,7 +390,7 @@ class ProviderConnections(
     private suspend fun dropSpotify(access:String,generation:Long) {
         lock.withLock {
             if(spotifyGeneration==generation && token?.access==access) {
-                store.remove("spotify_token");token=null;spotifyGeneration++;publish()
+                store.remove("spotify_token");token=null;spotifyGeneration++;spotifyRevision++;publish()
             }
         }
     }
@@ -378,10 +413,26 @@ class ProviderConnections(
         }
     }}
     /** Nonsecret scope for account-bound playback caches. A refresh does not change identity. */
-    internal suspend fun yandexScope():String=withContext(Dispatchers.IO){load();lock.withLock {
-        if(yandexToken==null || yandexUid.isEmpty())throw SourceFailure("Подключите Яндекс Музыку в настройках")
-        "yandex:$yandexUid:$yandexGeneration"
+    internal suspend fun yandexScope(allowGuest: Boolean = false):String=withContext(Dispatchers.IO){load();lock.withLock {
+        if(yandexToken==null || yandexUid.isEmpty()) {
+            if (!allowGuest) throw SourceFailure("Подключите Яндекс Музыку в настройках")
+            "yandex:guest:$yandexGeneration"
+        } else "yandex:$yandexUid:$yandexGeneration"
     }}
+
+    internal suspend fun getGuestYandexTrack(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        require(path.matches(Regex("tracks/[0-9]{1,24}(/download-info)?")))
+        val builder = apiUrl(endpoints.yandexApi, path).newBuilder()
+        params.forEach { (name, value) -> builder.addQueryParameter(name, value) }
+        val request = Request.Builder()
+            .url(builder.build())
+            .header("X-Yandex-Music-Client", YANDEX_CLIENT)
+            .build()
+        return ProviderPayload.json(network, request, providerPayloadLimit("yandex", path))
+    }
     private fun changed()=SourceFailure("Подключение к сервису изменилось. Повторите действие")
     private suspend fun checkAccess(provider:String,access:Access)=withContext(Dispatchers.IO) {lock.withLock {
         if((provider=="spotify" && (access.generation!=spotifyGeneration || token==null)) ||
@@ -424,8 +475,32 @@ class ProviderConnections(
             val result=ProviderPayload.json(network,request.header("Authorization","Bearer ${refreshed.value}").build(),limit)
             checkAccess("spotify",refreshed);return result
         } catch(retry:SourceFailure) {
-            if(retry.httpCode==401)dropSpotify(refreshed.value,refreshed.generation)
+            if(retry.httpCode==401) {
+                val verdict=revalidateSpotify(refreshed.value)
+                if(verdict==YandexVerdict.DEAD) {
+                    dropSpotify(refreshed.value,refreshed.generation)
+                    throw providerFailure("spotify",retry,lost=true)
+                }
+                throw ProviderRequestRejectedFailure("Spotify отклонил запрос. Повторите попытку или подключите сервис заново",401)
+            }
             throw providerFailure("spotify",retry)
+        }
+    }
+    private suspend fun revalidateSpotify(accessToken:String):YandexVerdict=spotifyRevalidation.run(SecretKeyRef(accessToken),scope) {
+        try {
+            val url=apiUrl(endpoints.spotifyApi,"me")
+            ProviderPayload.json(network,Request.Builder().url(url).header("Authorization","Bearer $accessToken").build())
+            YandexVerdict.ALIVE
+        } catch(error:SourceFailure) {
+            when(error.httpCode) {
+                401->YandexVerdict.DEAD
+                403->YandexVerdict.RESTRICTED
+                else->YandexVerdict.UNKNOWN
+            }
+        } catch(cancelled:CancellationException) {
+            throw cancelled
+        } catch(_:Exception) {
+            YandexVerdict.UNKNOWN
         }
     }
     /**
@@ -493,6 +568,9 @@ class ProviderConnections(
     /** The failure of a provider call, with the service it belongs to named. */
     private fun providerFailure(provider:String,error:SourceFailure,credential:YandexCredentialAction?=null,lost:Boolean=false):SourceFailure {
         val message=providerAuthMessage(provider,error.httpCode,credential,lost)?:return error
+        if(provider=="yandex" && error.httpCode==401 && credential==YandexCredentialAction.KEEP) {
+            return ProviderRequestRejectedFailure(message,error.httpCode)
+        }
         return SourceFailure(message,error.httpCode)
     }
     private fun dropPending(state:String) {

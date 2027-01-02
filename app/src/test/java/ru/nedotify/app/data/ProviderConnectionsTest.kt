@@ -31,6 +31,29 @@ class ProviderConnectionsTest {
     private fun loggedInStore(expires:Long=9_999_999)=MemoryStore().apply {
         write("spotify_config",clientId);write("spotify_token",ProviderToken("access-secret","refresh-secret",expires).json())
     }
+    @Test fun lastFmKeySurvivesRecreationAndCanBeReplacedAndRemoved()=runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store=MemoryStore()
+            val first=connection(server,store)
+            assertNull(first.lastFmApiKey())
+            val key="ab".repeat(16)
+            first.configureLastFm(key)
+            val restored=connection(server,store)
+            assertEquals(key,restored.lastFmApiKey())
+            assertTrue(restored.status.value.lastFmConfigured)
+            assertFalse(restored.status.value.toString().contains(key))
+            val newer="cd".repeat(16)
+            restored.configureLastFm(newer)
+            try { restored.configureLastFm("invalid");fail() } catch (_:SourceFailure) {}
+            assertEquals(newer,restored.lastFmApiKey())
+            restored.logout("lastfm")
+            assertFalse(restored.status.value.lastFmConfigured)
+            assertNull(connection(server,store).lastFmApiKey())
+            assertEquals(0,server.requestCount)
+        }
+    }
+
     @Test fun sameSpotifyConfigurationPublishesSuccessRevisionAndDirectCancelPublishesPendingFalse()=runBlocking {
         MockWebServer().use {server->
             server.start();val store=MemoryStore();val connection=connection(server,store)
@@ -93,11 +116,41 @@ class ProviderConnectionsTest {
             assertEquals("Bearer new-access",server.takeRequest(2,TimeUnit.SECONDS)!!.getHeader("Authorization"))
         }
     }
+    @Test fun `spotify search fails on a response without tracks items but accepts an empty list`()=runBlocking {
+        MockWebServer().use {server->server.start();val session=connection(server,loggedInStore())
+            server.enqueue(MockResponse().setBody("""{}"""))
+            try {session.spotify.search("music");fail()}catch(_:SourceFailure){}
+            server.enqueue(MockResponse().setBody("""{"tracks":{}}"""))
+            try {session.spotify.search("music");fail()}catch(_:SourceFailure){}
+            server.enqueue(MockResponse().setBody("""{"tracks":{"items":[]}}"""))
+            assertTrue(session.spotify.search("music").isEmpty())
+        }
+    }
     @Test fun `invalid refresh disconnects and server secrets never reach error state`()=runBlocking {
         MockWebServer().use {server->server.start();val store=loggedInStore(0);val session=connection(server,store)
-            server.enqueue(MockResponse().setResponseCode(400).setBody("refresh-secret private-account"))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant","error_description":"refresh-secret private-account"}"""))
             try {session.spotify.search("music");fail()}catch(error:SourceFailure){assertFalse(error.message!!.contains("refresh-secret"))}
             assertNull(store.values["spotify_token"]);assertFalse(session.status.value.spotifyConnected)
+        }
+    }
+    @Test fun `A-22 HTTP 400 refresh without invalid_grant keeps token and redacts body`()=runBlocking {
+        MockWebServer().use {server->server.start();val store=loggedInStore(0);val session=connection(server,store)
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_request","error_description":"refresh-secret private-account"}"""))
+            try {session.spotify.search("music");fail()}catch(error:SourceFailure){
+                assertEquals(400,error.httpCode)
+                assertFalse(error.message!!.contains("refresh-secret"))
+                assertFalse(error.message!!.contains("private-account"))
+            }
+            assertNotNull("Non-invalid_grant 400 must keep stored token",store.values["spotify_token"])
+            assertTrue(session.status.value.spotifyConnected)
+
+            server.enqueue(MockResponse().setResponseCode(400).setBody("plain-text-secret-body"))
+            try {session.spotify.search("music");fail()}catch(error:SourceFailure){
+                assertEquals(400,error.httpCode)
+                assertFalse(error.message!!.contains("plain-text-secret-body"))
+            }
+            assertNotNull("Malformed 400 body must keep stored token",store.values["spotify_token"])
+            assertTrue(session.status.value.spotifyConnected)
         }
     }
     @Test fun `a rejected refresh token names the credential it lost`()=runBlocking {
@@ -215,9 +268,21 @@ class ProviderConnectionsTest {
     }
     @Test fun `second unauthorized response disconnects and does not loop refresh`()=runBlocking {
         MockWebServer().use {server->server.start();val store=loggedInStore();val session=connection(server,store)
-            server.enqueue(MockResponse().setResponseCode(401));server.enqueue(MockResponse().setBody(tokenJson("new-access")));server.enqueue(MockResponse().setResponseCode(401))
-            try {session.spotify.search("music");fail()}catch(_:SourceFailure){}
-            assertEquals(3,server.requestCount);assertFalse(session.status.value.spotifyConnected);assertNull(store.values["spotify_token"])
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody(tokenJson("new-access")))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setResponseCode(401))
+            try {session.spotify.search("music");fail()}catch(error:SourceFailure){
+                assertFalse(error is ProviderRequestRejectedFailure)
+                assertEquals(401,error.httpCode)
+            }
+            assertEquals(4,server.requestCount);assertFalse(session.status.value.spotifyConnected);assertNull(store.values["spotify_token"])
+            server.takeRequest(2,TimeUnit.SECONDS)
+            server.takeRequest(2,TimeUnit.SECONDS)
+            server.takeRequest(2,TimeUnit.SECONDS)
+            val revalidation=server.takeRequest(2,TimeUnit.SECONDS)!!
+            assertEquals("/spotify/me",revalidation.path)
+            assertEquals("Bearer new-access",revalidation.getHeader("Authorization"))
         }
     }
     @Test fun `a cancelled token exchange releases the busy flag and preserves the previous account`()=runBlocking {
@@ -542,6 +607,7 @@ class ProviderConnectionsTest {
             server.dispatcher=object:okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request:okhttp3.mockwebserver.RecordedRequest):MockResponse {
                     if(request.path=="/token"){refresh.countDown();release.await(5,TimeUnit.SECONDS);return MockResponse().setBody(tokenJson("new-access"))}
+                    if(request.path?.startsWith("/spotify/search")==true)return MockResponse().setBody("""{"tracks":{"items":[]}}""")
                     return MockResponse().setBody("""{"result":{}}""")
                 }
             }
@@ -625,6 +691,151 @@ class ProviderConnectionsTest {
             assertTrue("The second action must not clear the flag of the first one",session.status.value.busy)
             release.countDown();first.await()
             assertFalse("The panel must be free again",session.status.value.busy)
+        }
+    }
+
+    @Test fun `AUD-031 guest yandex track passes query parameters and client header without oauth`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val session = connection(server, MemoryStore())
+            server.enqueue(MockResponse().setBody("""{"result":[]}"""))
+            session.getGuestYandexTrack(
+                "tracks/42/download-info",
+                mapOf("can_use_streaming" to "true", "ts" to "1700000000", "sign" to "signed-token"),
+            )
+            val recorded = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertNull(recorded.getHeader("Authorization"))
+            assertNotNull(recorded.getHeader("X-Yandex-Music-Client"))
+            val url = recorded.requestUrl!!
+            assertEquals("/yandex/tracks/42/download-info", url.encodedPath)
+            assertEquals("true", url.queryParameter("can_use_streaming"))
+            assertEquals("1700000000", url.queryParameter("ts"))
+            assertEquals("signed-token", url.queryParameter("sign"))
+        }
+    }
+
+    @Test fun `A-06 initial load preserves zero revisions while real account changes increment revision`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store = MemoryStore().apply {
+                write("yandex_token", YandexCredential("saved-token-1234567890", "42", "User").json())
+            }
+            val session = connection(server, store)
+            assertEquals(0L, session.status.value.yandexRevision)
+            assertEquals(0L, session.status.value.spotifyRevision)
+            assertFalse(session.status.value.yandexConnected)
+
+            session.initialize()
+            assertTrue(session.status.value.yandexConnected)
+            assertEquals(0L, session.status.value.yandexRevision)
+            assertEquals(0L, session.status.value.spotifyRevision)
+
+            session.logout("yandex")
+            assertFalse(session.status.value.yandexConnected)
+            assertEquals(1L, session.status.value.yandexRevision)
+        }
+    }
+
+    @Test fun `A-22 retrySpotify keeps token when me revalidation returns 200 or 500`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store = loggedInStore()
+            val session = connection(server, store)
+
+            // Revalidation returns 200 ALIVE -> keep refreshed token, throw ProviderRequestRejectedFailure(401).
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody(tokenJson("new-access")))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody("""{"id":"user1"}"""))
+            try {
+                session.spotify.search("music")
+                fail()
+            } catch (error: SourceFailure) {
+                assertTrue("Expected ProviderRequestRejectedFailure, got $error", error is ProviderRequestRejectedFailure)
+                assertEquals(401, error.httpCode)
+            }
+            assertTrue(session.status.value.spotifyConnected)
+            assertEquals("new-access", ProviderToken.stored(store.values.getValue("spotify_token")).access)
+            assertEquals(4, server.requestCount)
+
+            // Revalidation returns 500 UNKNOWN -> keep refreshed token, throw ProviderRequestRejectedFailure(401).
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody(tokenJson("third-access")))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setResponseCode(500))
+            try {
+                session.spotify.search("music")
+                fail()
+            } catch (error: SourceFailure) {
+                assertTrue("Expected ProviderRequestRejectedFailure, got $error", error is ProviderRequestRejectedFailure)
+                assertEquals(401, error.httpCode)
+            }
+            assertTrue(session.status.value.spotifyConnected)
+            assertEquals("third-access", ProviderToken.stored(store.values.getValue("spotify_token")).access)
+            assertEquals(8, server.requestCount)
+        }
+    }
+
+    @Test fun `A-11 Yandex track 401 with ALIVE account status throws ProviderRequestRejectedFailure and preserves code 401`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val store = MemoryStore().apply {
+                write("yandex_token", YandexCredential("yandex-secret", "123", "Слушатель").json())
+            }
+            val session = connection(server, store)
+
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setBody("""{"result":{"account":{"uid":123,"displayName":"Слушатель"}}}"""))
+            try {
+                session.get("yandex", "tracks/42/download-info")
+                fail()
+            } catch (error: SourceFailure) {
+                assertTrue("ALIVE 401 must throw ProviderRequestRejectedFailure", error is ProviderRequestRejectedFailure)
+                assertEquals(401, error.httpCode)
+            }
+            assertTrue(session.status.value.yandexConnected)
+            assertNotNull(store.values["yandex_token"])
+
+            // Real DEAD 401 drops credential and throws plain SourceFailure (not ProviderRequestRejectedFailure).
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setResponseCode(401))
+            try {
+                session.get("yandex", "tracks/42/download-info")
+                fail()
+            } catch (error: SourceFailure) {
+                assertFalse("DEAD 401 must not be ProviderRequestRejectedFailure", error is ProviderRequestRejectedFailure)
+                assertEquals(401, error.httpCode)
+            }
+            assertFalse(session.status.value.yandexConnected)
+            assertNull(store.values["yandex_token"])
+        }
+    }
+
+    @Test fun `A-21 textWithValidatedRedirects strips auth on cross-origin and converts POST to GET on 302`() = runBlocking {
+        MockWebServer().use { origin ->
+            MockWebServer().use { target ->
+                origin.start()
+                target.start()
+                origin.enqueue(MockResponse().setResponseCode(302).setHeader("Location", target.url("/final")))
+                target.enqueue(MockResponse().setBody("ok-body"))
+                val network = ProviderHttp(OkHttpClient())
+                val request = Request.Builder()
+                    .url(origin.url("/start"))
+                    .header("Authorization", "Bearer top-secret")
+                    .post(okhttp3.FormBody.Builder().add("a", "1").build())
+                    .build()
+                val body = network.textWithValidatedRedirects(request) { next ->
+                    assertEquals(target.hostName, next.host)
+                    assertEquals(target.port, next.port)
+                }
+                assertEquals("ok-body", body)
+                val first = origin.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals("POST", first.method)
+                assertEquals("Bearer top-secret", first.getHeader("Authorization"))
+                val second = target.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals("GET", second.method)
+                assertNull("Authorization must be stripped on cross-origin redirect", second.getHeader("Authorization"))
+            }
         }
     }
 }

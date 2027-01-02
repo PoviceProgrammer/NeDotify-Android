@@ -16,6 +16,23 @@ data class QueueSnapshot(
     val shuffle:Boolean,
     val shuffleOrder:List<Int>,
     val positionMs:Long,
+    val wave: WaveQueueCheckpoint? = null,
+)
+
+data class WaveQueueCheckpoint(
+    val startedAt: Long,
+    val explanations: Map<String, String> = emptyMap(),
+    val entries: List<WaveEntryCheckpoint> = emptyList(),
+    val sessionId: String? = null,
+    val removed: Set<Long> = emptySet(),
+)
+
+data class WaveEntryCheckpoint(
+    val occurrence: String?,
+    val groups: Set<String> = emptySet(),
+    val category: String? = null,
+    val pinned: Boolean = false,
+    val trace: String = "",
 )
 
 /**
@@ -36,7 +53,9 @@ object QueueSnapshotCodec {
         val queue=JSONObject().put("ids",JSONArray(snapshot.ids)).put("index",snapshot.index)
             .put("currentId",snapshot.currentId).put("repeat",snapshot.repeat)
             .put("shuffle",snapshot.shuffle).put("shuffleOrder",JSONArray(snapshot.shuffleOrder))
-        return JSONObject().put("version",VERSION).put("queue",queue).put("position",snapshot.positionMs).toString()
+        val result = JSONObject().put("version",VERSION).put("queue",queue).put("position",snapshot.positionMs)
+        snapshot.wave?.let { result.put("wave", encodeWave(it)) }
+        return result.toString()
     }
 
     /** The queue identity: everything but the position. */
@@ -44,6 +63,7 @@ object QueueSnapshotCodec {
         append(JSONArray(snapshot.ids)).append('|').append(snapshot.index).append('|')
         append(snapshot.currentId).append('|').append(snapshot.repeat).append('|')
         append(snapshot.shuffle).append('|').append(JSONArray(snapshot.shuffleOrder))
+        append('|').append(snapshot.wave?.let(::encodeWave))
     }
 
     /** @return the snapshot, or null when the payload is blank, malformed or of an unknown version. */
@@ -64,7 +84,56 @@ object QueueSnapshotCodec {
         val currentId=queue.optString("currentId")
         return snapshot(list,indexOf(queue,list,currentId),currentId,
             queue.optInt("repeat",0),queue.optBoolean("shuffle",false),intList(queue.optJSONArray("shuffleOrder")),
-            json.optLong("position",0))
+            json.optLong("position",0)).copy(wave = json.optJSONObject("wave")?.let { decodeWave(it, list) })
+    }
+
+    private fun encodeWave(wave: WaveQueueCheckpoint): JSONObject {
+        val json = JSONObject().put("startedAt", wave.startedAt)
+            .put("explanations", JSONObject(wave.explanations.toSortedMap()))
+        if (wave.entries.isNotEmpty()) {
+            json.put("entries", JSONArray(wave.entries.map { entry ->
+                JSONObject().apply {
+                    put("occurrence", entry.occurrence)
+                    if (entry.groups.isNotEmpty()) put("groups", JSONArray(entry.groups.sorted()))
+                    put("category", entry.category)
+                    if (entry.pinned) put("pinned", true)
+                    if (entry.trace.isNotEmpty()) put("trace", entry.trace)
+                }
+            }))
+        }
+        json.put("sessionId", wave.sessionId)
+        if (wave.removed.isNotEmpty()) json.put("removed", JSONArray(wave.removed.sorted()))
+        return json
+    }
+
+    private fun decodeWave(json: JSONObject, ids: List<String>): WaveQueueCheckpoint? {
+        val started = json.optLong("startedAt")
+        if (started <= 0) return null
+        val explanations = json.optJSONObject("explanations")
+        val entries = json.optJSONArray("entries")?.let { array ->
+            List(minOf(array.length(), ids.size)) { index ->
+                val entry = array.optJSONObject(index)
+                WaveEntryCheckpoint(
+                    occurrence = entry?.opt("occurrence") as? String,
+                    groups = entry?.optJSONArray("groups")?.let(::stringList)?.toSet().orEmpty(),
+                    category = entry?.opt("category") as? String,
+                    pinned = entry?.optBoolean("pinned") ?: false,
+                    trace = entry?.opt("trace") as? String ?: "",
+                )
+            }
+        }.orEmpty()
+        val removed = json.optJSONArray("removed")?.let { array ->
+            (0 until array.length()).mapNotNull { (array.opt(it) as? Number)?.toLong() }.toSet()
+        }.orEmpty()
+        return WaveQueueCheckpoint(
+            startedAt = started,
+            explanations = ids.distinct().takeLast(113).mapNotNull { id ->
+                explanations?.optString(id)?.takeIf(String::isNotBlank)?.let { id to it.take(512) }
+            }.toMap(),
+            entries = entries,
+            sessionId = json.opt("sessionId") as? String,
+            removed = removed,
+        )
     }
 
     private fun decodeLegacy(json:JSONObject):QueueSnapshot? {

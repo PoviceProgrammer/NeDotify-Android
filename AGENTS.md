@@ -10,7 +10,7 @@
   Use synthetic test storage; production device profiles remain untouched.
   Release publishing requires its own authorization.
 - Native Kotlin / Compose / Media3. No desktop Python runtime or WebView shell.
-- Keep changes inside android/ unless a desktop export or other shared change is
+- Keep changes inside NeDotify_Android/ unless a desktop export or other shared change is
   explicitly needed and described.
 - **The library of this product lives on the device, not in `~/.nedotify/`.**
   `~/.nedotify/` is the profile of the WINDOWS desktop application and cannot
@@ -26,7 +26,8 @@
     journal `filesDir/catalog-import-v1.json`;
   - the provider secrets `noBackupFilesDir/provider-secrets/`, encrypted with a
     key that never leaves the Android Keystore (alias
-    `nedotify.provider-secrets.v1`).
+    `nedotify.provider-secrets.v1`);
+  - the user-entered lyrics `filesDir/lyrics_manual/`.
   None of them may be deleted, cleared or rewritten by a test or a tool. The
   desktop profile `~/.nedotify/` of the host must not be touched either, but
   it is not the library of this product.
@@ -40,3 +41,8 @@
 - Record unimplemented features and unavailable device checks in PORTING_STATUS.md.
   A build or host HTTP probe does not establish audio playback on Android.
 - When sources change after a review snapshot, regenerate review/SOURCE_SHA256.txt.
+- A Room `version` bump in LibraryDatabase needs a `Migration`, the exported schema
+  in app/schemas/ and a case in LibraryMigrationJvmTest.
+- Canonical Soneth logo: `app/src/main/res/drawable-nodpi/ic_soneth_launcher.png`
+  (640x640, white ribbon `S` on pure black). Do not use the legacy blue note icon
+  `app/src/main/res/drawable/ic_nedotify.xml` for new branding UI surfaces.

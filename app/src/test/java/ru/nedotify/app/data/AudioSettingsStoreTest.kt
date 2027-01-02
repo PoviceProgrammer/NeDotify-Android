@@ -34,6 +34,27 @@ class AudioSettingsStoreTest {
         storage=OkioStorage(fileSystem=FileSystem.SYSTEM,serializer=PreferencesSerializer,
             producePath={file.absolutePath.toPath()}),scope=scope),PreferenceResets(),scope)
 
+    @Test fun audioToolsRoundTripAndKeepExistingSettings() = runBlocking {
+        val file = File(folder.root, "tools.preferences_pb")
+        val original = AudioToolsSettings().withLinkedSpeed(1.25f).withSemitones(-4).copy(
+            echo = .35f, gain = 1.4f, enhancerEnabled = true, enhancer = AudioEnhancer.DEPTH,
+            equalizer = List(10) { it.toFloat() - 3f }, normalizeLoudness = true,
+        )
+        val first = SupervisorJob()
+        try {
+            val store = diskStore(file, CoroutineScope(first + Dispatchers.IO))
+            store.update { it.copy(autoplay = true, crossfadeSeconds = 4) }
+            store.update { it.copy(tools = original) }
+        } finally { first.cancelAndJoin() }
+        val second = SupervisorJob()
+        try {
+            val restored = diskStore(file, CoroutineScope(second + Dispatchers.IO)).settings.first()
+            assertEquals(original, restored.tools)
+            assertEquals(4, restored.crossfadeSeconds)
+            assertTrue(restored.autoplay)
+        } finally { second.cancelAndJoin() }
+    }
+
     @Test fun concurrentIndependentControlsPatchTheLatestPersistedSettings()=runBlocking {
         val job=SupervisorJob();val scope=CoroutineScope(job+Dispatchers.IO)
         val file=File(folder.root,"audio.preferences_pb")
@@ -68,6 +89,33 @@ class AudioSettingsStoreTest {
                 .settings.first()
             assertEquals(listOf(5f,-3f,0f,0f,0f),restored.bandGainsDb);assertEquals("dataSaver",restored.quality)
         } finally {nextJob.cancelAndJoin()}
+    }
+
+    @Test fun bandPreviewFeedsPlaybackWithoutWritingAndTheCommittedManualModeSurvivesAReopen() = runBlocking {
+        val file = File(folder.root, "live-bands.preferences_pb")
+        val firstJob = SupervisorJob()
+        try {
+            val store = diskStore(file, CoroutineScope(firstJob + Dispatchers.IO))
+            store.update { it.copy(eqEnabled = true, equalizerPreset = EqualizerPreset.FLAT) }
+            store.previewEqualizerBand(2, 6f)
+            assertEquals(6f, store.playbackSettings.first().bandGainsDb[2], 0f)
+            assertEquals(0f, store.settings.first().bandGainsDb[2], 0f)
+            store.cancelEqualizerPreview()
+            assertEquals(0f, store.playbackSettings.first().bandGainsDb[2], 0f)
+
+            store.previewEqualizerBand(2, 6f)
+            store.saveEqualizerBand(2, 6f)
+            assertEquals(6f, store.settings.first().bandGainsDb[2], 0f)
+            store.saveEqualizerBand(2, 0f)
+            assertEquals(EqualizerPreset.CUSTOM, store.playbackSettings.first().selectedEqualizerPreset)
+        } finally { firstJob.cancelAndJoin() }
+
+        val reopenedJob = SupervisorJob()
+        try {
+            val restored = diskStore(file, CoroutineScope(reopenedJob + Dispatchers.IO)).settings.first()
+            assertEquals(List(5) { 0f }, restored.bandGainsDb)
+            assertEquals(EqualizerPreset.CUSTOM, restored.selectedEqualizerPreset)
+        } finally { reopenedJob.cancelAndJoin() }
     }
 
     /**

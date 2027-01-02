@@ -6,10 +6,15 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 
 enum class ReportPeriod { WEEK, MONTH, ALL }
@@ -36,6 +41,7 @@ data class ListeningReport(
 
 /** SQL projections contain aggregates, rather than every track or every history checkpoint. */
 data class ReportTotals(val totalMs: Long, val sessions: Int, val completedSessions: Int, val uniqueTracks: Int)
+data class ListeningSummary(val totalMs: Long, val uniqueTracks: Int, val uniqueArtists: Int)
 data class ReportDaySum(val epochDay: Long, val listenedMs: Long)
 data class ReportSnapshot(
     val totals: ReportTotals,
@@ -92,15 +98,9 @@ object ReportCalendar {
             ReportPeriod.ALL -> 365
         }
         val firstDate = today.minusDays((dayCount - 1).toLong())
-        fun midnight(date: LocalDate): Long {
-            val instant = date.atStartOfDay(zone).toInstant()
-            return try { instant.toEpochMilli() } catch (_: ArithmeticException) {
-                if (instant.isBefore(Instant.EPOCH)) Long.MIN_VALUE else Long.MAX_VALUE
-            }
-        }
         val days = List(dayCount) { index ->
             val date = firstDate.plusDays(index.toLong())
-            ReportDay(date, midnight(date))
+            ReportDay(date, midnight(date, zone))
         }
         val start = if (period == ReportPeriod.ALL) Long.MIN_VALUE else days.first().startInclusive
         // Compare equal elapsed exposure. Today is partial, so N complete previous days
@@ -119,12 +119,41 @@ object ReportCalendar {
         )
     }
 
+    internal fun yearWindow(year: Int, now: Long, zone: ZoneId): ReportWindow {
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        require(year <= today.year)
+        val first = LocalDate.of(year, 1, 1)
+        val last = minOf(first.plusYears(1).minusDays(1), today)
+        return calendarWindow(first, last, today, now, zone)
+    }
+
+    internal fun monthWindow(month: YearMonth, now: Long, zone: ZoneId): ReportWindow {
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        require(month <= YearMonth.from(today))
+        return calendarWindow(month.atDay(1), minOf(month.atEndOfMonth(), today), today, now, zone)
+    }
+
+    private fun calendarWindow(first: LocalDate, last: LocalDate, today: LocalDate, now: Long, zone: ZoneId): ReportWindow {
+        val days = List(ChronoUnit.DAYS.between(first, last).toInt() + 1) { offset ->
+            val date = first.plusDays(offset.toLong())
+            ReportDay(date, midnight(date, zone))
+        }
+        val end = if (last == today) now else midnight(last.plusDays(1), zone) - 1
+        return ReportWindow(days.first().startInclusive, end, null, null, days)
+    }
+
+    private fun midnight(date: LocalDate, zone: ZoneId): Long {
+        val instant = date.atStartOfDay(zone).toInstant()
+        return try { instant.toEpochMilli() } catch (_: ArithmeticException) {
+            if (instant.isBefore(Instant.EPOCH)) Long.MIN_VALUE else Long.MAX_VALUE
+        }
+    }
+
     fun percentage(currentMs: Long, previousMs: Long?): Double? =
         if (previousMs == null || previousMs <= 0) null
         else ((currentMs.toDouble() - previousMs.toDouble()) / previousMs.toDouble()) * 100.0
 
     fun report(window: ReportWindow, snapshot: ReportSnapshot): ListeningReport {
-        val measuredDays = snapshot.days.associate { it.epochDay to it.listenedMs }
         return ListeningReport(
             totalMs = snapshot.totals.totalMs,
             sessions = snapshot.totals.sessions,
@@ -132,15 +161,39 @@ object ReportCalendar {
             uniqueTracks = snapshot.totals.uniqueTracks,
             previousMs = snapshot.previousMs,
             changePercent = percentage(snapshot.totals.totalMs, snapshot.previousMs),
-            daily = window.days.map { DailyListening(it.date, measuredDays[it.date.toEpochDay()] ?: 0) },
+            daily = dailyListening(window, snapshot.days),
             topTracks = snapshot.topTracks,
             topArtists = snapshot.topArtists,
             history = snapshot.history.filter { window.includes(it.session) },
         )
     }
+
+    internal fun dailyListening(window: ReportWindow, sums: List<ReportDaySum>): List<DailyListening> {
+        val measuredDays = sums.associate { it.epochDay to it.listenedMs }
+        return window.days.map { DailyListening(it.date, measuredDays[it.date.toEpochDay()] ?: 0) }
+    }
 }
 
 class ListeningReports(private val dao: LibraryDao) {
+    internal fun observeYear(year: Int?, zone: ZoneId, evaluationNow: () -> Long): Flow<AnnualListeningReport> =
+        observeRecap { dao.annualReport(year, evaluationNow(), zone) }
+
+    internal fun observeMonth(month: YearMonth?, zone: ZoneId, evaluationNow: () -> Long): Flow<MonthlyListeningReport> =
+        observeRecap { dao.monthlyReport(month, evaluationNow(), zone) }
+
+    private fun <T> observeRecap(snapshot: suspend () -> T): Flow<T> =
+        dao.observeReportChanges(SimpleSQLiteQuery("SELECT 1"))
+            .conflate()
+            .map { snapshot() }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.IO)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeSummary(): Flow<ListeningSummary> =
+        dao.observeReportChanges(SimpleSQLiteQuery("SELECT 1"))
+            .mapLatest { dao.listeningSummary(System.currentTimeMillis()) }
+            .flowOn(Dispatchers.IO)
+
     /**
      * Fixed historical snapshots retain [now] by default. A live report supplies [evaluationNow]
      * so every Room invalidation includes listening since the subscription began. The UI only

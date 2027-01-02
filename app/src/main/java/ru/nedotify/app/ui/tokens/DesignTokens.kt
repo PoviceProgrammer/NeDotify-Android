@@ -3,9 +3,9 @@ package ru.nedotify.app.ui.tokens
 
 object DesignTokens {
     object Dark {
-        const val background: Long = 0xFF0B1119
-        const val surface: Long = 0xFF1D2630
-        const val surfaceRaised: Long = 0xFF2D3541
+        const val background: Long = 0xFF10141B
+        const val surface: Long = 0xFF1B222C
+        const val surfaceRaised: Long = 0xFF27313D
         const val onSurface: Long = 0xFFF8F9FB
         const val onSurfaceVariant: Long = 0xFFBEC8D1
         const val primary: Long = 0xFFDFBCCD
@@ -15,10 +15,10 @@ object DesignTokens {
     }
     object Light {
         const val background: Long = 0xFFF5F3EF
-        const val surface: Long = 0xFFE8E8E7
+        const val surface: Long = 0xFFEBECEF
         const val surfaceRaised: Long = 0xFFFFFFFF
         const val onSurface: Long = 0xFF17232A
-        const val onSurfaceVariant: Long = 0xFF54636B
+        const val onSurfaceVariant: Long = 0xFF465561
         const val primary: Long = 0xFF2D4852
         const val onPrimary: Long = 0xFFFFFFFF
         const val outline: Long = 0xFF66768B
@@ -43,6 +43,24 @@ object DesignTokens {
         const val normal: Int = 220
         const val player: Int = 300
     }
+    object MotionBranded {
+        const val press: Int = 100
+        const val switch: Int = 170
+        const val menu: Int = 160
+        const val dialog: Int = 200
+        const val state: Int = 180
+        const val screen: Int = 240
+        const val palette: Int = 380
+    }
+    object Interaction {
+        const val pressedScale: Int = 97
+        const val pressedTint: Int = 8
+        const val pressedMs: Int = 100
+    }
+    object Elevation {
+        const val raised: Int = 2
+        const val overlay: Int = 6
+    }
     object Layout {
         const val railBreakpoint: Int = 600
         const val paneBreakpoint: Int = 840
@@ -64,6 +82,11 @@ object DesignTokens {
             const val size: Int = 12
             const val lineHeight: Int = 16
             const val weight: Int = 500
+        }
+        object SectionTitle {
+            const val size: Int = 20
+            const val lineHeight: Int = 26
+            const val weight: Int = 600
         }
         object Title {
             const val size: Int = 24

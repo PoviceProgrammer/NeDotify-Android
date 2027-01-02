@@ -118,5 +118,18 @@
     "status": "saved",
     "artist_id": 104277842,
     "source_url": "https://cdn-images.dzcdn.net/images/artist/f5182d001388ecc9f2d9f1d0c3705ed1/500x500-000000-80-0-0.jpg"
+  },
+  {
+    "name": "ONDA ANDAR",
+    "aliases": ["ONDA ANDER"],
+    "status": "saved",
+    "artist_id": 285630331,
+    "source_url": "https://cdn-images.dzcdn.net/images/artist/c4711c931c4852f1587df7fb3ee62427/500x500-000000-80-0-0.jpg"
+  },
+  {
+    "name": "КАСПЕР",
+    "status": "saved",
+    "artist_id": 50565712,
+    "source_url": "https://cdn-images.dzcdn.net/images/artist/8a4e748b9f0a16246fa4ee4d2ddffd06/500x500-000000-80-0-0.jpg"
   }
 ]

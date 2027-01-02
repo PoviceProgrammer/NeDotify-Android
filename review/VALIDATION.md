@@ -1,4 +1,4 @@
-﻿# Android: проверка исходников — 2027-01-02
+﻿# Android: проверка исходников — 2026-12-17
 
 _Сгенерировано `tools/update-review.ps1` из реальных результатов
 прогона. Правка вручную этого файла невозможна: числа должны совпадать с
@@ -19,25 +19,27 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
   `app/build/reports/source-gate/run.json`. Изменение дерева во время или после
   запуска делает доказательство непригодным для этого отчёта.
 
-- **JVM: 718 тестов, 0 failures, 0 errors, 0 skipped**
-  (97 файлов JUnit XML).
+- **JVM: 1194 тестов, 0 failures, 0 errors, 0 skipped**
+  (150 файлов JUnit XML).
   * Пропущенных тестов **нет**: сетевой `LiveProviderProbeTest` не «пропущен»,
     а **исключён** из прогона (`app/build.gradle`, `tasks.withType(Test)`,
     `exclude '**/LiveProviderProbeTest*'`). Он запускается только с
     `-PliveProviderProbes=true`.
-- **Lint: 0 errors, 12 warnings, 0 hints.**
+- **Lint: 0 errors, 22 warnings, 0 hints.**
   Разбивка по идентификаторам (из
   `app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt`):
 
   | Issue | Count |
   |---|---|
-| ExportedService | 1 |
-| InlinedApi | 1 |
-| ModifierFactoryExtensionFunction | 1 |
-| ModifierParameter | 1 |
-| ObsoleteSdkInt | 4 |
-| UseKtx | 1 |
-| UseOfNonLambdaOffsetOverload | 3 |
+| ConfigurationScreenWidthHeight | 1 |
+| DefaultUncaughtExceptionDelegation | 1 |
+| FrequentlyChangingValue | 1 |
+| IconLauncherShape | 1 |
+| ModifierFactoryExtensionFunction | 2 |
+| ModifierParameter | 12 |
+| SetTextI18n | 2 |
+| UnusedAttribute | 1 |
+| UseOfNonLambdaOffsetOverload | 1 |
 
   Подавлены только две вещи, и обе поименно:
   * **PropertyEscape** — для одного машинно-локального файла
@@ -50,12 +52,12 @@ _Сгенерировано `tools/update-review.ps1` из реальных ре
     версиях вынесен в отдельную, **не блокирующую** задачу
     `:reportNewerVersions`.
   Все остальные проверки включены, и lint останавливает сборку на ошибке.
-- **130 инструментальных тестов скомпилированы, НЕ выполнены**
-  (31 файлов в `app/src/androidTest`). Instrumentation не запускался
+- **352 инструментальных тестов скомпилированы, НЕ выполнены**
+  (66 файлов в `app/src/androidTest`). Instrumentation не запускался
   ни на устройстве, ни на эмуляторе.
 - **Свежесть.** Все числа взяты из прогона, который **новее** самого свежего
-  исходника дерева (`app/src/androidTest/java/ru/nedotify/app/ui/AuditUiRegressionTest.kt`).
-- **Снимок исходников**: файлов в манифесте — 434; расхождений —
+  исходника дерева (`PORTING_STATUS.md`).
+- **Снимок исходников**: файлов в манифесте — 709; расхождений —
   новых 0, изменённых 0, удалённых 0, не перечисленных 0.
 
 ## Ограничения

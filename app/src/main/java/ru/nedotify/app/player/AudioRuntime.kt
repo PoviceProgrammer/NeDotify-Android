@@ -1,5 +1,6 @@
 package ru.nedotify.app.player
 
+import android.media.AudioFormat
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
@@ -9,6 +10,7 @@ import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import ru.nedotify.app.data.*
+import kotlin.math.roundToInt
 
 data class AudioRuntimeStatus(
     val sessionActive:Boolean=false,
@@ -19,6 +21,7 @@ data class AudioRuntimeStatus(
     val bandMaxDb:Float=12f,
     val crossfadeActive:Boolean=false,
     val notice:String="Начните воспроизведение, чтобы проверить звуковые эффекты устройства",
+    val bandCentersHz: List<Int> = emptyList(),
 )
 
 /**
@@ -84,6 +87,7 @@ internal interface AudioEffects {
     fun session(slot:Int,id:Int,active:Boolean)
     fun active(slot:Int)
     fun configure(value:AudioSettings)
+    fun refreshOutput() {}
     fun crossfade(value:Boolean)
     fun close()
     val eqControlled:Boolean
@@ -97,6 +101,7 @@ internal class AudioEffectsController(
     private val main:MainThread=AndroidMainThread,
     private val onChanged:()->Unit={},
     private val runtimeOwner:Any=AudioRuntime.newOwner(),
+    private val virtualizerModes: () -> Set<Int> = { emptySet() },
 ):AudioEffects {
     private val chains=mutableMapOf<Int,Chain>()
     private var activeSession=0
@@ -114,7 +119,28 @@ internal class AudioEffectsController(
     }
     override fun active(slot:Int) {checkMain();activeSession=chains[slot]?.id?:0;publish()}
     fun releaseSlot(slot:Int) {checkMain();chains.remove(slot)?.release();publish()}
-    override fun configure(value:AudioSettings) {checkMain();settings=value.normalized();chains.values.forEach {it.apply(settings)};publish()}
+    override fun configure(value:AudioSettings) {
+        checkMain()
+        val previous = settings
+        settings = value.normalized()
+        val eqChanged = previous.eqEnabled != settings.eqEnabled || previous.bandGainsDb != settings.bandGainsDb
+        val bassChanged = previous.bassEnabled != settings.bassEnabled || previous.bassStrength != settings.bassStrength
+        val virtualizerChanged = previous.virtualizerEnabled != settings.virtualizerEnabled || previous.virtualizerStrength != settings.virtualizerStrength
+        if (eqChanged || bassChanged || virtualizerChanged) {
+            chains.values.forEach { it.apply(settings, eqChanged, bassChanged, virtualizerChanged) }
+            publish()
+        }
+    }
+    override fun refreshOutput() {
+        checkMain()
+        if (closed) return
+        for (entry in chains.entries) {
+            val id = entry.value.id
+            entry.value.release()
+            entry.setValue(Chain(id).apply { apply(settings) })
+        }
+        publish()
+    }
     override fun crossfade(value:Boolean) {checkMain();fading=value;publish()}
     override fun close() {checkMain();closed=true;fading=false;chains.values.forEach(Chain::release);chains.clear();activeSession=0;publish()}
     /**
@@ -145,7 +171,7 @@ internal class AudioEffectsController(
                 active?.eq==null->"Эквалайзер не поддерживается текущим аудиовыходом"
                 !eqControlled->"Звуковым эффектом управляет другое приложение"
                 else->"Эффекты применяются к текущему аудиовыходу"
-            }),main,runtimeOwner)
+            }, bandCentersHz = active?.bandFrequencies.orEmpty().map(Float::roundToInt)),main,runtimeOwner)
         onChanged()
     }
     /**
@@ -161,38 +187,49 @@ internal class AudioEffectsController(
         val maxDb=runCatching {eq?.bandLevelRange?.get(1)?.div(100f)}.getOrNull()?:12f
         private var released=false
         /** The number of bands is fixed for the lifetime of the effect. */
-        private val bands:Int=runCatching {eq?.numberOfBands?.toInt()?:0}.getOrDefault(0)
+        val bandFrequencies = runCatching {
+            eq?.let { effect -> List(effect.numberOfBands.toInt()) { band -> effect.getCenterFreq(band.toShort()) / 1000f } }
+        }.getOrNull().orEmpty()
         /** The cached control states; see [CachedControlState]. */
         val eqControl=CachedControlState {eq?.hasControl()==true}
         val bassControl=CachedControlState {bass?.hasControl()==true}
         val virtualizerControl=CachedControlState {virtualizer?.hasControl()==true}
         /** The equaliser is controlled when the platform says so and it has bands. */
-        val eqControlled:Boolean get()=eq!=null&&eqControl.value&&bands>0
+        val eqControlled:Boolean get()=eq!=null&&eqControl.value&&bandFrequencies.isNotEmpty()
         val bassControlled:Boolean get()=bass!=null&&bassControl.value
-        val virtualizerControlled:Boolean get()=virtualizer!=null&&virtualizerControl.value
+        private var virtualizerAvailable = false
+        val virtualizerControlled:Boolean get()=virtualizer!=null&&virtualizerControl.value&&virtualizerAvailable
         init {
             listOfNotNull(eq,bass,virtualizer).forEach {effect->
                 effect.setControlStatusListener {_,_->onControlStatus {if(!closed&&!released){apply(settings);publish()}}}
             }
         }
-        fun apply(value:AudioSettings) {
-            eq?.let {effect->runCatching {
+        fun apply(value:AudioSettings, updateEq:Boolean=true, updateBass:Boolean=true, updateVirtualizer:Boolean=true) {
+            if (updateEq) eq?.let {effect->runCatching {
                 eqControl.refresh()
-                if(eqControl.value) {
-                    for(band in 0 until bands) {
-                        val gain=equalizerGainAt(effect.getCenterFreq(band.toShort())/1000f,value.bandGainsDb).coerceIn(minDb,maxDb)
+                if(eqControlled) {
+                    for((band, frequency) in bandFrequencies.withIndex()) {
+                        val gain=equalizerGainAt(frequency,value.bandGainsDb).coerceIn(minDb,maxDb)
                         effect.setBandLevel(band.toShort(),(gain*100).toInt().toShort())
                     }
-                    effect.enabled=value.eqEnabled
+                    check(effect.setEnabled(value.eqEnabled) == AudioEffect.SUCCESS)
                 }
             }.onFailure {runCatching {effect.release()};eq=null}}
-            bass?.let {effect->runCatching {
+            if (updateBass) bass?.let {effect->runCatching {
                 bassControl.refresh()
-                if(bassControl.value){if(effect.strengthSupported)effect.setStrength((value.bassStrength*1000).toInt().toShort());effect.enabled=value.bassEnabled}
+                if(bassControl.value){if(effect.strengthSupported)effect.setStrength((value.bassStrength*1000).toInt().toShort())
+                    check(effect.setEnabled(value.bassEnabled) == AudioEffect.SUCCESS)}
             }.onFailure {runCatching {effect.release()};bass=null}}
-            virtualizer?.let {effect->runCatching {
+            if (updateVirtualizer) virtualizer?.let {effect->runCatching {
                 virtualizerControl.refresh()
-                if(virtualizerControl.value){if(effect.strengthSupported)effect.setStrength((value.virtualizerStrength*1000).toInt().toShort());effect.enabled=value.virtualizerEnabled}
+                if(virtualizerControl.value){
+                    val modes = virtualizerModes()
+                    fun supported(mode: Int) = effect.canVirtualize(AudioFormat.CHANNEL_OUT_STEREO, mode)
+                    virtualizerAvailable = if (modes.isNotEmpty()) modes.all(::supported)
+                        else supported(Virtualizer.VIRTUALIZATION_MODE_BINAURAL) || supported(Virtualizer.VIRTUALIZATION_MODE_TRANSAURAL)
+                    if (virtualizerAvailable && effect.strengthSupported) effect.setStrength((value.virtualizerStrength*1000).toInt().toShort())
+                    check(effect.setEnabled(virtualizerAvailable && value.virtualizerEnabled) == AudioEffect.SUCCESS)
+                }
             }.onFailure {runCatching {effect.release()};virtualizer=null}}
         }
         fun release() {released=true;listOfNotNull(eq,bass,virtualizer).forEach {runCatching {it.setControlStatusListener(null);it.release()}};eq=null;bass=null;virtualizer=null}

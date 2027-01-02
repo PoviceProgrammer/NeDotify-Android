@@ -14,6 +14,30 @@ class LibraryDatabaseTest {
     private lateinit var database:LibraryDatabase
     @Before fun create() {database=Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,LibraryDatabase::class.java).build()}
     @After fun close(){database.close()}
+    @Test fun playlistTransferAppendsInOrderAndFavoriteImportIsIdempotent() = runBlocking {
+        val dao = database.library()
+        val original = Track("local:original", "Original", source = "local")
+        val first = Track("soundcloud:first", "First", "An artist", durationMs = 180_000, source = "soundcloud")
+        val second = Track("youtube:second", "Second", source = "youtube")
+        val equivalent = first.copy(id = "youtube:equivalent", source = "youtube")
+        dao.putPlaylist(Playlist("existing", "Personal name"))
+        dao.addToPlaylist("existing", original)
+        val request = CatalogImportCheckpoint("operation", "spotify", "External name", emptyList(),
+            options = PlaylistTransferOptions(PlaylistTransferTarget.ExistingPlaylist, "existing"))
+        dao.commitTransferredTrack(request, first)
+        assertTrue(dao.isTransferDuplicate(request, first))
+        assertTrue(dao.isTransferDuplicate(request, equivalent))
+        assertFalse(dao.isTransferDuplicate(request.copy(options = request.options?.copy(skipDuplicates = false)), equivalent))
+        dao.commitTransferredTrack(request, second)
+        assertEquals(listOf(original.id, first.id, second.id), dao.playlistTracks("existing").map { it.id })
+        assertEquals("Personal name", dao.allPlaylists().single().name)
+        val favorites = request.copy(options = PlaylistTransferOptions(PlaylistTransferTarget.Favorites))
+        dao.commitTransferredTrack(favorites, first)
+        dao.commitTransferredTrack(favorites, first)
+        assertTrue(dao.track(first.id)?.favorite == true)
+        assertFalse(dao.hasPlaylist("operation"))
+    }
+
     @Test fun explicitReaddWorksWhileLateCheckpointFromBeforeDeletionIsRejected()=runBlocking {
         val dao=database.library()
         val track=Track("soundcloud:readd-test","Again",source="soundcloud")
@@ -39,6 +63,24 @@ class LibraryDatabaseTest {
         dao.putSession(ListeningSession("session",a.id,1,1500,false));dao.putSession(ListeningSession("session",a.id,1,3000,false))
         assertEquals(3000L,dao.listenedMs().first())
         dao.deletePlaylist("p");assertEquals(2,dao.allTracks().size)
+    }
+    @Test fun importIsWeakUntilAnExplicitSaveAndOlderCheckpointsCannotClearFeedback() = runBlocking {
+        val dao = database.library()
+        val track = Track("soundcloud:taste", "Track", "Artist", source = "soundcloud")
+        val playlist = Playlist("taste-p", "Taste")
+        assertFalse(dao.observeHomeTasteAvailable().first())
+        dao.importPlaylist(playlist, listOf(track))
+        assertTrue(dao.observeHomeTasteAvailable().first())
+        assertFalse(dao.allDiscoveryCandidates(1000L).single().playlistSaved)
+        dao.addToPlaylist(playlist.id, track)
+        assertTrue(dao.allDiscoveryCandidates(1000L).single().playlistSaved)
+        assertEquals(1, dao.allPlaylistLinks().size)
+        val checkpoint = ListeningSession("taste-listen", track.id, 1000L, 5000L, false)
+        dao.putSession(checkpoint.copy(selectedByUser = true, earlySkip = true))
+        dao.putSession(checkpoint.copy(listenedMs = 1000L))
+        assertEquals(checkpoint.copy(selectedByUser = true, earlySkip = true), dao.session(checkpoint.id))
+        dao.removeFromPlaylist(playlist.id, track.id)
+        assertFalse(dao.allDiscoveryCandidates(1000L).single().playlistLinked)
     }
     @Test fun staleFavoriteCannotOverwriteUpdatedMetadataAndReimportPreservesUserData()=runBlocking {
         val dao=database.library()
@@ -66,14 +108,20 @@ class LibraryDatabaseTest {
         val dao=database.library();val track=Track("soundcloud:one","Трек",source="soundcloud")
         dao.put(track);dao.putDownload(OfflineDownload(track.id,"old","downloading"))
         dao.downloadProgress(track.id,"old",100,1000,10f)
-        dao.putDownload(dao.download(track.id)!!.copy(generation="paused-generation",state="paused"))
-        assertEquals(0,dao.downloadState(track.id,"old","complete"))
+        assertEquals(1,dao.pauseDownload(track.id,"old","paused-generation"))
+        assertEquals(0,dao.completeDownload(track.id,"old",1000,1000))
+        assertEquals(0,dao.completeDownload(track.id,"paused-generation",1000,1000))
         dao.downloadProgress(track.id,"old",1000,1000,100f)
         dao.downloadInterrupted(track.id,"old")
         assertEquals("paused",dao.download(track.id)!!.state);assertEquals(100L,dao.download(track.id)!!.bytes)
         assertTrue(dao.completedDownloads(listOf(track.id)).isEmpty())
         dao.putDownload(OfflineDownload(track.id,"new","downloading"))
-        dao.downloadState(track.id,"new","complete");assertEquals(1,dao.completedDownloads(listOf(track.id)).size)
+        assertEquals(1,dao.completeDownload(track.id,"new",1000,1000))
+        assertEquals(0,dao.pauseDownload(track.id,"new","late-pause"))
+        val completed=dao.completedDownloads(listOf(track.id)).single()
+        assertEquals(1000L,completed.bytes)
+        assertEquals(1000L,completed.total)
+        assertEquals(100f,completed.percent)
         dao.deleteDownload(track.id,"old");assertNotNull(dao.download(track.id))
         dao.deleteDownload(track.id,"new");assertNotNull(dao.track(track.id))
     }

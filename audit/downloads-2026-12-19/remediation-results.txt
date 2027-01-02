@@ -1,0 +1,79 @@
+Android Download Remediation | 2026-12-19 | isolated NeDotify36 API 36
+Debug APK SHA-256 200e185d5ce93a190ffbfde02bb47dba3b62d3cebf11a1506a8446eec7207a04
+Build: :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:compileReleaseKotlin :app:lintDebug
+BUILD SUCCESSFUL. JVM 1250/1250, 0 failures, 0 errors, 0 skipped.
+Android Lint: 0 errors, 22 warnings. APK v2 signature verified.
+Main instrumentation suite: 88 registered, 83 successful, 5 live assumptions skipped, 0 failed.
+Additional worker test partialYouTubeDenialRecoversThroughSoundCloudOnRetry: OK (1 test), 2.233s.
+All 7 previous failed diagnostic assertions now pass. Synthetic fixture confirms full contiguous bounded-range YouTube audio delivery, HLS fallback after a manifest-only 502, and partial YouTube denial recovery through SoundCloud.
+
+Final instrumentation diagnostic evidence:
+--------- beginning of main
+12-19 17:33:16.381  6189  6206 I DlAudit : SC 120 + YT 10: retryAfter=120
+12-19 17:33:16.487  6189  6206 I DlAudit : VK pages=2 files=[a1.mp3, a2.mp3] statuses=[403, 200]
+12-19 17:33:16.517  6189  6206 I DlAudit : SC 404 then YT timeout: status=null retry=true chain=SourceConnectionFailure>IOException
+12-19 17:33:16.543  6189  6206 I DlAudit : youtube 502: recovered transfers=2
+12-19 17:33:16.551  6189  6206 I DlAudit : vk 502: recovered transfers=2
+12-19 17:33:16.557  6189  6206 I DlAudit : lmusic 502: recovered transfers=2
+12-19 17:33:16.561  6189  6206 I DlAudit : yandex 502: recovered transfers=2
+12-19 17:33:16.564  6189  6206 I DlAudit : soundcloud 502: recovered transfers=2
+12-19 17:33:16.569  6189  6206 I DlAudit : spotify 502: recovered transfers=2
+12-19 17:33:16.585  6189  6206 I DlAudit : deezer 502: recovered transfers=2
+12-19 17:33:16.600  6189  6206 I DlAudit : itunes 502: recovered transfers=2
+12-19 17:33:16.611  6189  6206 I DlAudit : direct SC 403 refreshes=1
+12-19 17:33:16.627  6189  6206 I DlAudit : warm YT reset: transfers=2 searches=1
+12-19 17:33:16.974  6189  6206 I DlAudit : HLS completed calls=2
+12-19 17:33:16.986  6189  6206 I DlAudit : Yandex 502 attempted=[320, 192]
+200e185d5ce93a190ffbfde02bb47dba3b62d3cebf11a1506a8446eec7207a04  /data/app/~~kCML1AK3PThIHJSWWj3G7g==/ru.nedotify.app.debug-TmvewSLSzo5MSaHetNnasg==/base.apk
+Name                            Count
+----                            -----
+INSTRUMENTATION_STATUS_CODE: -4     5
+INSTRUMENTATION_STATUS_CODE: 0     83
+INSTRUMENTATION_STATUS_CODE: 1     88
+                                    1
+                                    1
+                                    1
+                                    1
+                                    1
+                                    1
+                                    1
+
+Public YouTube and SoundCloud live observations (the live observation test completes even if a CDN refuses the file):
+ru.nedotify.app.downloads.DownloadAudit:.
+
+Time: 18.511
+
+OK (1 test)
+
+
+--------- beginning of main
+12-19 17:30:45.176  6033  6050 I DlAudit : YT TW9d8vYrVFQ phase=downloader bounded=206 shape=bytes=786432-1048575 status=403 bytes=786432 chain=HttpDataSourceException>MediaAccessFailure ms=10126
+12-19 17:30:50.951  6033  6050 I DlAudit : YT jioq9wc57fE bounded=206 shape=full status=403
+12-19 17:30:52.538  6033  6050 I DlAudit : YT FGBhQbmPwH8 bounded=206 shape=full status=403
+
+ru.nedotify.app.downloads.GuestDownloadTest:.
+
+Time: 76.97
+
+OK (1 test)
+
+
+
+12-19 17:32:14.403  6102  6118 I System.out: Guest download verified via SoundCloud, 4794284 bytes.
+
+Host public Sky High range probe on a fresh resolved URL:
+app/build/test-results/testDebugUnitTest\TEST-ru.nedotify.app.data.LiveProviderProbeTest.xml:  <system-out><![CDATA[wave-youtube-host full=403 bounded=206 open=403
+app/build/test-results/testDebugUnitTest\TEST-ru.nedotify.app.data.LiveProviderProbeTest.xml:youtube-range-sizes [(bytes=0-16383, 206), (bytes=0-65535, 206), (bytes=0-262143, 206), (bytes=0-1048575, 403), (bytes=65536-131071, 206), (bytes=786432-851967, 206), (bytes=786432-1048575, 403), (bytes=1048576-1114111, 403)]
+
+Prior corrected-build catalog probes:
+Deezer: SoundCloud HLS, validated 4794284 bytes in 22959 ms.
+Spotify guest catalogue canonical iTunes: SoundCloud HLS, validated 4794284 bytes in 22692 ms.
+LMusic: search timed out (30004 ms); direct LMusic download unverified.
+SoundCloud direct exact-query filter: 14 results, no exact match in probe.
+Real authenticated VK/Yandex/Spotify and physical device: NOT_RUN.
+
+Reproduction:
+.\gradlew.bat --offline -I audit/downloads-2026-12-19/probe.gradle :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+adb -s emulator-5580 shell am instrument -w -e class ru.nedotify.app.downloads.DownloadAudit ru.nedotify.app.debug.test/ru.nedotify.app.testing.IsolatedAndroidTestRunner
+adb -s emulator-5580 shell am instrument -w -e liveDlAudit true -e class ru.nedotify.app.downloads.DownloadAudit#liveYouTube ru.nedotify.app.debug.test/ru.nedotify.app.testing.IsolatedAndroidTestRunner
+adb -s emulator-5580 shell am instrument -w -e class ru.nedotify.app.downloads.TrackDownloadWorkerIntegrationTest#partialYouTubeDenialRecoversThroughSoundCloudOnRetry ru.nedotify.app.debug.test/ru.nedotify.app.testing.IsolatedAndroidTestRunner

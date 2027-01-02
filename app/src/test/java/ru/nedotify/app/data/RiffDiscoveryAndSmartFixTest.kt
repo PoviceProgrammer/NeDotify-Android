@@ -39,7 +39,7 @@ class RiffDiscoveryAndSmartFixTest {
         assertEquals(selected.size * 2, gateway.searchCalls.get())
         assertEquals(first.drop(1), engine.selectFlow(setOf(first.first().id), 30))
         offline = true
-        assertTrue(engine.recommendations().tracks.isEmpty())
+        assertEquals(first, engine.recommendations().tracks)
         assertTrue(engine.selectFlow(emptySet(), 30).isEmpty())
         assertEquals(selected.size * 2, gateway.searchCalls.get())
     }
@@ -52,7 +52,8 @@ class RiffDiscoveryAndSmartFixTest {
         val fresh = heard.copy(id = "youtube:fresh", title = "Mountain", sourceId = "fresh")
         val gateway = FakeRiffGateway()
         val engine = DiscoveryEngine(loadCandidates = { listOf(
-            DiscoveryCandidate(heard, listenedMs = 60_000, playCount = 1, lastPlayed = now - 100, downloaded = true),
+            DiscoveryCandidate(heard, listenedMs = 60_000, playCount = 1, lastPlayed = now - 100, downloaded = true,
+                meaningfulPlays = 1, listeningDays = 1, lastMeaningfulPlay = now - 100),
             DiscoveryCandidate(duplicate, downloaded = true),
             DiscoveryCandidate(fresh, downloaded = true),
         ) }, isOffline = { false }, gateway = gateway, clockNow = { now })
@@ -124,7 +125,7 @@ class RiffDiscoveryAndSmartFixTest {
                     assertEquals("/tracks/999/related", req.url.encodedPath)
                     """
                     {"collection":[
-                      {"id":101,"title":"Fresh Horizon","duration":215000,"streamable":true,"permalink_url":"https://soundcloud.com/a/b","artwork_url":"https://i1.sndcdn.com/art1.jpg","user":{"username":"Aria"},"media":{"transcodings":[{"format":{"protocol":"progressive"}}]}},
+                      {"id":101,"title":"Fresh Horizon","duration":215000,"streamable":true,"permalink_url":"https://soundcloud.com/a/b","artwork_url":"https://i1.sndcdn.com/art1.jpg","user":{"username":"Aria"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/101","format":{"protocol":"progressive"}}]}},
                       {"id":102,"title":"Blocked Snip","duration":30000,"streamable":false,"user":{"username":"Locked"}}
                     ]}
                     """.trimIndent()
@@ -222,6 +223,8 @@ class RiffDiscoveryAndSmartFixTest {
                 ),
                 listenedMs = 240_000L,
                 playCount = 2,
+                meaningfulPlays = 2, listeningDays = 1, recentMeaningfulPlays = 2,
+                lastMeaningfulPlay = now - idx * 3_600_000L,
                 lastPlayed = now - idx * 3_600_000L,
                 downloaded = idx <= 2,
             )
@@ -281,16 +284,16 @@ class RiffDiscoveryAndSmartFixTest {
         assertEquals(callsBeforeCached, gateway.allCalls)
         assertEquals(state.dailyMixes.map { it.id }, cachedState.dailyMixes.map { it.id })
 
-        engine.recommendations(forceRefresh = true)
+        val refreshed = engine.recommendations(forceRefresh = true)
         assertTrue(gateway.allCalls > callsBeforeCached)
 
-        // Offline skips the gateway; completed downloads already played stay out of For You.
+        // Offline preserves the last successful shelf without issuing network requests.
         val callsBeforeOffline = gateway.allCalls
         offline.set(true)
         val offlineState = engine.recommendations()
         assertEquals(callsBeforeOffline, gateway.allCalls)
-        assertTrue(offlineState.tracks.isEmpty())
-        assertTrue(offlineState.dailyMixes.isEmpty())
+        assertEquals(refreshed.tracks, offlineState.tracks)
+        assertEquals(refreshed.dailyMixes, offlineState.dailyMixes)
     }
 
     @Test

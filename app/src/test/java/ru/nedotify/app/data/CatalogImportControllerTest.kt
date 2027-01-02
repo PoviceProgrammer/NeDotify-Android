@@ -32,6 +32,87 @@ class CatalogImportControllerTest {
         assertEquals(listOf("youtube:a"),committed);assertNull(controller.state.value.error)
     }
 
+    @Test fun linkTransferReportsTheDestinationDuplicatesAndMissingTracks() = runTest {
+        val journal = MemoryJournal()
+        val result = MemoryJournal()
+        val rows = listOf(item("added"), item("duplicate"), item("missing"))
+        val request = CatalogImportCheckpoint("transfer", "spotify", "List", rows,
+            options = PlaylistTransferOptions(PlaylistTransferTarget.ExistingPlaylist, "existing"))
+        val committed = mutableListOf<String>()
+        val controller = CatalogImportController(backgroundScope, journal, { row ->
+            if (row.id == "missing") throw SourceFailure("Missing")
+            track(row)
+        }, { checkpoint, value ->
+            assertEquals("existing", checkpoint.destinationPlaylistId)
+            committed += value.id
+        }, isDuplicate = { _, value -> value.sourceId == "duplicate" }, resultJournal = result)
+
+        assertNotNull(controller.startLink(request))
+        runCurrent()
+        assertEquals(listOf("youtube:added"), committed)
+        val report = checkNotNull(result.read()).state()
+        assertEquals(3, report.processed)
+        assertEquals(1, report.completed)
+        assertEquals(1, report.duplicates)
+        assertEquals(1, report.unavailable)
+        assertEquals(listOf(rows.last()), report.missing)
+        assertFalse(controller.state.value.paused)
+        assertNull(journal.read())
+    }
+
+    @Test fun unorderedTransferResumesOnlyUnprocessedItemsAndCancelsWithoutDeletingCommittedTracks() = runTest {
+        val journal = MemoryJournal()
+        val result = MemoryJournal()
+        val requests = mutableListOf<String>()
+        val committed = mutableListOf<String>()
+        val request = CatalogImportCheckpoint("transfer", "spotify", "List", listOf(item("slow"), item("fast")),
+            options = PlaylistTransferOptions(preserveOrder = false))
+        val controller = CatalogImportController(backgroundScope, journal, { row ->
+            requests += row.id
+            if (row.id == "slow") awaitCancellation()
+            track(row)
+        }, { _, value -> committed += value.sourceId }, resultJournal = result)
+
+        controller.startLink(request)
+        runCurrent()
+        assertEquals(listOf("fast"), committed)
+        assertEquals(setOf(1), journal.read()?.handled)
+        assertEquals("Title slow", controller.state.value.currentTrack)
+        controller.pause()
+        runCurrent()
+        controller.resume()
+        runCurrent()
+        assertEquals(listOf("slow", "fast", "slow"), requests)
+        controller.cancelLink("transfer")
+        runCurrent()
+        assertEquals(listOf("fast"), committed)
+        assertEquals(1, controller.state.value.completed)
+        assertTrue(controller.state.value.cancelled)
+        assertTrue(result.read()?.cancelled == true)
+        assertNull(journal.read())
+    }
+
+    @Test fun aTrackCommittedBeforeProcessDeathKeepsItsOriginalDispositionOnResume() = runTest {
+        val row = item("added")
+        val value = track(row)
+        val request = CatalogImportCheckpoint("transfer", "spotify", "List", listOf(row),
+            options = PlaylistTransferOptions(PlaylistTransferTarget.Favorites, preserveOrder = false),
+            pending = PendingPlaylistCommit(0, value))
+        val journal = FileCatalogImportJournal(temp.newFile().also { it.delete() })
+        journal.write(request)
+        assertEquals(request, journal.read())
+        val controller = CatalogImportController(backgroundScope, journal, {
+            error("A verified pending track should not be searched again")
+        }, { _, saved -> assertEquals(value, saved) }, isDuplicate = { _, _ ->
+            error("A pending commit already passed the duplicate check")
+        })
+        controller.resume()
+        runCurrent()
+        assertEquals(1, controller.state.value.completed)
+        assertEquals(0, controller.state.value.duplicates)
+        assertNull(journal.read())
+    }
+
     @Test fun aStagedLinkResumesItsOwnCheckpointWithoutResolvingCommittedTracks() = runTest {
         fun youtube(id: String) = CatalogTrack("youtube", id, "Title $id", listOf("Artist"),
             pageUrl = "https://music.youtube.com/watch?v=$id")
@@ -241,5 +322,36 @@ class CatalogImportControllerTest {
         assertEquals("First",controller.state.value.title);assertTrue(controller.state.value.importing)
         assertTrue(controller.state.value.error!!.contains("уже выполняется"))
         assertEquals("a",journal.value!!.items.single().id)
+    }
+
+    @Test fun vkImportReportsDirectFallbackAndUnavailableCounts() = runTest {
+        val journal = MemoryJournal()
+        val committed = mutableListOf<Track>()
+        val items = listOf(
+            CatalogTrack("vk", "-12_1", "Direct VK", listOf("Artist A"), durationMs = 180_000, pageUrl = "https://vk.com/audio-12_1"),
+            CatalogTrack("vk", "-12_2", "Fallback SC", listOf("Artist B"), durationMs = 200_000, pageUrl = "https://vk.com/audio-12_2"),
+            CatalogTrack("vk", "-12_3", "Missing", listOf("Artist C"), durationMs = 210_000, pageUrl = "https://vk.com/audio-12_3"),
+        )
+        val controller = CatalogImportController(
+            scope = backgroundScope,
+            journal = journal,
+            resolve = { item ->
+                when (item.id) {
+                    "-12_1" -> Track("vk:-12_1", item.title, item.artists.first(), source = "vk", sourceId = item.id, sourceUrl = item.pageUrl)
+                    "-12_2" -> Track("soundcloud:42", item.title, item.artists.first(), source = "soundcloud", sourceId = "42")
+                    else -> throw SourceFailure("Трек не найден")
+                }
+            },
+            commit = { _, track -> committed += track },
+        )
+        controller.start("vk", "VK Import", items)
+        runCurrent()
+        assertFalse(controller.state.value.importing)
+        assertNull(controller.state.value.error)
+        assertEquals(2, controller.state.value.completed)
+        assertEquals(3, controller.state.value.total)
+        assertEquals(1, controller.state.value.unavailable)
+        assertEquals("Добавлено 2 из 3 · 1 не удалось найти", controller.state.value.message)
+        assertEquals(listOf("vk:-12_1", "soundcloud:42"), committed.map { it.id })
     }
 }

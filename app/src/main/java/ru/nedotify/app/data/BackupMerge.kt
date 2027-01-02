@@ -48,6 +48,22 @@ object BackupMerge {
         val claimed = HashSet<String>()
         val remap = HashMap<String, String>()
         val sameOrigin = HashSet<String>()
+        val sessions = existing.history.associateBy { it.id }
+        val desktopPrefix = "desktop:${backup.libraryId}:"
+        // A measured session from the same desktop snapshot family also links rows imported
+        // before desktop tracks received stable IDs. Match its timestamp as well as its ID.
+        val desktopSessionTracks = backup.history.asSequence()
+            .filter { it.id.startsWith(desktopPrefix) }
+            .mapNotNull { incoming ->
+                sessions[incoming.id]?.takeIf { it.startedAt == incoming.startedAt }
+                    ?.let { incoming.trackId to it.trackId }
+            }
+            .groupBy({ it.first }, { it.second })
+        val incomingLocal = backup.tracks.filter { it.source == "local" }
+        fun reserve(incoming: Track, id: String) {
+            if (!claimed.add(id)) throw SourceFailure("Несколько записей копии указывают на один локальный трек")
+            remap[incoming.id] = id
+        }
         backup.tracks.forEach { incoming ->
             if (incoming.source != "local") {
                 // The identity of a remote track is its own id ("youtube:<id>"): the device and
@@ -61,15 +77,27 @@ object BackupMerge {
             }
             val own = localIds[incoming.id]?.singleOrNull() ?: aliases[incoming.id]?.let {tracks[it]}
             if (own != null) {
-                remap[incoming.id] = own.id
+                reserve(incoming, own.id)
                 sameOrigin.add(incoming.id)
-                claimed.add(own.id)
-                return@forEach
             }
-            val candidate = if(matchable(incoming))byMetadata[recordingKey(incoming)]?.singleOrNull() else null
-            if (candidate != null && claimed.add(candidate.id)) remap[incoming.id] = candidate.id
-            else remap[incoming.id] = incoming.id
         }
+        incomingLocal.filterNot { it.id in remap }.forEach { incoming ->
+            val previousId = desktopSessionTracks[incoming.id]?.distinct()?.singleOrNull()
+            if (previousId != null && tracks[previousId]?.source == "local") {
+                reserve(incoming, previousId)
+                sameOrigin.add(incoming.id)
+            }
+        }
+        val unresolved = incomingLocal.filterNot { it.id in remap }
+        val unresolvedByMetadata = unresolved.filter(::matchable).groupingBy(::recordingKey).eachCount()
+        unresolved.forEach { incoming ->
+            val key = recordingKey(incoming)
+            val candidate = if (unresolvedByMetadata[key] == 1)
+                byMetadata[key]?.singleOrNull { it.id !in claimed }
+            else null
+            reserve(incoming, candidate?.id ?: incoming.id)
+        }
+        if (remap.values.toSet().size != remap.size) throw SourceFailure("Неоднозначные идентификаторы треков в копии")
         val changedTracks = backup.tracks.map { incoming ->
             val id = remap.getValue(incoming.id)
             val old = tracks[id]
@@ -109,18 +137,22 @@ object BackupMerge {
                 val id = remap[portableId] ?: throw SourceFailure("Плейлист ссылается на отсутствующий трек")
                 if (seen.add(id)) {
                     if (position == Int.MAX_VALUE) throw SourceFailure("Слишком большой плейлист")
-                    newLinks += PlaylistTrack(entry.playlist.id, id, position++)
+                    val availability = entry.trackAvailability[portableId]?.takeIf {
+                        it in setOf("available", "unavailable", "unknown", "pending")
+                    }
+                    newLinks += PlaylistTrack(entry.playlist.id, id, position++, availability = availability)
                 }
             }
         }
-        val sessions = existing.history.associateBy { it.id }
         val history = backup.history.map { incoming ->
             val id = remap[incoming.trackId] ?: throw SourceFailure("История ссылается на отсутствующий трек")
             val old = sessions[incoming.id]
             if (old != null && (old.trackId != id || old.startedAt != incoming.startedAt))
                 throw SourceFailure("Конфликт сессии прослушивания в резервной копии")
             incoming.copy(trackId = id, listenedMs = maxOf(incoming.listenedMs, old?.listenedMs ?: 0),
-                completed = incoming.completed || old?.completed == true)
+                completed = incoming.completed || old?.completed == true,
+                selectedByUser = incoming.selectedByUser || old?.selectedByUser == true,
+                earlySkip = incoming.earlySkip || old?.earlySkip == true)
         }
         val existingSmart = existing.smartPlaylists.associateBy { it.id }
         val smart = backup.smartPlaylists.map { incoming ->

@@ -41,7 +41,7 @@ class Media3LiquidMirrorTest {
         compose.onNodeWithContentDescription("Воспроизвести").assertExists()
         onMain {assertEquals(1,player.pauseCalls);assertSame(queue,mirror.value.queue);assertTrue(events>0)}
         val paused=compose.onNodeWithTag("liquid-mini-toggle-shape",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
-        assertEquals(48f,paused.height,.5f)
+        assertEquals(40f,paused.height,.5f)
         compose.onNodeWithContentDescription("Воспроизвести").performClick()
         compose.waitUntil(5_000) {mirror.value.playing}
         compose.mainClock.advanceTimeBy(300)
@@ -71,16 +71,33 @@ class Media3LiquidMirrorTest {
             LiquidPlayerContent(now,false,{}, {player.shuffleModeEnabled=!player.shuffleModeEnabled},
                 {player.seekToPreviousMediaItem()},{if(player.playWhenReady)player.pause() else player.play()},
                 {player.seekToNextMediaItem()},{player.repeatMode=Player.REPEAT_MODE_ALL},{},{},{},
-                timeline={PlayerTimelineContent(now.id,player.currentPosition,now.duration,{player.seekTo(it)})},
+                timeline={PlayerTimelineContent(now.id,rememberUpdatedState(player.currentPosition),now.duration,{player.seekTo(it)})},
                 artworkPainter=LiquidNativeFixtures.painter(if(now.activeIndex==0)"dream" else "tree"))
         }
-        compose.onNodeWithContentDescription("Следующий трек").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Следующий трек").performClick()
         compose.waitUntil(5_000) {mirror.value.activeIndex==1}
         compose.onNodeWithText("Golden Hour").assertExists()
-        compose.onNodeWithContentDescription("Предыдущий трек").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Предыдущий трек").performClick()
         compose.waitUntil(5_000) {mirror.value.activeIndex==0}
         compose.onNodeWithText("Echoes of a Dream").assertExists()
         onMain {assertEquals(2,player.seekCalls)}
+        compose.onNodeWithContentDescription("Позиция воспроизведения")
+            .performTouchInput { click(center) }
+        onMain {
+            assertEquals(3, player.seekCalls)
+            assertEquals(138_000.0, player.currentPosition.toDouble(), 1_000.0)
+        }
+    }
+
+    @Test fun fullPlayerTransportUsesOneRowWithoutVolume() {
+        frame { FullPlayerTransport(NowPlaying(id = "fixture", canSkipNext = true), {}, {}, {}, {}, {}) }
+        compose.onNodeWithContentDescription("Громкость мультимедиа").assertDoesNotExist()
+        val bounds = listOf("Перемешивание", "Предыдущий трек", "Воспроизвести", "Следующий трек", "Режим повтора")
+            .map { compose.onNodeWithContentDescription(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        bounds.zipWithNext().forEach { (start, end) ->
+            assertTrue(start.right <= end.left)
+            assertEquals((start.top.value + start.bottom.value) / 2f, (end.top.value + end.bottom.value) / 2f, 1f)
+        }
     }
 
     @Test fun bufferingEventsKeepPauseIntentUntilTheUserActuallyPauses() {

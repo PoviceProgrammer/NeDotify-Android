@@ -26,6 +26,18 @@ class DiscoveryRankingTest {
         assertNotEquals(selected[0].artist.lowercase(), selected[1].artist.lowercase())
     }
 
+    @Test fun newSourcesFilterInSmartPlaylistsAndCanPlayOfflineWhenDownloaded() {
+        for (source in listOf("deezer", "spotify", "lmusic")) {
+            val available = row("$source:available", source = source, downloaded = true)
+            val onlineOnly = row("$source:online", source = source)
+            val other = row("other", source = "soundcloud", downloaded = true)
+            val rows = listOf(available, onlineOnly, other)
+            val rules = SmartRules.decode(SmartRules(source = source).encode())
+            assertEquals(setOf(available.track, onlineOnly.track), SmartPlaylistEngine.select(rows, rules, now).toSet())
+            assertEquals(listOf(available.track), DiscoveryRanking.select(listOf(available, onlineOnly), emptySet(), 10, now, true))
+        }
+    }
+
     @Test fun skippedIdsDuplicatesLimitsAndStableOrderingAreRespected() {
         val rows = listOf(row("c"), row("b"), row("a"), row("a"))
         assertEquals(listOf("a", "c"), DiscoveryRanking.select(rows, setOf("b"), 50, now, false).map { it.id })

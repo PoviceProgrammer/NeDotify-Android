@@ -1,5 +1,6 @@
 package ru.nedotify.app.data
 
+import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -7,6 +8,7 @@ import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import ru.nedotify.app.R
 
 /** These classes deliberately redact secrets from diagnostic string interpolation. */
 class ProviderToken(val access:String,val refresh:String,val expiresAt:Long) {
@@ -106,6 +108,7 @@ class YandexCredential(val access:String,val uid:String,val name:String) {
 object AuthPkce {
     const val REDIRECT="nedotify://oauth/spotify"
     const val SCOPE="playlist-read-private playlist-read-collaborative user-library-read"
+    fun redirectUri(context: Context): String = "${context.getString(R.string.spotify_callback_scheme)}://oauth/spotify"
     private val random=SecureRandom()
     private fun randomString():String=Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(48).also(random::nextBytes))
     fun pending(clientId:String,now:Long):PendingSpotify=PendingSpotify(randomString(),randomString(),now,validateClientId(clientId))
@@ -153,9 +156,9 @@ object AuthPkce {
      * The state is not checked here: it belongs to a login, and the login is
      * only known once the callback is matched against the pending logins.
      */
-    fun parse(raw:String):Callback {
+    fun parse(raw:String,expectedRedirect:String=REDIRECT):Callback {
         val uri=try {URI(raw)}catch(_:Exception){throw SourceFailure("Неверный адрес возврата Spotify")}
-        if(uri.scheme!="nedotify" || uri.rawAuthority!="oauth" || uri.rawPath!="/spotify" || uri.rawFragment!=null || raw.length>16_384)
+        if(raw.length>16_384 || !matchesRedirect(uri, URI(expectedRedirect)))
             throw SourceFailure("Адрес возврата Spotify не совпадает с настройками")
         val params=linkedMapOf<String,String>()
         try {
@@ -174,10 +177,13 @@ object AuthPkce {
      *
      * A foreign address must never be treated as an authorization callback.
      */
-    fun isRedirect(raw:String):Boolean=try {
-        val uri=URI(raw)
-        uri.scheme=="nedotify"&&uri.rawAuthority=="oauth"&&uri.rawPath=="/spotify"&&uri.rawFragment==null
+    fun isRedirect(raw:String,expectedRedirect:String=REDIRECT):Boolean=try {
+        raw.length <= 16_384 && matchesRedirect(URI(raw), URI(expectedRedirect))
     }catch(_:Exception){false}
+
+    private fun matchesRedirect(uri: URI, expected: URI): Boolean =
+        uri.scheme == expected.scheme && uri.rawAuthority == expected.rawAuthority &&
+            uri.rawPath == expected.rawPath && uri.rawFragment == null
     /**
      * The value of one query parameter.
      *

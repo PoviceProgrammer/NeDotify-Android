@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Soneth</string>
+    <string name="playback_notification_channel">Воспроизведение</string>
+
+    <!-- Settings: Playback -->
+    <string name="settings_playback_quality_title">Качество потока</string>
+    <string name="settings_playback_quality_high">Высокое</string>
+    <string name="settings_playback_quality_standard">Обычное</string>
+    <string name="settings_playback_quality_data_saver">Экономия</string>
+    <string name="settings_playback_quality_note">Применится со следующего трека. Доступное качество зависит от источника.</string>
+    <string name="settings_playback_crossfade_title">Плавный переход</string>
+    <string name="settings_playback_crossfade_seconds">%1$d сек</string>
+    <string name="settings_playback_crossfade_slider_cd">Длительность плавного перехода</string>
+    <string name="settings_playback_crossfade_scale_mark">%1$d с</string>
+    <string name="settings_playback_crossfade_note">Плавно накладывает конец трека на начало следующего, если тот успел загрузиться. 0 сек отключает эффект.</string>
+    <string name="settings_playback_section_playback_lyrics">Воспроизведение и текст</string>
+    <string name="settings_playback_autoplay_title">Продолжать музыку</string>
+    <string name="settings_playback_autoplay_subtitle">Добавлять похожие треки в конец очереди</string>
+    <string name="settings_playback_lyrics_follow_title">Следовать тексту песни</string>
+    <string name="settings_playback_lyrics_follow_subtitle">Прокручивать текст к текущей строке</string>
+
+    <!-- Settings: Audio -->
+    <string name="settings_audio_equalizer_title">Эквалайзер</string>
+    <string name="settings_audio_preset_flat">Ровно</string>
+    <string name="settings_audio_preset_bass">Бас</string>
+    <string name="settings_audio_preset_vocal">Вокал</string>
+    <string name="settings_audio_preset_custom">Пользовательская настройка</string>
+    <string name="settings_audio_start_playback_hint">Начните воспроизведение, чтобы проверить аудиовыход</string>
+    <string name="settings_audio_effect_unavailable">Недоступно на текущем аудиовыходе</string>
+    <string name="settings_audio_device_bands_note">Ползунки задают кривую для полос аудиовыхода %1$s.</string>
+    <string name="settings_audio_headroom_note">Диапазон зависит от аудиовыхода. При усилении сохраняется запас громкости.</string>
+    <string name="settings_audio_output_effects_title">Эффекты выхода</string>
+    <string name="settings_audio_bass_boost_title">Усиление баса</string>
+    <string name="settings_audio_virtualizer_title">Пространственный звук</string>
+    <string name="settings_audio_effect_strength_cd">Интенсивность: %1$s</string>
+    <string name="settings_audio_band_cd">Полоса эквалайзера %1$d герц</string>
+    <string name="settings_audio_db_unit">%1$s дБ</string>
+    <string name="settings_audio_hz_unit">%1$d Гц</string>
+    <string name="settings_audio_khz_unit">%1$s кГц</string>
+
+    <!-- Settings: Gestures -->
+    <string name="settings_gestures_surface_library">Библиотека</string>
+    <string name="settings_gestures_surface_queue">Очередь</string>
+    <string name="settings_gestures_surface_mini_player">Мини-плеер</string>
+    <string name="settings_gestures_surface_full_player">Полноэкранный плеер</string>
+    <string name="settings_gestures_surface_artwork">Тапы по обложке</string>
+    <string name="settings_gestures_swipe_left">Свайп влево</string>
+    <string name="settings_gestures_swipe_right">Свайп вправо</string>
+    <string name="settings_gestures_double_tap">Двойной тап</string>
+    <string name="settings_gestures_triple_tap">Тройной тап</string>
+    <string name="settings_gestures_action_next">Следующий трек</string>
+    <string name="settings_gestures_action_previous">Предыдущий трек</string>
+    <string name="settings_gestures_action_enqueue">Добавить в очередь</string>
+    <string name="settings_gestures_action_play_next">Играть следующим</string>
+    <string name="settings_gestures_action_favorite">Поставить или убрать лайк</string>
+    <string name="settings_gestures_action_remove">Удалить из очереди</string>
+    <string name="settings_gestures_action_toggle">Воспроизведение / пауза</string>
+    <string name="settings_gestures_action_off">Отключить жест</string>
+    <string name="settings_gestures_caption_next">Следующий</string>
+    <string name="settings_gestures_caption_previous">Предыдущий</string>
+    <string name="settings_gestures_caption_enqueue">В очередь</string>
+    <string name="settings_gestures_caption_play_next">Следом</string>
+    <string name="settings_gestures_caption_favorite">Лайк</string>
+    <string name="settings_gestures_caption_remove">Удалить</string>
+    <string name="settings_gestures_caption_toggle">Играть / пауза</string>
+    <string name="settings_gestures_caption_off">Выключен</string>
+    <string name="settings_gestures_menu_cd">Действия с жестами</string>
+    <string name="settings_gestures_reset_action">Сбросить жесты</string>
+    <string name="settings_gestures_reset_dialog_title">Сбросить жесты?</string>
+    <string name="settings_gestures_reset_dialog_message">Вернутся стандартные действия свайпов и тапов.</string>
+    <string name="settings_gestures_reset_confirm">Сбросить</string>
+    <string name="settings_gestures_reset_cancel">Отмена</string>
+    <string name="settings_gestures_choose_action_cd">Выбрать действие для жеста «%1$s»</string>
+
+    <!-- Queue undo -->
+    <string name="queue_removed_message">Трек удалён из очереди</string>
+    <string name="queue_removed_undo">Отменить</string>
+
+    <!-- Lyrics translation & manual search -->
+    <string name="lyrics_translation_section_title">Перевод текстов песен</string>
+    <string name="lyrics_translation_auto_detect_title">Автоопределение исходного языка</string>
+    <string name="lyrics_translation_auto_detect_subtitle">Определять язык песни автоматически перед переводом</string>
+    <string name="lyrics_translation_source_title">Исходный язык</string>
+    <string name="lyrics_translation_source_subtitle_auto">Используется при отключении автоопределения</string>
+    <string name="lyrics_translation_source_subtitle_manual">Язык оригинального текста</string>
+    <string name="lyrics_translation_target_title">Язык перевода</string>
+    <string name="lyrics_translation_target_subtitle">На какой язык переводить текст песни</string>
+    <string name="lyrics_translation_toggle_title">Перевод текста песни</string>
+    <string name="lyrics_translation_loading">Переводим текст песни…</string>
+    <string name="lyrics_translation_pair_auto">Авто → %1$s</string>
+    <string name="lyrics_translation_pair_explicit">%1$s → %2$s</string>
+    <string name="lyrics_translation_source_banner">Источник · %1$s</string>
+    <string name="lyrics_translation_source_banner_manual">Источник · %1$s · выбрано вручную</string>
+    <string name="lyrics_manual_search_title">Поиск текста песни</string>
+    <string name="lyrics_manual_preview_title">Предпросмотр текста</string>
+    <string name="lyrics_manual_row_title">Ручной поиск текста</string>
+    <string name="lyrics_manual_row_subtitle_default">Найти и выбрать другой вариант текста</string>
+    <string name="lyrics_manual_row_subtitle_selected">Выбран вручную</string>
+    <string name="lyrics_manual_row_subtitle_selected_source">Выбран вручную · %1$s</string>
+    <string name="lyrics_manual_reset_short">Вернуть автопоиск</string>
+    <string name="lyrics_manual_reset_full">Вернуть автоматический поиск</string>
+    <string name="lyrics_manual_query_hint">Исполнитель - Название</string>
+    <string name="lyrics_manual_find">Найти</string>
+    <string name="lyrics_manual_searching">Ищем варианты текста…</string>
+    <string name="lyrics_manual_empty">Ничего не найдено. Попробуйте изменить исполнителя или название трека.</string>
+    <string name="lyrics_manual_preview_button">Просмотр</string>
+    <string name="lyrics_manual_select_button">Выбрать</string>
+    <string name="lyrics_manual_back_to_list">К списку</string>
+    <string name="lyrics_manual_saving">Сохраняем…</string>
+    <string name="lyrics_manual_preview_loading">Загружаем текст…</string>
+    <string name="lyrics_manual_preview_instrumental">Инструментальный трек (без слов)</string>
+    <string name="lyrics_manual_preview_missing">Текст отсутствует</string>
+    <string name="lyrics_manual_untitled">Без названия</string>
+    <string name="lyrics_sync_synced">С таймингом</string>
+    <string name="lyrics_sync_plain">Обычный текст</string>
+    <string name="lyrics_sync_instrumental">Инструментал</string>
+    <string name="lyrics_sync_unknown">Уточняется при просмотре</string>
+</resources>

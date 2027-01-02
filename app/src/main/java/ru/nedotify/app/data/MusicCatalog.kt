@@ -1,6 +1,6 @@
 package ru.nedotify.app.data
 
-enum class CatalogKind { ARTIST, ALBUM }
+enum class CatalogKind { ARTIST, ALBUM, PLAYLIST }
 
 data class CatalogKey(val source: String, val id: String) {
     override fun toString() = "$source:$id"
@@ -9,6 +9,7 @@ data class CatalogKey(val source: String, val id: String) {
         "youtube" -> when (kind) {
             CatalogKind.ARTIST -> youtubeArtistId(id) == id
             CatalogKind.ALBUM -> id.startsWith("MPRE") && providerId.matches(id)
+            CatalogKind.PLAYLIST -> providerId.matches(id)
         }
         "soundcloud" -> numericId.matches(id)
         "local" -> id.matches(Regex("[0-9a-f]{64}"))
@@ -55,10 +56,33 @@ data class CatalogAlbum(
     val year: Int? = null,
     val trackCount: Int? = null,
     val type: ReleaseType? = null,
+    val availableTrackCount: Int? = null,
+    val unavailableTrackCount: Int = 0,
+    val availability: TrackAvailability? = null,
 ) : CatalogHit {
     val artistLabel: String get() = artists.joinToString(", ") { it.name }
 }
 
-data class ArtistPage(val artist: CatalogArtist, val description: String, val tracks: List<Track>)
+data class ArtistPage(
+    val artist: CatalogArtist,
+    val description: String,
+    val tracks: List<Track>,
+    val banners: List<String> = emptyList(),
+    val audience: String = "",
+    val explicitTracks: Set<String> = emptySet(),
+    val trackAvailability: Map<String, TrackAvailability> = emptyMap(),
+    val albumAvailability: Map<CatalogKey, TrackAvailability> = emptyMap(),
+)
 
-data class AlbumPage(val album: CatalogAlbum, val tracks: List<Track>)
+private val artistContactLine = Regex(
+    """(?i)(?:(?:e-?mail|contact|bookings?|management|inquiries|почта|контакты?|букинг)\s*[:–—-]\s*)?(?:mailto:)?[\w.%+!-]+@[\w-]+(?:\.[\w-]+)+""",
+)
+
+internal fun artistBio(raw: String): String = raw.take(12_000).lineSequence()
+    .filterNot { artistContactLine.matches(it.trim()) }.joinToString("\n").trim()
+
+data class AlbumPage(
+    val album: CatalogAlbum,
+    val tracks: List<Track>,
+    val trackAvailability: Map<String, TrackAvailability> = emptyMap(),
+)

@@ -7,7 +7,37 @@ import ru.nedotify.app.data.CatalogKind
 import ru.nedotify.app.data.SearchSection
 
 enum class RootTab { HOME, SEARCH, LIBRARY }
-enum class AppPage { HOME, SEARCH, LIBRARY, PROFILE, SETTINGS, DOWNLOADS, COLLECTION, LIBRARY_SECTION, ARTIST, ALBUM, SEARCH_RESULTS }
+enum class AppPage {
+    HOME, SEARCH, LIBRARY, PROFILE, SETTINGS, DOWNLOADS, COLLECTION, LIBRARY_SECTION, ARTIST, ALBUM, SEARCH_RESULTS,
+    PROFILE_HOME, PROFILE_SECTION, PROFILE_STATS, PROFILE_ANNUAL, PROFILE_MONTHLY, PROFILE_LICENSES,
+}
+
+internal enum class ProfileSection(val title: String, val subtitle: String? = null) {
+    GENERAL("Основные"),
+    AUDIO("Аудио"),
+    PLAYBACK("Воспроизведение"),
+    STORAGE("Кэш и хранилище"),
+    APPEARANCE("Внешний вид", "Тема, акцент, стекло и эффекты"),
+    PLAYER("Плеер", "Стиль, фон, ползунок и элементы плеера"),
+    MINI_PLAYER("Мини-плеер", "Стиль, фон, обложка и прогресс"),
+    GESTURES("Жесты", "Действия свайпов и тапов"),
+    GLASS("Стеклянные панели и фон"),
+    YOUR_SOUND("Твой звук", "Твой музыкальный профиль"),
+    SERVICES("Музыкальные сервисы"),
+    PLAYLIST_IMPORT("Импорт плейлистов"),
+    LOCAL_MUSIC("Локальная музыка"),
+    TRANSFERS("Перенос и резервные копии"),
+    WAVE_BLOCKED("Заблокированное"),
+    PRIVACY("Конфиденциальность"),
+    ABOUT("О приложении"),
+}
+
+internal val AppPage.isBrandedProfile: Boolean
+    get() = this == AppPage.PROFILE_HOME || this == AppPage.PROFILE_SECTION ||
+        this == AppPage.PROFILE_STATS || this == AppPage.PROFILE_ANNUAL || this == AppPage.PROFILE_MONTHLY ||
+        this == AppPage.PROFILE_LICENSES
+
+internal fun ProfileSection.destination() = AppDestination(AppPage.PROFILE_SECTION, filter = name)
 
 private val librarySectionFilters = setOf("playlists", "favorites", "downloads", "smart", "local", "all")
 
@@ -28,6 +58,41 @@ data class AppNavigationState(
 
     fun selectTab(tab:RootTab):AppNavigationState=copy(selectedTab=tab)
 
+    /** The fourth slot opens over the current tab and preserves its back stack. */
+    internal fun selectChromeTab(tab: RootTab): AppNavigationState {
+        val previous = withoutBrandedProfile().let { if (it.current.page == AppPage.SETTINGS) it.popPage() else it }
+        val target = previous.selectTab(tab).withoutBrandedProfile()
+        return if (target.current.page == AppPage.SETTINGS) target.popPage() else target
+    }
+
+    internal fun openProfile(): AppNavigationState =
+        withoutBrandedProfile().open(AppDestination(AppPage.PROFILE_HOME))
+
+    /** Old saved stacks may still contain the two removed screens. */
+    internal fun migrateLegacyProfile(): AppNavigationState {
+        if (stacks.values.none { stack -> stack.any { it.page == AppPage.PROFILE || it.page == AppPage.SETTINGS } }) return this
+        return copy(stacks = stacks.mapValues { (_, stack) ->
+            buildList {
+                for (destination in stack) {
+                    val page = when (destination.page) {
+                        AppPage.PROFILE, AppPage.SETTINGS -> AppDestination(AppPage.PROFILE_HOME)
+                        else -> destination
+                    }
+                    if (page != lastOrNull()) add(page)
+                }
+            }
+        })
+    }
+
+    private fun withoutBrandedProfile(): AppNavigationState {
+        val stack = stacks[selectedTab].orEmpty()
+        val remaining = stack.dropLastWhile { it.page.isBrandedProfile }
+        return if (remaining.size == stack.size) this else copy(stacks = stacks + (selectedTab to remaining))
+    }
+
+    private fun popPage(): AppNavigationState =
+        copy(stacks = stacks + (selectedTab to stacks.getValue(selectedTab).dropLast(1)))
+
     fun openTabRoot(tab:RootTab):AppNavigationState {
         if(tab==RootTab.LIBRARY)return open(AppDestination(AppPage.LIBRARY))
         val root=stacks[tab]?.firstOrNull()?:AppDestination(AppPage.valueOf(tab.name))
@@ -38,7 +103,7 @@ data class AppNavigationState(
         if(filter !in librarySectionFilters)return this
         val destination=AppDestination(AppPage.LIBRARY_SECTION,filter=filter)
         if(current==destination)return this
-        return openTabRoot(RootTab.LIBRARY).open(destination)
+        return withoutBrandedProfile().openTabRoot(RootTab.LIBRARY).open(destination)
     }
 
     fun open(destination:AppDestination):AppNavigationState {
@@ -56,10 +121,30 @@ data class AppNavigationState(
 
     fun back():AppNavigationState=when {
         playerOpen->copy(playerOpen=false)
-        stacks[selectedTab].orEmpty().size>1->copy(stacks=stacks+(selectedTab to stacks.getValue(selectedTab).dropLast(1)))
+        stacks[selectedTab].orEmpty().size>1->popPage()
         selectedTab!=RootTab.HOME->copy(selectedTab=RootTab.HOME)
         else->this
     }
+}
+
+internal val AppNavigationState.chromeSectionIndex: Int
+    get() = if (current.page.isBrandedProfile) RootTab.entries.size else selectedTab.ordinal
+
+/** The profile has its own dock slot but lives on the current tab's stack. */
+internal fun AppNavigationState.adjacentChromeSection(step: Int): AppNavigationState? {
+    val target = chromeSectionIndex + step
+    return when (target) {
+        RootTab.entries.size -> openProfile()
+        in RootTab.entries.indices -> selectChromeTab(RootTab.entries[target])
+        else -> null
+    }
+}
+
+internal fun navigationDirection(from: AppNavigationState, to: AppNavigationState): Int {
+    if (from.selectedTab != to.selectedTab) return to.selectedTab.compareTo(from.selectedTab)
+    val previous = from.stacks[from.selectedTab].orEmpty()
+    val next = to.stacks[to.selectedTab].orEmpty()
+    return if (next.size < previous.size) -1 else 1
 }
 
 private fun String.isCompactArgument(limit:Int):Boolean = length<=limit && none {it.isISOControl()} &&
@@ -72,6 +157,10 @@ private fun AppDestination.isValid():Boolean = itemId.isCompactArgument(256) && 
         AppPage.ARTIST -> CatalogKey.parse(itemId, CatalogKind.ARTIST) != null && filter.isEmpty()
         AppPage.ALBUM -> CatalogKey.parse(itemId, CatalogKind.ALBUM) != null && filter.isEmpty()
         AppPage.SEARCH_RESULTS -> itemId.isEmpty() && SearchSection.entries.any { it.name == filter }
+        AppPage.LIBRARY_SECTION -> itemId.isEmpty() || filter == "smart"
+        AppPage.PROFILE_SECTION -> itemId.isEmpty() && ProfileSection.entries.any { it.name == filter }
+        AppPage.PROFILE_HOME, AppPage.PROFILE_STATS, AppPage.PROFILE_ANNUAL, AppPage.PROFILE_MONTHLY, AppPage.PROFILE_LICENSES ->
+            itemId.isEmpty() && filter.isEmpty()
         else -> itemId.isEmpty()
     }
 

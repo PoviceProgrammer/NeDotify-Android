@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.downloads.failureText
 import java.util.concurrent.atomic.AtomicInteger
 
 class SourceContractTest {
@@ -27,20 +28,22 @@ class SourceContractTest {
                 "soundcloud.com"->"<script src=\"https://a-v2.sndcdn.com/assets/player.js\"></script>"
                 "a-v2.sndcdn.com"->{calls.incrementAndGet();"client_id:\"abcdefghijklmnopqrstuvwxyz123456\""}
                 "api-v2.soundcloud.com"->"""{"media":{"transcodings":[{"url":"https://api.soundcloud.com/protected","format":{"protocol":"ctr-hls"}},{"url":"https://api.soundcloud.com/play","format":{"protocol":"progressive"}}]}}"""
-                "api.soundcloud.com"->{assertEquals("/play",request.url.encodedPath);"""{"url":"https://cdn.test/audio.mp3?Expires=2000000000"}"""}
+                "api.soundcloud.com"->{assertEquals("/play",request.url.encodedPath);"""{"url":"https://cf-media.sndcdn.com/audio.mp3?Expires=2000000000"}"""}
                 else->error("Unexpected request")
             }
         }
         val client=SoundCloudClient(network)
         val result=client.resolve(Track("soundcloud:1","Track",source="soundcloud",sourceId="1"))
-        assertTrue(result.url.startsWith("https://cdn.test/"));assertNull(result.mimeType)
+        assertTrue(result.url.startsWith("https://cf-media.sndcdn.com/"));assertNull(result.mimeType)
         client.resolve(Track("soundcloud:2","Track",source="soundcloud",sourceId="2"))
         assertEquals(1,calls.get())
     }
-    @Test fun `YouTube playability failure is explicit and does not produce fake stream`()=runBlocking {
-        val client=InnerTubeClient(network {"""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in"}}"""})
+    @Test fun `YouTube guest restriction does not tell the user to sign in`()=runBlocking {
+        val client=InnerTubeClient(network {"""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Выполните вход"}}"""})
         try {client.resolve(Track("youtube:abcdefghijk","Track",source="youtube",sourceId="abcdefghijk"));fail("Must fail")}
-        catch(error:SourceFailure){assertTrue(error.message!!.contains("Sign in"))}
+        catch(error:SourceFailure){
+            assertEquals("Для этой записи нет доступного аудио для скачивания", failureText(error, error.httpCode))
+        }
     }
     private fun network(body:(Request)->String)=MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")

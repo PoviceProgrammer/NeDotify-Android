@@ -119,6 +119,31 @@ class BackupMergeTest {
         assertNotEquals(local.id,unknown.tracks.single().id)
     }
 
+    @Test fun exactIdentityWinsBeforeAnEarlierMetadataMatch() {
+        val native = local.copy(artist = "Исполнитель", durationMs = 1_000)
+        val own = portable(native)
+        val foreign = portable(native.copy(id = "local:other"), other)
+        val playlist = BackupPlaylist(Playlist("p", "Две записи"), listOf(foreign.id, own.id))
+        val existing = empty.copy(tracks = listOf(native))
+        for (order in listOf(listOf(foreign, own), listOf(own, foreign))) {
+            val document = backup(order, listOf(playlist), listOf(
+                ListeningSession("s1", foreign.id, 1, 400, false),
+                ListeningSession("s2", own.id, 1, 500, false),
+            ))
+            val plan = BackupMerge.plan(existing, document, library)
+            assertEquals(setOf(native.id, foreign.id), plan.tracks.map { it.id }.toSet())
+            assertEquals(listOf(foreign.id, native.id), plan.links.map { it.trackId })
+            assertEquals(listOf(foreign.id, native.id), plan.history.map { it.trackId })
+        }
+    }
+
+    @Test fun twoExactAliasesCannotCollapseDistinctBackupRows() {
+        val own = portable()
+        val foreign = portable(origin = other)
+        val existing = empty.copy(tracks = listOf(local), localAliases = listOf(LocalTrackAlias(foreign.id, local.id)))
+        assertThrows(SourceFailure::class.java) { BackupMerge.plan(existing, backup(listOf(own, foreign)), library) }
+    }
+
     /**
      * The library the DAO keeps after a restore.
      *

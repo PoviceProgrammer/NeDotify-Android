@@ -1,0 +1,35 @@
+Lucide
+Source: https://github.com/lucide-icons/lucide/tree/0.468.0
+
+SVG files converted to Jetpack Compose ImageVectors:
+Home — icons/house.svg
+Search — icons/search.svg
+Library — icons/library-big.svg
+Back — icons/chevron-left.svg
+Chevron — icons/chevron-right.svg
+Close — icons/x.svg
+Plus — icons/plus.svg
+Check — icons/check.svg
+Clock — icons/clock.svg
+Grid — icons/grid-2x2.svg
+ArrowDown — icons/arrow-down.svg
+ArrowUp — icons/arrow-up.svg
+Circle — icons/circle.svg
+Remove — icons/circle-minus.svg
+ExternalLink — icons/external-link.svg
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

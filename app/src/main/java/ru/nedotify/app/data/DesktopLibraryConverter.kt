@@ -80,14 +80,21 @@ object DesktopLibraryConverter {
                 source == "youtube" && sourceId.matches(Regex("[A-Za-z0-9_-]{11}")) -> "youtube"
                 source == "soundcloud" && sourceId.matches(Regex("[1-9][0-9]{0,19}")) -> "soundcloud"
                 source == "yandex" && sourceId.matches(Regex("[0-9]{1,24}")) -> "yandex"
+                source == "vk" && sourceId.matches(Regex("-?[0-9]{1,20}_[0-9]{1,20}")) -> "vk"
                 else -> "local"
             }
             if (remote == "local" && source !in setOf("local", "", "file")) unresolved++
-            val localIdentity=digest(listOf(nativeId,row.text("title"),row.text("artist"),row.text("album"),row.text("duration"),row.text("added_at")).joinToString("\u0000"))
             // One unusable date must not abort the whole import: the value is lost, and the
             // loss is disclosed in the notice instead of vanishing into a default.
             val addedAt = lenientTimestamp(row["added_at"]) ?: run { unreadableDates++; 0L }
             val lastPlayed = lenientTimestamp(row["last_played"]) ?: run { unreadableDates++; 0L }
+            val localIdentity = if (stableIdentity != null) {
+                // Current desktop databases use AUTOINCREMENT. The creation time also
+                // distinguishes a reused row ID in copies that supply a new creation time.
+                digest("row\u0000$nativeId\u0000$addedAt")
+            } else {
+                digest(listOf(nativeId,row.text("title"),row.text("artist"),row.text("album"),row.text("duration"),row.text("added_at")).joinToString("\u0000"))
+            }
             val track = Track(if (remote == "local") "local:desktop:$localIdentity" else "$remote:$sourceId",
                 row.text("title").ifBlank { "Без названия" }.safePrefix(2_048),
                 row.text("artist").ifBlank { "Неизвестный исполнитель" }.safePrefix(2_048),
@@ -119,13 +126,26 @@ object DesktopLibraryConverter {
                 // and the loss is disclosed in the notice.
                 val playlistId = try { row.id("playlist_id") } catch (_: SourceFailure) { unreadableLinks++; return@mapNotNull null }
                 val trackId = try { row.id("track_id") } catch (_: SourceFailure) { unreadableLinks++; return@mapNotNull null }
-                playlistId to trackId
+                val status = row.text("availability").lowercase(Locale.ROOT)
+                    .takeIf { it in setOf("available", "unavailable", "unknown", "pending") }
+                Triple(playlistId, trackId, status)
             }
-            .groupBy({ it.first }, { it.second })
+            .groupBy { it.first }
         val nativePlaylistIds = playlistIds.entries.associate { it.value to it.key }
         val withLinks = playlists.map { entry ->
             val native = nativePlaylistIds.getValue(entry.playlist.id)
-            entry.copy(trackIds = grouped[native].orEmpty().mapNotNull { ids[it] }.distinct())
+            val entries = grouped[native].orEmpty()
+            val mappedIds = mutableListOf<String>()
+            val seenIds = hashSetOf<String>()
+            val availabilityMap = linkedMapOf<String, String>()
+            for ((_, nativeTrackId, status) in entries) {
+                val portableTrackId = ids[nativeTrackId] ?: continue
+                if (seenIds.add(portableTrackId)) {
+                    mappedIds += portableTrackId
+                    if (status != null) availabilityMap[portableTrackId] = status
+                }
+            }
+            entry.copy(trackIds = mappedIds, trackAvailability = availabilityMap)
         }
         var unmeasured = 0; var missing = 0; var unreadableRows = 0
         val sessions = historyRows.mapNotNull { row ->

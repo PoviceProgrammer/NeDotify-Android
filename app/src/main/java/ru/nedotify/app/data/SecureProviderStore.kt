@@ -7,7 +7,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -130,7 +133,10 @@ internal class ProviderSecretCipher(private val keys:ProviderKeyStore,val alias:
     } catch(error:ProviderCredentialUnavailableException){throw error}
     catch(error:ProviderCredentialCorruptException){throw error}
     catch(error:SourceFailure){throw error}
-    catch(_:Exception){throw ProviderCredentialCorruptException("Не удалось прочитать сохранённый вход. Отключите сервис и подключите заново")}
+    catch(_:AEADBadTagException){throw ProviderCredentialCorruptException("Не удалось прочитать сохранённый вход. Отключите сервис и подключите заново")}
+    catch(_:BadPaddingException){throw ProviderCredentialCorruptException("Не удалось прочитать сохранённый вход. Отключите сервис и подключите заново")}
+    catch(_:IllegalBlockSizeException){throw ProviderCredentialCorruptException("Не удалось прочитать сохранённый вход. Отключите сервис и подключите заново")}
+    catch(_:Exception){throw ProviderCredentialUnavailableException("Ключ входа временно недоступен. Повторите позже")}
     /**
      * The key of the record.
      *
@@ -210,7 +216,7 @@ class SecureProviderStore internal constructor(
 ):ProviderSecretStore {
     constructor(context:Context,alias:String="nedotify.provider-secrets.v1"):
         this(File(context.noBackupFilesDir,"provider-secrets"),ProviderSecretCipher(AndroidProviderKeyStore(),alias))
-    private val allowed=setOf("spotify_config","spotify_token","spotify_pending","yandex_token","yandex_user")
+    private val allowed=setOf("spotify_config","spotify_token","spotify_pending","yandex_token","yandex_user","lastfm_key")
     private fun file(key:String):SecretRecordFile {
         require(key in allowed)
         if(!directory.isDirectory && !directory.mkdirs())throw SourceFailure("Не удалось открыть защищённое хранилище")

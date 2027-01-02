@@ -95,6 +95,37 @@ class PreferencesStoreTest {
 
     private fun identityFile(name: String) = File(folder.root, "identity-$name")
 
+    @Test fun gestureAssignmentsArePersistedValidatedAndResetIndependently() = runBlocking {
+        val settingsFile = File(folder.root, "gestures.preferences_pb")
+        val queueFile = File(folder.root, "gesture-queue.preferences_pb")
+        fun preferences(scope: CoroutineScope) = Preferences(diskStore(settingsFile, scope),
+            diskStore(queueFile, scope, PreferenceFile.QUEUE), identityFile("gesture"), PreferenceResets(), scope)
+        val (firstScope, firstJob) = scope()
+        try {
+            val prefs = preferences(firstScope)
+            assertEquals(GestureAction.ENQUEUE, prefs.gestureSettings.first()[GestureSlot.LIBRARY_LEFT])
+            prefs.mode("light")
+            coroutineScope {
+                awaitAll(async { prefs.setGesture(GestureSlot.LIBRARY_LEFT, GestureAction.OFF) },
+                    async { prefs.setGesture(GestureSlot.TRIPLE_TAP, GestureAction.TOGGLE) })
+            }
+            prefs.setGesture(GestureSlot.MINI_LEFT, GestureAction.REMOVE)
+        } finally { firstJob.cancelAndJoin() }
+
+        val (secondScope, secondJob) = scope()
+        try {
+            val prefs = preferences(secondScope)
+            val loaded = prefs.gestureSettings.first()
+            assertEquals(GestureAction.OFF, loaded[GestureSlot.LIBRARY_LEFT])
+            assertEquals(GestureAction.TOGGLE, loaded[GestureSlot.TRIPLE_TAP])
+            assertEquals(GestureAction.NEXT, loaded[GestureSlot.MINI_LEFT])
+            assertEquals(GestureSettings(), GestureSettings.decode("DOUBLE_TAP=REMOVE|UNKNOWN=OFF|FULL_LEFT=unknown"))
+            prefs.resetGestures()
+            assertEquals(GestureSettings(), prefs.gestureSettings.first())
+            assertEquals("light", prefs.appearance.first().mode)
+        } finally { secondJob.cancelAndJoin() }
+    }
+
     @Test fun welcomeDecisionIsPersistedAndSetupAppliesAsOneSettingsWrite() = runBlocking {
         val (scope, job) = scope()
         try {
@@ -106,86 +137,38 @@ class PreferencesStoreTest {
             assertEquals(WelcomeGateState.SHOW_WIZARD, prefs.resolveWelcomeGate { error("Already decided") })
 
             prefs.applyWelcomeSetup(
-                Appearance(
-                    mode = "light",
-                    accent = "mint",
-                    reduceMotion = true,
-                    dockPlacement = "right",
-                    dockOnInnerScreen = false,
-                    miniPlayerScrub = false,
-                    swapDockBars = true,
-                ),
+                Appearance(mode = "system", accent = "mint", tabStyle = "compact", reduceMotion = true),
                 "Ника",
                 listOf("9mice", "9MICE", "  Radiohead  ", "KINO"),
                 true,
                 "staged-playlist",
+                miniPlayer = MiniPlayerConfig(
+                    style = MiniPlayerStyle.CAPSULE,
+                    background = MiniPlayerBackground.DEFAULT,
+                    coverShape = MiniPlayerCoverShape.ROUNDED,
+                    cornerRadius = MiniPlayerCornerRadius.PILL,
+                    progressIndicator = MiniPlayerProgressIndicator.BACKGROUND_FILL,
+                ),
             )
 
             val saved = store.data.first()
             assertEquals(true, saved[booleanPreferencesKey("welcome_done_v1")])
-            assertEquals("light", saved[stringPreferencesKey("mode")])
+            assertEquals("system", saved[stringPreferencesKey("mode")])
+            assertEquals("compact", saved[stringPreferencesKey("tab_style_v1")])
             assertEquals("Ника", saved[stringPreferencesKey("profile_name_v1")])
             assertEquals(true, saved[booleanPreferencesKey("reduce_motion_v1")])
-            assertEquals("right", saved[stringPreferencesKey("dock_placement_v1")])
-            assertEquals(false, saved[booleanPreferencesKey("dock_on_inner_screen_v1")])
-            assertEquals(false, saved[booleanPreferencesKey("mini_player_scrub_v1")])
-            assertEquals(true, saved[booleanPreferencesKey("swap_dock_bars_v1")])
             assertEquals(listOf("9mice", "Radiohead", "KINO"), prefs.favoriteArtists.first())
+            val savedMini = prefs.miniPlayerConfig.first()
+            assertEquals(MiniPlayerStyle.CAPSULE, savedMini.style)
+            assertEquals(MiniPlayerBackground.DEFAULT, savedMini.background)
+            assertEquals(MiniPlayerCoverShape.ROUNDED, savedMini.coverShape)
+            assertEquals(MiniPlayerCornerRadius.PILL, savedMini.cornerRadius)
+            assertEquals(MiniPlayerProgressIndicator.BACKGROUND_FILL, savedMini.progressIndicator)
             val pending = prefs.pendingWelcomeWork()
             assertNotNull(pending.first)
             assertEquals("staged-playlist", pending.second)
             assertEquals(WelcomeGateState.SHOW_APP, prefs.resolveWelcomeGate { error("Already completed") })
         } finally { job.cancelAndJoin() }
-    }
-
-    @Test fun dockPlacementDefaultsPersistsAndFallsBackSafely() = runBlocking {
-        val settingsFile = File(folder.root, "dock.preferences_pb")
-        val queueFile = File(folder.root, "dock-queue.preferences_pb")
-        val (first, firstJob) = scope()
-        try {
-            val prefs = Preferences(diskStore(settingsFile, first), diskStore(queueFile, first, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), first)
-            assertEquals("bottom", prefs.appearance.first().dockPlacement)
-            assertTrue(prefs.appearance.first().dockOnInnerScreen)
-            assertTrue(prefs.appearance.first().miniPlayerScrub)
-            assertFalse(prefs.appearance.first().swapDockBars)
-            prefs.swapDockBars(true)
-            assertTrue(prefs.appearance.first().swapDockBars)
-            prefs.miniPlayerScrub(false)
-            assertFalse(prefs.appearance.first().miniPlayerScrub)
-            prefs.miniPlayerScrub(true)
-            assertTrue(prefs.appearance.first().miniPlayerScrub)
-            prefs.dockPlacement("right")
-            assertEquals("right", prefs.appearance.first().dockPlacement)
-            prefs.dockPlacement("left")
-            assertEquals("left", prefs.appearance.first().dockPlacement)
-            prefs.dockOnInnerScreen(false)
-            assertFalse(prefs.appearance.first().dockOnInnerScreen)
-            val rejected = runCatching { prefs.dockPlacement("top") }.isFailure
-            assertTrue(rejected)
-            assertEquals("left", prefs.appearance.first().dockPlacement)
-        } finally { firstJob.cancelAndJoin() }
-        val (second, secondJob) = scope()
-        try {
-            val store = diskStore(settingsFile, second)
-            val prefs = Preferences(store, diskStore(queueFile, second, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), second)
-            assertEquals("left", prefs.appearance.first().dockPlacement)
-            assertFalse(prefs.appearance.first().dockOnInnerScreen)
-            prefs.dockOnInnerScreen(true)
-            assertTrue(prefs.appearance.first().dockOnInnerScreen)
-            store.edit { it[stringPreferencesKey("dock_placement_v1")] = "invalid" }
-        } finally { secondJob.cancelAndJoin() }
-        val (third, thirdJob) = scope()
-        try {
-            val prefs = Preferences(diskStore(settingsFile, third), diskStore(queueFile, third, PreferenceFile.QUEUE), identityFile("dock"), PreferenceResets(), third)
-            assertEquals("bottom", prefs.appearance.first().dockPlacement)
-            assertTrue(prefs.appearance.first().dockOnInnerScreen)
-            assertTrue(prefs.appearance.first().miniPlayerScrub)
-            assertTrue(prefs.appearance.first().swapDockBars)
-            prefs.miniPlayerScrub(false)
-            assertFalse(prefs.appearance.first().miniPlayerScrub)
-            prefs.miniPlayerScrub(true)
-            assertTrue(prefs.appearance.first().miniPlayerScrub)
-        } finally { thirdJob.cancelAndJoin() }
     }
 
     @Test fun welcomeMigrationKeepsSettingsQueueAndLibraryForExistingInstalls() = runBlocking {
@@ -397,12 +380,42 @@ class PreferencesStoreTest {
             assertTrue(preferences.appearance.first().offline)
             preferences.accent("violet")
             assertEquals("violet", preferences.appearance.first().accent)
-            preferences.mode("material")
+            preferences.mode("light")
             preferences.accent("mint", systemDark = false)
             assertEquals("light" to "mint", preferences.appearance.first().let { it.mode to it.accent })
-            preferences.mode("artwork")
+            preferences.mode("dark")
             preferences.accent("blue", systemDark = false)
             assertEquals("dark" to "blue", preferences.appearance.first().let { it.mode to it.accent })
+            preferences.mode("system")
+            assertEquals("system", preferences.appearance.first().mode)
+            preferences.accent("amoled", systemDark = true)
+            assertEquals("system" to "amoled", preferences.appearance.first().let { it.mode to it.accent })
+            assertTrue(preferences.appearance.first().navLabels)
+            preferences.tabStyle("dots")
+            assertEquals("dots", preferences.appearance.first().tabStyle)
+            preferences.tabStyle("compact")
+            preferences.showPlatforms(false)
+            preferences.navLabels(false)
+            preferences.fontFamily("serif")
+            preferences.fontSizeSp(18)
+            preferences.glassTier("ultra")
+            preferences.glassOpacity(72)
+            preferences.glassBlurPx(28)
+            preferences.backgroundBlurPx(12)
+            val custom = preferences.appearance.first()
+            assertEquals("compact", custom.tabStyle)
+            assertFalse(custom.showPlatforms)
+            assertFalse(custom.navLabels)
+            assertEquals("serif", custom.fontFamily)
+            assertEquals(18, custom.fontSizeSp)
+            assertEquals("ultra", custom.glassTier)
+            assertEquals(72, custom.glassOpacity)
+            assertEquals(28, custom.glassBlurPx)
+            assertEquals(12, custom.backgroundBlurPx)
+            preferences.resetAppearance()
+            assertEquals(Appearance(), preferences.appearance.first())
+            assertTrue(runCatching { preferences.mode("artwork") }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { preferences.mode("material") }.exceptionOrNull() is IllegalArgumentException)
             preferences.glass(false)
             assertFalse(preferences.appearance.first().glass)
             preferences.background(false)
@@ -507,7 +520,7 @@ class PreferencesStoreTest {
             val preferences = Preferences(settings,
                 diskStore(File(folder.root, "mistyped-queue.preferences_pb"), scope, PreferenceFile.QUEUE, resets),
                 identityFile("mistyped"), resets, scope)
-            assertEquals("the default is used", "artwork", preferences.appearance.first().mode)
+            assertEquals("the default is used", "dark", preferences.appearance.first().mode)
             val reset = resets.pending.value
             assertNotNull("the file is announced", reset)
             assertEquals(PreferenceFile.SETTINGS, reset?.file)
@@ -530,8 +543,24 @@ class PreferencesStoreTest {
                 identityFile("write-failure"), resets, scope)
             val failure = runCatching { preferences.mode("light") }.exceptionOrNull()
             assertNotNull("the failure reaches the caller", failure)
-            assertEquals("the value was not changed", "artwork", preferences.appearance.first().mode)
+            assertEquals("the value was not changed", "dark", preferences.appearance.first().mode)
         } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun legacyRemovedModesReadBackAsDarkWithoutReset() = runBlocking {
+        for (legacy in listOf("artwork", "material")) {
+            val (scope, job) = scope()
+            try {
+                val resets = PreferenceResets()
+                val settings = diskStore(File(folder.root, "legacy-$legacy.preferences_pb"), scope, PreferenceFile.SETTINGS, resets)
+                settings.edit { it[stringPreferencesKey("mode")] = legacy }
+                val preferences = Preferences(settings,
+                    diskStore(File(folder.root, "legacy-$legacy-queue.preferences_pb"), scope, PreferenceFile.QUEUE, resets),
+                    identityFile("legacy-$legacy"), resets, scope)
+                assertEquals("dark", preferences.appearance.first().mode)
+                assertNull(resets.pending.value)
+            } finally { job.cancelAndJoin() }
+        }
     }
 
     /**
@@ -640,5 +669,125 @@ class PreferencesStoreTest {
             PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.SETTINGS)))
         assertNotEquals(PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.SETTINGS)),
             PreferencesLayer.storeFile(directory, PreferencesLayer.fileName(PreferenceFile.QUEUE)))
+    }
+
+    @Test fun lyricsTranslationSettingsPersistAcrossRestartAndRecoverFromInvalidString() = runBlocking {
+        val file = File(folder.root, "lyrics-translation.preferences_pb")
+        val queueFile = File(folder.root, "lyrics-translation-queue.preferences_pb")
+        val identity = identityFile("lyrics-translation")
+        val resets = PreferenceResets()
+
+        val (scope1, job1) = scope()
+        try {
+            val prefs1 = Preferences(
+                diskStore(file, scope1, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope1, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope1,
+            )
+            assertEquals(LyricsTranslationSettings(), prefs1.lyricsTranslationSettings.first())
+            prefs1.updateLyricsTranslationSettings {
+                it.copy(
+                    sourceLanguage = LyricsLanguage.DE,
+                    targetLanguage = LyricsLanguage.EN,
+                    autoDetectSource = false,
+                )
+            }
+        } finally {
+            job1.cancelAndJoin()
+        }
+
+        val (scope2, job2) = scope()
+        try {
+            val prefs2 = Preferences(
+                diskStore(file, scope2, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope2, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope2,
+            )
+            assertEquals(
+                LyricsTranslationSettings(LyricsLanguage.DE, LyricsLanguage.EN, autoDetectSource = false),
+                prefs2.lyricsTranslationSettings.first(),
+            )
+        } finally {
+            job2.cancelAndJoin()
+        }
+    }
+
+    @Test fun dockPreferencesPersistValidateAndResetCleanly() = runBlocking {
+        val file = File(folder.root, "dock-settings.preferences_pb")
+        val queueFile = File(folder.root, "dock-queue.preferences_pb")
+        val identity = identityFile("dock-settings")
+        val resets = PreferenceResets()
+
+        val (scope1, job1) = scope()
+        try {
+            val prefs = Preferences(
+                diskStore(file, scope1, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope1, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope1,
+            )
+            assertEquals("bottom", prefs.appearance.first().dockPlacement)
+            assertTrue(prefs.appearance.first().dockOnInnerScreen)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+            assertFalse(prefs.appearance.first().swapDockBars)
+
+            prefs.dockPlacement("right")
+            prefs.dockPlacement("invalid-side")
+            prefs.dockOnInnerScreen(false)
+            prefs.miniPlayerScrub(false)
+            prefs.swapDockBars(true)
+        } finally {
+            job1.cancelAndJoin()
+        }
+
+        val (scope2, job2) = scope()
+        try {
+            val prefs = Preferences(
+                diskStore(file, scope2, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope2, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope2,
+            )
+            val loaded = prefs.appearance.first()
+            assertEquals("right", loaded.dockPlacement)
+            assertFalse(loaded.dockOnInnerScreen)
+            assertFalse(loaded.miniPlayerScrub)
+            assertTrue(loaded.swapDockBars)
+
+            prefs.resetAppearance()
+            val reset = prefs.appearance.first()
+            assertEquals("bottom", reset.dockPlacement)
+            assertTrue(reset.dockOnInnerScreen)
+            assertFalse(reset.swapDockBars)
+        } finally {
+            job2.cancelAndJoin()
+        }
+    }
+
+    @Test fun welcomeSetupPersistsDockPlacementAndInnerScreenToggle() = runBlocking {
+        val (scope, job) = scope()
+        try {
+            val store = diskStore(File(folder.root, "welcome-dock.preferences_pb"), scope)
+            val queue = diskStore(File(folder.root, "welcome-dock-queue.preferences_pb"), scope, PreferenceFile.QUEUE)
+            val prefs = Preferences(store, queue, identityFile("welcome-dock"), PreferenceResets(), scope)
+            prefs.applyWelcomeSetup(
+                Appearance(dockPlacement = "left", dockOnInnerScreen = false),
+                "Тест",
+                listOf("KINO"),
+                scan = false,
+                playlistRequest = null,
+            )
+            val loaded = prefs.appearance.first()
+            assertEquals("left", loaded.dockPlacement)
+            assertFalse(loaded.dockOnInnerScreen)
+        } finally {
+            job.cancelAndJoin()
+        }
     }
 }

@@ -103,7 +103,9 @@ $text = [IO.File]::ReadAllText($lintReport)
 # the severity keyword anchors the line. A non-greedy path cannot cross the
 # ':' of the drive letter, which is why the breakdown used to be empty on
 # Windows while the same report looked complete by hand.
-$finding = '(?m)^(?<file>.+):(?<line>\d+): (?<severity>Error|Warning|Hint): (?<message>.*?)\s*\[(?<id>[A-Za-z0-9_.-]+)(?: from [^\]]+)?\]\s*$'
+# File-level findings (for example IconLauncherShape on a PNG) carry no line
+# number; their `line` is published as 0.
+$finding = '(?m)^(?<file>.+?)(?::(?<line>\d+))?: (?<severity>Error|Warning|Hint): (?<message>.*?)\s*\[(?<id>[A-Za-z0-9_.-]+)(?: from [^\]]+)?\]\s*$'
 $byId = @{}
 $bySeverity = @{ Error = 0; Warning = 0; Hint = 0 }
 $findings = @()
@@ -120,7 +122,7 @@ foreach ($match in [regex]::Matches($text, $finding)) {
     $index = $file.LastIndexOf($marker)
     $relative = if ($index -ge 0) { $file.Substring($index + $marker.Length).Replace('\', '/') } else { $file }
     $findings += [ordered]@{
-        file = $relative; line = [int]$match.Groups['line'].Value
+        file = $relative; line = if ($match.Groups['line'].Success) { [int]$match.Groups['line'].Value } else { 0 }
         severity = $severity; id = $id
     }
 }

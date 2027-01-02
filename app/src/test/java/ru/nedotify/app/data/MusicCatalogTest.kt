@@ -10,6 +10,24 @@ class MusicCatalogTest {
     private val secondArtist = "UCTLXD_eAdt1TUKpO_pyLXSw"
     private val album = CatalogKey("youtube", "MPREb_first")
 
+    @Test fun contactLinesDoNotBecomeTheArtistBio() {
+        assertEquals("", artistBio("artist@example.com"))
+        assertEquals("Electronic duo from Kazan.\n\nSecond paragraph.",
+            artistBio("Bookings: artist@example.com\r\n\r\nElectronic duo from Kazan.\n\nSecond paragraph."))
+    }
+
+    @Test fun youtubeArtistUsesTheHeaderBioWhenTheDescriptionShelfIsOnlyAnEmail() {
+        val header = JSONObject().put("title", text(run("Artist")))
+        val shelf = JSONObject().put("description", text(run("artist@example.com")))
+        val response = JSONObject().put("header", JSONObject().put("musicImmersiveHeaderRenderer", header))
+            .put("contents", JSONObject().put("singleColumnBrowseResultsRenderer",
+                tabs(JSONObject().put("musicDescriptionShelfRenderer", shelf))))
+        val key = CatalogKey("youtube", artistId)
+        assertEquals("", YouTubeCatalog.artist(response, key).profile.description)
+        header.put("description", text(run("Electronic duo from Kazan.")))
+        assertEquals("Electronic duo from Kazan.", YouTubeCatalog.artist(response, key).profile.description)
+    }
+
     @Test fun filteredSearchRetainsSameNamedAlbumsAndExcludesPlaylists() {
         val first = listItem("Ocean", "MPREb_first", "ALBUM", listOf(run("Album"), run(" • "),
             run("Artist A", artistId, "ARTIST"), run(" • "), run("2025")))
@@ -23,6 +41,23 @@ class MusicCatalogTest {
         assertEquals(ReleaseType.SINGLE, rows[1].type)
         assertNull(rows[1].year)
         assertNull(rows[1].trackCount)
+    }
+
+    @Test fun artistSongsKeepTheirContinuationForTheFullList() {
+        val next = JSONObject().put("nextContinuationData", JSONObject().put("continuation", "next-artist-page"))
+        val shelf = sections(track("aaaaaaaaaaa", "First song", "2:00")).put("continuations", JSONArray(listOf(next)))
+        val response = JSONObject().put("contents", JSONObject().put("singleColumnBrowseResultsRenderer",
+            tabs(JSONObject().put("musicPlaylistShelfRenderer", shelf))))
+        val artist = CatalogArtist(CatalogKey("youtube", artistId), "Artist")
+        val first = YouTubeCatalog.artistSongs(response, artist)
+        assertEquals("First song", first.rows.single().title)
+        assertEquals("next-artist-page", first.next)
+
+        val continuation = JSONObject().put("continuationContents", JSONObject().put("musicPlaylistShelfContinuation",
+            sections(track("bbbbbbbbbbb", "Last song", "3:00"))))
+        val last = YouTubeCatalog.artistSongs(continuation, artist, continuing = true)
+        assertEquals("Last song", last.rows.single().title)
+        assertNull(last.next)
     }
 
     @Test fun filteredSearchRetainsVerifiedIdentityAndNormalizesTheSameArtistId() {

@@ -2,6 +2,8 @@ package ru.nedotify.app.data
 
 import android.content.Context
 import coil3.ImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import okhttp3.Interceptor
 import okhttp3.MediaType
@@ -11,8 +13,10 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.BufferedSource
 import okio.ForwardingSource
+import okio.Path.Companion.toOkioPath
 import okio.buffer
 import java.io.IOException
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,7 +36,7 @@ object ImageHttp {
     const val CALL_TIMEOUT_SECONDS = 30L
 
     /** The client: explicit timeouts and a hard cap on the response size. */
-    fun client(): OkHttpClient = OkHttpClient.Builder()
+    fun client(baseClient: OkHttpClient? = null): OkHttpClient = (baseClient?.newBuilder()?.cache(null) ?: OkHttpClient.Builder())
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -40,8 +44,19 @@ object ImageHttp {
         .build()
 
     /** The image loader the app installs. */
-    fun loader(context: Context): ImageLoader = ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(client())) }
+    fun loader(context: Context, baseClient: OkHttpClient? = null): ImageLoader = ImageLoader.Builder(context)
+        .components { add(OkHttpNetworkFetcherFactory(client(baseClient))) }
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizePercent(context, 0.15)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(java.io.File(context.cacheDir, "image_cache").toOkioPath())
+                .maxSizeBytes(100L * 1024 * 1024)
+                .build()
+        }
         .build()
 }
 
@@ -80,5 +95,56 @@ private class LimitedResponseBody(private val delegate: ResponseBody, private va
                 return count
             }
         }.buffer()
+    }
+}
+
+private val ARTWORK_FILE_NAME = Regex("[0-9a-f]{64}\\.img")
+
+@Volatile
+private var cachedArtworkDirKey: String? = null
+
+@Volatile
+private var cachedArtworkDirCanonical: java.io.File? = null
+
+private fun canonicalArtworkDir(filesDir: java.io.File): java.io.File {
+    val key = filesDir.path
+    val cached = cachedArtworkDirCanonical
+    if (cached != null && cachedArtworkDirKey == key) return cached
+    return java.io.File(filesDir, "artwork").canonicalFile.also {
+        cachedArtworkDirKey = key
+        cachedArtworkDirCanonical = it
+    }
+}
+
+/** Only network artwork and Android media/document URIs may reach the image loader. */
+internal fun artworkModel(
+    value: String,
+    offline: Boolean,
+    filesDir: java.io.File? = null,
+    allowCachedNetwork: Boolean = false,
+): String? {
+    if (value.isBlank() || value.length > 8192) return null
+    val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    return when (uri.scheme?.lowercase(java.util.Locale.ROOT)) {
+        "https" -> value.takeIf { (!offline || allowCachedNetwork) && !uri.host.isNullOrBlank() && uri.userInfo == null }
+        "content" -> value.takeIf { !uri.authority.isNullOrBlank() }
+        "file" -> runCatching {
+            val directory = canonicalArtworkDir(filesDir ?: return null)
+            if (!uri.authority.isNullOrBlank() || uri.query != null || uri.fragment != null) return null
+            val rawPath = uri.path ?: return null
+            if (!rawPath.contains("..")) {
+                val sep = rawPath.lastIndexOf('/')
+                if (sep > 0) {
+                    val parentPath = rawPath.substring(0, sep)
+                    val fileName = rawPath.substring(sep + 1)
+                    if (parentPath == directory.path && ARTWORK_FILE_NAME.matches(fileName)) {
+                        return@runCatching value
+                    }
+                }
+            }
+            val file = java.io.File(uri).canonicalFile
+            value.takeIf { file.parentFile == directory && ARTWORK_FILE_NAME.matches(file.name) }
+        }.getOrNull()
+        else -> null
     }
 }

@@ -28,6 +28,9 @@ internal class PlayerErrorState {
         commandTrackId=""
     }
 
+    /** Playback started or resumed without media error: stale command errors must disappear. */
+    fun onPlaybackStarted() = onRetry()
+
     /** The track changed: a refusal of the old track must not be shown. */
     fun onTrackChanged(trackId:String) { if(trackId!=commandTrackId)onRetry() }
 

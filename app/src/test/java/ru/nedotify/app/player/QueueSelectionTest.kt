@@ -2,6 +2,7 @@ package ru.nedotify.app.player
 
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.data.QueueSnapshot
 import ru.nedotify.app.data.SourceFailure
 import ru.nedotify.app.data.Track
 
@@ -54,6 +55,20 @@ class QueueSelectionTest {
     @Test fun `missing selected track moves to next available and resets position`() {
         val selected=selectQueue(listOf("a","missing","c"),mapOf("a" to "A","c" to "C"),1)
         assertEquals(1,selected.startIndex);assertFalse(selected.keptRequestedStart)
+    }
+    @Test fun `restoration preserves the surviving queue but requires a choice for a missing current track`() {
+        val snapshot=QueueSnapshot(listOf("a","lost","c"),1,"lost",0,false,emptyList(),22_000)
+        val recovered=selectRestoredQueue(snapshot,mapOf("a" to "A","c" to "C"))
+        assertEquals(listOf("A","C"),recovered.items)
+        assertFalse(recovered.keptRequestedStart)
+        assertTrue(selectRestoredQueue(snapshot,emptyMap<String,String>()).items.isEmpty())
+    }
+    @Test fun `restoration selects the exact saved occurrence and remaps removed preceding rows`() {
+        val snapshot=QueueSnapshot(listOf("a","lost","a"),2,"a",1,true,listOf(2,0,1),22_000)
+        val recovered=selectRestoredQueue(snapshot,mapOf("a" to "A"))
+        assertEquals(listOf(0,2),recovered.originalIndices)
+        assertEquals(1,recovered.startIndex)
+        assertTrue(recovered.keptRequestedStart)
     }
     @Test fun `repeated ids retain requested occurrence`() {
         val selected=selectQueue(listOf("a","missing","a"),mapOf("a" to "A"),2)

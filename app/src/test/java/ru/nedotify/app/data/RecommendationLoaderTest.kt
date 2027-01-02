@@ -8,6 +8,26 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RecommendationLoaderTest {
+    @Test fun cachedShelfIsVisibleWhileRefreshingAndReturningHomeDoesNotRestartTheFetch() = runTest {
+        val output = MutableStateFlow(DiscoveryState())
+        val cached = DiscoveryState(listOf(Track("cache", "Inlet", "Tide", source = "deezer")))
+        val ready = CompletableDeferred<Unit>()
+        var calls = 0
+        val loader = RecommendationLoader(backgroundScope, MutableStateFlow(false), {
+            calls++
+            ready.await()
+            cached.copy(description = "fresh")
+        }, output, cached = { cached })
+        loader.request()
+        runCurrent()
+        assertEquals(cached.tracks, output.value.tracks)
+        assertTrue(output.value.loading)
+        loader.request()
+        ready.complete(Unit)
+        runCurrent()
+        assertEquals(1, calls)
+        assertEquals("fresh", output.value.description)
+    }
     @Test fun noNetworkIsEagerlyStartedByConstructionOrModeChanges()=runTest {
         val offline=MutableStateFlow(false);val output=MutableStateFlow(DiscoveryState());var calls=0
         val loader=RecommendationLoader(backgroundScope,offline,{calls++;DiscoveryState(description="loaded")},output)

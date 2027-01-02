@@ -57,16 +57,16 @@ class NetworkBoundsQualityTest {
     }
     @Test fun `YouTube quality preference selects real available bitrates excluding DRM`()=runBlocking {
         val payload="""{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
-            {"mimeType":"audio/mp4","bitrate":64000,"url":"https://cdn.test/low"},
-            {"mimeType":"audio/mp4","bitrate":128000,"url":"https://cdn.test/standard"},
-            {"mimeType":"audio/webm","bitrate":256000,"url":"https://cdn.test/high"},
-            {"mimeType":"audio/mp4","bitrate":320000,"url":"https://cdn.test/protected","drmFamilies":["WIDEVINE"]},
-            {"mimeType":"video/mp4","bitrate":1000000,"url":"https://cdn.test/video"}
+            {"mimeType":"audio/mp4","bitrate":64000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=low&itag=139"},
+            {"mimeType":"audio/mp4","bitrate":128000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=standard&itag=140"},
+            {"mimeType":"audio/webm","bitrate":256000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=high&itag=251"},
+            {"mimeType":"audio/mp4","bitrate":320000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=protected&itag=141","drmFamilies":["WIDEVINE"]},
+            {"mimeType":"video/mp4","bitrate":1000000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=video&itag=137"}
         ]}}"""
         val client=InnerTubeClient(network {payload.toResponseBody("application/json".toMediaType())})
         val track=Track("youtube:abcdefghijk","Track",source="youtube",sourceId="abcdefghijk")
-        assertEquals("https://cdn.test/low",client.resolve(track,"dataSaver").url)
-        assertEquals("https://cdn.test/standard",client.resolve(track,"standard").url)
-        assertEquals("https://cdn.test/high",client.resolve(track,"high").url)
+        assertEquals("https://rr1---sn-test.googlevideo.com/videoplayback?id=low&itag=139",client.resolve(track,"dataSaver").url)
+        assertEquals("https://rr1---sn-test.googlevideo.com/videoplayback?id=standard&itag=140",client.resolve(track,"standard").url)
+        assertEquals("https://rr1---sn-test.googlevideo.com/videoplayback?id=high&itag=251",client.resolve(track,"high").url)
     }
 }

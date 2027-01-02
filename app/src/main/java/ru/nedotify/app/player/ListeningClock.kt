@@ -12,6 +12,9 @@ class ListeningClock(private val now:()->Long) {
      */
     fun tick() { val time=now();if(active)elapsedMs+=(time-last).coerceIn(0,MAX_TICK_MS);last=time }
     fun playing(value:Boolean) {tick();active=value}
-    fun reset() {elapsedMs=0;last=now()}
+    fun reset(listenedMs: Long = 0L) {
+        elapsedMs = listenedMs.coerceAtLeast(0L)
+        last = now()
+    }
     companion object { const val MAX_TICK_MS=15_000L }
 }

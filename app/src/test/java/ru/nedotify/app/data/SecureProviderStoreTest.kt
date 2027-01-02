@@ -76,6 +76,9 @@ class SecureProviderStoreTest {
         assertTrue(written.isNotEmpty())
         val read=failure {cipher.open(ByteArray(40){1},"yandex_token")}
         assertFalse("The raw message must not reach the user: $read",read.contains("keystore exploded"))
+        val readError = runCatching { cipher.open(ByteArray(40) { 1 }, "yandex_token") }.exceptionOrNull()
+        assertTrue("Transient keystore error must be Unavailable, not Corrupt: ${readError?.javaClass}", readError is ProviderCredentialUnavailableException)
+        assertFalse(readError is ProviderCredentialCorruptException)
     }
     @Test fun `a damaged record is refused without a cryptographic error`() {
         val keys=FakeKeys(ProviderKey.Missing);val cipher=ProviderSecretCipher(keys)
