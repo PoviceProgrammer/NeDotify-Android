@@ -258,6 +258,9 @@ class MainActivity:ComponentActivity() {
             val reducedMotion = systemReducedMotion || appearance.reduceMotion
             val homeReveal = animateFloatAsState(if (ready) 1f else 0f,
                 if (reducedMotion) snap() else tween(220, easing = LiquidEase), label = "startup-home")
+            LaunchedEffect(ready) {
+                if (ready) window.setBackgroundDrawable(null)
+            }
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
                 if(!documentsOpen) {
                     documentsOpen=true

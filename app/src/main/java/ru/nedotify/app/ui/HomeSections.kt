@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,55 +151,62 @@ internal fun BrandedHomeHeaderBackdrop(
             t * t * (3f - 2f * t)
         }
     }
+    val scrimVisible by remember(collapseFraction, reduced) {
+        derivedStateOf { scrimAlpha() > 0.005f }
+    }
+    val expandedHeight = homeHeaderExpandedHeight(density.fontScale)
+    val fixedBackdropHeight = expandedHeight + 16.dp
+    val hazeStyle = remember(palette.background, blurRadius) {
+        HazeStyle(
+            backgroundColor = palette.background,
+            tint = HazeTint(palette.background.copy(alpha = 0.76f)),
+            blurRadius = blurRadius,
+            noiseFactor = 0f,
+            fallbackTint = HazeTint(palette.background.copy(alpha = 0.80f)),
+        )
+    }
 
+    // Keep the blurred backdrop surface at a constant pixel height and slide it upward via
+    // graphicsLayer instead of resizing it on every scroll pixel (prevents Skia FBO churn).
     Box(
         modifier
             .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val p = if (reduced) 0f else collapseFraction().coerceIn(0f, 1f)
-                val headerHeight = expandedPx - (expandedPx - collapsedPx) * p
-                val targetHeight = (headerHeight + softTailPx).roundToInt().coerceAtLeast(1)
-                val placeable = measurable.measure(
-                    constraints.copy(minHeight = targetHeight, maxHeight = targetHeight),
-                )
-                layout(placeable.width, targetHeight) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
-            .graphicsLayer { alpha = scrimAlpha() },
+            .height(fixedBackdropHeight)
+            .clipToBounds(),
     ) {
-        if (hazeState != null) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .hazeEffect(
-                        state = hazeState,
-                        style = HazeStyle(
-                            backgroundColor = palette.background,
-                            tint = HazeTint(palette.background.copy(alpha = 0.76f)),
-                            blurRadius = blurRadius,
-                            noiseFactor = 0f,
-                            fallbackTint = HazeTint(palette.background.copy(alpha = 0.80f)),
-                        ),
-                    ) {
-                        inputScale = hazeScale
-                        mask = fadeMask
-                    },
-            )
-        } else {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .drawWithCache {
-                        val scrim = Brush.verticalGradient(
-                            0f to palette.background.copy(alpha = 0.80f),
-                            0.58f to palette.background.copy(alpha = 0.76f),
-                            0.84f to palette.background.copy(alpha = 0.34f),
-                            1f to Color.Transparent,
-                        )
-                        onDrawBehind { drawRect(scrim) }
-                    },
-            )
+        if (scrimVisible) {
+            val slideModifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    val p = if (reduced) 0f else collapseFraction().coerceIn(0f, 1f)
+                    translationY = -(expandedPx - collapsedPx) * p
+                    alpha = scrimAlpha()
+                }
+            if (hazeState != null) {
+                Box(
+                    slideModifier
+                        .hazeEffect(
+                            state = hazeState,
+                            style = hazeStyle,
+                        ) {
+                            inputScale = hazeScale
+                            mask = fadeMask
+                        },
+                )
+            } else {
+                Box(
+                    slideModifier
+                        .drawWithCache {
+                            val scrim = Brush.verticalGradient(
+                                0f to palette.background.copy(alpha = 0.80f),
+                                0.58f to palette.background.copy(alpha = 0.76f),
+                                0.84f to palette.background.copy(alpha = 0.34f),
+                                1f to Color.Transparent,
+                            )
+                            onDrawBehind { drawRect(scrim) }
+                        },
+                )
+            }
         }
     }
 }
@@ -226,13 +234,14 @@ internal fun BrandedHomeHeader(
             .fillMaxWidth()
             .testTag("branded-home-title")
             .layout { measurable, constraints ->
+                val maxH = expandedPx.roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(
+                    constraints.copy(minHeight = 0, maxHeight = maxH),
+                )
                 val p = if (reduced) 0f else collapseFraction().coerceIn(0f, 1f)
                 val targetHeight = (expandedPx - (expandedPx - collapsedPx) * p).roundToInt().coerceAtLeast(1)
-                val placeable = measurable.measure(
-                    constraints.copy(minHeight = targetHeight, maxHeight = targetHeight),
-                )
                 layout(placeable.width, targetHeight) {
-                    placeable.placeRelative(0, 0)
+                    placeable.placeRelative(0, ((targetHeight - placeable.height) / 2f).roundToInt())
                 }
             }
             .clipToBounds()

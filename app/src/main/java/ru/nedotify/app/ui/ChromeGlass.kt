@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +31,14 @@ import ru.nedotify.app.ui.style.UiStyle
 
 internal class ChromeBackdrop(val state: HazeState, val lightweight: Boolean)
 internal val LocalChromeBackdrop = staticCompositionLocalOf<ChromeBackdrop?> { null }
+
+internal class TopBackdropHost {
+    var active by mutableStateOf(false)
+    var provider by mutableStateOf<(() -> Float)?>(null)
+    var gutter by mutableStateOf(16.dp)
+    var offline by mutableStateOf(false)
+}
+internal val LocalTopBackdropHost = staticCompositionLocalOf<TopBackdropHost?> { null }
 
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -88,13 +99,16 @@ internal fun ChromeGlass(
             })
         } else {
             // Both surfaces read one source. Only their bounded background layers are filtered.
-            Box(Modifier.matchParentSize().hazeEffect(backdrop!!.state, HazeStyle(
-                backgroundColor = colors.background,
-                tint = HazeTint(tint),
-                blurRadius = blurRadius,
-                noiseFactor = 0f,
-                fallbackTint = HazeTint(fallback),
-            )) {
+            val hazeStyle = remember(colors.background, tint, blurRadius, fallback) {
+                HazeStyle(
+                    backgroundColor = colors.background,
+                    tint = HazeTint(tint),
+                    blurRadius = blurRadius,
+                    noiseFactor = 0f,
+                    fallbackTint = HazeTint(fallback),
+                )
+            }
+            Box(Modifier.matchParentSize().hazeEffect(backdrop!!.state, hazeStyle) {
                 inputScale = hazeScale
             })
         }

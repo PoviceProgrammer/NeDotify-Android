@@ -264,11 +264,16 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         }
                     }
 
-                    val animatedPalette = LocalAnimatedPalette.current
-                    val bgColor = MaterialTheme.colorScheme.background
-                    Box(Modifier.fillMaxSize().drawBehind { drawRect(animatedPalette?.background?.value ?: bgColor) })
                     val onOpenPlayer:()->Unit={navigate(navigation.showPlayer())}
-                    CompositionLocalProvider(LocalChromeContentVisible provides !playerOverlay) {
+                    val homeTopBackdropHost = remember { TopBackdropHost() }
+                    val showHomeTopOverlay = !playerOverlay && !pageMotion.isRunning &&
+                        LocalUiStyle.current == UiStyle.Branded &&
+                        destination.page == AppPage.HOME && !mixOpen
+                    SideEffect { homeTopBackdropHost.active = showHomeTopOverlay }
+                    CompositionLocalProvider(
+                        LocalChromeContentVisible provides !playerOverlay,
+                        LocalTopBackdropHost provides homeTopBackdropHost,
+                    ) {
                     LiquidAppChrome(navigation.selectedTab,
                         showHeader = false,
                         settingsSelected=destination.page.isBrandedProfile,
@@ -279,6 +284,31 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         applyTopInset = false,
                         miniPlayerGap = 0.dp,
                         navigationMotion = pageMotion,
+                        topOverlay = {
+                            val fractionProvider = homeTopBackdropHost.provider
+                            if (showHomeTopOverlay && fractionProvider != null) {
+                                val backdrop = LocalChromeBackdrop.current
+                                val glassStyle = LocalGlassStyle.current
+                                val blurOk = backdrop != null && LocalGlass.current && glassStyle.enabled &&
+                                    glassStyle.tier != "none" && !LocalPowerSave.current
+                                val topInset = chromeTopPadding()
+                                BrandedHomeHeaderBackdrop(
+                                    collapseFraction = fractionProvider,
+                                    hazeState = if (blurOk) backdrop!!.state else null,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(top = topInset),
+                                )
+                                BrandedHomeHeader(
+                                    gutter = homeTopBackdropHost.gutter,
+                                    collapseFraction = fractionProvider,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(top = topInset),
+                                    offline = homeTopBackdropHost.offline,
+                                )
+                            }
+                        },
                         onTab={navigate(navigation.selectChromeTab(it))},
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
                         miniPlayer={

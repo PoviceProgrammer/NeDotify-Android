@@ -122,7 +122,7 @@ internal object CoverAtmospheres {
 
     internal fun fromBitmap(input:Bitmap, radius: Int = BlurRadius, passes: Int = 2):CoverAtmosphere {
         val (width,height)=sampleDimensions(input.width,input.height)
-        val bitmap=input.scale(width,height)
+        val bitmap=if(input.width==width && input.height==height) input else input.scale(width,height)
         val pixels=IntArray(width*height).also {bitmap.getPixels(it,0,width,0,0,width,height)}
         val weights=FloatArray(36);val red=FloatArray(36);val green=FloatArray(36);val blue=FloatArray(36)
         val hsv=FloatArray(3)

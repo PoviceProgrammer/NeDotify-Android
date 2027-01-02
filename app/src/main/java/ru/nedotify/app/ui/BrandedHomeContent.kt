@@ -19,7 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -28,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -77,16 +80,25 @@ internal fun BrandedHomeContent(
         }
     }
 
-    // Keep header state synchronized with programmatic scrolls and tab/state restorations.
+    // Keep header state synchronized with programmatic scrolls and tab/state restorations
+    // without duplicating synchronous NestedScrollConnection updates during active scroll.
     LaunchedEffect(listState, collapseRangePx) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
-                collapseOffsetPx.floatValue = when {
-                    index > 0 -> collapseRangePx
-                    offset <= 0 -> 0f
-                    else -> offset.toFloat().coerceIn(0f, collapseRangePx)
-                }
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        }.collect { (scrolling, index, offset) ->
+            val target = when {
+                index > 0 -> collapseRangePx
+                offset <= 0 -> 0f
+                else -> offset.toFloat().coerceIn(0f, collapseRangePx)
             }
+            if (!scrolling || kotlin.math.abs(target - collapseOffsetPx.floatValue) > 1.5f) {
+                collapseOffsetPx.floatValue = target
+            }
+        }
     }
 
     val myWaveVisible by remember(listState) {
@@ -100,8 +112,26 @@ internal fun BrandedHomeContent(
     val hasForYou = state.forYouCollections.isNotEmpty() || state.recommendations.isNotEmpty() || state.dailyMixes.isNotEmpty()
     val forYouTitle = if (state.forYouCollections.isNotEmpty()) "Для тебя" else state.recommendationTitle
     val glassStyle = LocalGlassStyle.current
-    val headerBlurEnabled = LocalGlass.current && glassStyle.enabled && glassStyle.tier != "none" && !LocalPowerSave.current
-    val headerHaze = remember { HazeState() }
+    val contentVisible = LocalChromeContentVisible.current
+    val topBackdropHost = LocalTopBackdropHost.current
+    val collapseFractionProvider = remember(collapseRangePx) { { collapseOffsetPx.floatValue / collapseRangePx } }
+    if (topBackdropHost != null) {
+        SideEffect {
+            topBackdropHost.gutter = gutter
+            topBackdropHost.offline = state.offline
+        }
+        DisposableEffect(topBackdropHost, collapseFractionProvider) {
+            topBackdropHost.provider = collapseFractionProvider
+            onDispose {
+                if (topBackdropHost.provider === collapseFractionProvider) {
+                    topBackdropHost.provider = null
+                }
+            }
+        }
+    }
+    val headerBlurEnabled = topBackdropHost == null && LocalGlass.current && glassStyle.enabled &&
+        glassStyle.tier != "none" && !LocalPowerSave.current && contentVisible
+    val fallbackHaze = remember { HazeState() }
 
     BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
         val contentWidth = (maxWidth - gutter * 2).coerceAtLeast(0.dp)
@@ -110,7 +140,7 @@ internal fun BrandedHomeContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (headerBlurEnabled) Modifier.hazeSource(headerHaze) else Modifier)
+                .then(if (headerBlurEnabled) Modifier.hazeSource(fallbackHaze) else Modifier)
                 .testTag("branded-home"),
             state = listState,
             contentPadding = PaddingValues(
@@ -272,19 +302,24 @@ internal fun BrandedHomeContent(
             }
         }
 
-        // Section 1: Translucent blurred backdrop behind the collapsing "Soneth" header with a soft bottom edge.
-        BrandedHomeHeaderBackdrop(
-            collapseFraction = { collapseOffsetPx.floatValue / collapseRangePx },
-            hazeState = if (headerBlurEnabled) headerHaze else null,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
-        // Section 1: Collapsing/shrinking "Soneth" wordmark header pinned at the top.
-        BrandedHomeHeader(
-            gutter = gutter,
-            collapseFraction = { collapseOffsetPx.floatValue / collapseRangePx },
-            modifier = Modifier.align(Alignment.TopStart),
-            offline = state.offline,
-        )
+        // Section 1: Translucent blurred backdrop and wordmark header.
+        // Rendered in LiquidAppChrome's sibling topOverlay while resting/scrolling on Home (reusing the single chrome HazeState).
+        val renderedInOverlay = topBackdropHost != null && topBackdropHost.active
+        if (!renderedInOverlay) {
+            if (topBackdropHost == null) {
+                BrandedHomeHeaderBackdrop(
+                    collapseFraction = collapseFractionProvider,
+                    hazeState = if (headerBlurEnabled) fallbackHaze else null,
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+            }
+            BrandedHomeHeader(
+                gutter = gutter,
+                collapseFraction = collapseFractionProvider,
+                modifier = Modifier.align(Alignment.TopStart),
+                offline = state.offline,
+            )
+        }
     }
 }
 

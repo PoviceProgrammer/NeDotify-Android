@@ -122,6 +122,7 @@ fun LiquidAppChrome(
     applyTopInset: Boolean = true,
     miniPlayerGap: Dp = 6.dp,
     navigationMotion: Transition<AppNavigationState>? = null,
+    topOverlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
@@ -131,7 +132,7 @@ fun LiquidAppChrome(
     val scaffoldWindowInsets = chromeWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     val reduced = LocalReduceMotion.current
     val collapseEnabled = collapseOnScroll && !keyboardVisible
-    val glassEnabled = LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current
+    val glassEnabled = LocalGlass.current && !performanceMode && !keyboardVisible && !LocalPowerSave.current && LocalChromeContentVisible.current
     var collapsed by remember(scrollCollapseKey, collapseEnabled) { mutableStateOf(false) }
     val collapseProgress = animateFloatAsState(
         if (collapsed) 1f else 0f,
@@ -271,16 +272,27 @@ fun LiquidAppChrome(
         )
         // The bar animates its measured height, so the scaffold padding (and LocalChromeInsets) follow it to 0.
         val animatedPalette = LocalAnimatedPalette.current
-        Box(Modifier.fillMaxSize()
-            .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
-            .drawBehind { drawRect(animatedPalette?.background?.value ?: palette.background) }) {
-            Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
-                .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
-                .consumeWindowInsets(if (keyboardVisible) edges else padding)
-                .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
-                CompositionLocalProvider(LocalChromeInsets provides padding) {
-                    content()
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()
+                .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
+                .drawBehind { drawRect(animatedPalette?.background?.value ?: palette.background) }) {
+                Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
+                    .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
+                    .consumeWindowInsets(if (keyboardVisible) edges else padding)
+                    .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
+                    CompositionLocalProvider(
+                        LocalChromeInsets provides padding,
+                        LocalChromeBackdrop provides backdrop,
+                    ) {
+                        content()
+                    }
                 }
+            }
+            CompositionLocalProvider(
+                LocalChromeInsets provides padding,
+                LocalChromeBackdrop provides backdrop,
+            ) {
+                topOverlay()
             }
         }
     }

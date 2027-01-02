@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -170,7 +171,8 @@ internal fun BrandedPlaylistPage(
     val ink = if (hasArtwork) Color.White else palette.onBackground
     val translucentBlurredBar = collection == LibraryTrackCollection.DOWNLOADS
     val glassStyle = LocalGlassStyle.current
-    val topBarBlurEnabled = translucentBlurredBar && LocalGlass.current && glassStyle.enabled && glassStyle.tier != "none" && !LocalPowerSave.current
+    val contentVisible = LocalChromeContentVisible.current
+    val topBarBlurEnabled = translucentBlurredBar && LocalGlass.current && glassStyle.enabled && glassStyle.tier != "none" && !LocalPowerSave.current && contentVisible
     val topBarHaze = remember { HazeState() }
     val searchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -328,6 +330,7 @@ private fun PlaylistBackdrop(
         modifier.fillMaxWidth().height(expandedHeight)
             .drawWithContent {
                 val p = progress.value
+                if (p >= 0.98f) return@drawWithContent
                 val visibleBottom = lerp(size.height, compactHeightPx.coerceAtMost(size.height), p)
                 clipRect(0f, 0f, size.width, visibleBottom) {
                     this@drawWithContent.drawContent()
@@ -336,9 +339,13 @@ private fun PlaylistBackdrop(
             .graphicsLayer { alpha = 1f - smoothstep(progress.value, .65f, .98f) }
     ) {
         DiagonalBackdrop(covers, progress, Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(bottomShade))
-        Box(Modifier.fillMaxSize().background(fadeToPage))
-        Box(Modifier.fillMaxSize().background(topScrim))
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                drawRect(bottomShade)
+                drawRect(fadeToPage)
+                drawRect(topScrim)
+            },
+        )
     }
 }
 
@@ -493,9 +500,16 @@ private fun PlaylistTopBar(
     val compactShape = remember {
         RoundedCornerShape(bottomStart = PlaylistCompactRadius, bottomEnd = PlaylistCompactRadius)
     }
+    val topBarVisible by remember(progress) {
+        derivedStateOf { smoothstep(progress.value, .55f, .92f) > 0.005f }
+    }
     Box(modifier.fillMaxWidth().height(statusTop + PlaylistBarHeight)) {
         Box(
             Modifier.fillMaxSize()
+                .drawWithContent {
+                    if (smoothstep(progress.value, .55f, .92f) <= 0.005f) return@drawWithContent
+                    drawContent()
+                }
                 .graphicsLayer {
                     alpha = smoothstep(progress.value, .55f, .92f)
                     shape = compactShape
@@ -510,26 +524,29 @@ private fun PlaylistTopBar(
                 )
         ) {
             if (translucentBlurred) {
-                if (hazeState != null) {
+                if (hazeState != null && topBarVisible) {
                     val blurRadius = if (glassStyle.tier == "ultra") 22.dp else 16.dp
                     val hazeScale = if (glassStyle.tier == "ultra") HazeInputScale.Fixed(0.75f) else HazeInputScale.Fixed(0.45f)
+                    val topBarHazeStyle = remember(palette.background, blurRadius) {
+                        HazeStyle(
+                            backgroundColor = palette.background,
+                            tint = HazeTint(Color.Black.copy(alpha = 0.36f)),
+                            blurRadius = blurRadius,
+                            noiseFactor = 0f,
+                            fallbackTint = HazeTint(palette.background.copy(alpha = 0.76f)),
+                        )
+                    }
                     Box(
                         Modifier
                             .matchParentSize()
                             .hazeEffect(
                                 state = hazeState,
-                                style = HazeStyle(
-                                    backgroundColor = palette.background,
-                                    tint = HazeTint(Color.Black.copy(alpha = 0.36f)),
-                                    blurRadius = blurRadius,
-                                    noiseFactor = 0f,
-                                    fallbackTint = HazeTint(palette.background.copy(alpha = 0.76f)),
-                                ),
+                                style = topBarHazeStyle,
                             ) {
                                 inputScale = hazeScale
                             },
                     )
-                } else {
+                } else if (hazeState == null) {
                     Box(Modifier.matchParentSize().background(palette.background.copy(alpha = 0.78f)))
                 }
                 if (backdropCover != null) {

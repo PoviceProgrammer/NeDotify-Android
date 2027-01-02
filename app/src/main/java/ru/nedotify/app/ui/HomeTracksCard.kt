@@ -37,10 +37,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -283,28 +291,78 @@ private fun HomeTracksGlowBackground(
         }
     }
 
+    val glowCache = remember {
+        object {
+            var width = -1
+            var height = -1
+            var count = -1f
+            val colors = LongArray(HomeTracksPerPage) { -1L }
+            var bitmap: ImageBitmap? = null
+            val drawScope = CanvasDrawScope()
+        }
+    }
+
     Box(
         modifier.drawBehind {
             val count = effectiveRowCount.coerceAtLeast(1f)
-            val radius = maxOf(size.width * 0.74f, (size.height / count) * 2.4f)
+            val targetW = (size.width * 0.35f).roundToInt().coerceIn(1, 512)
+            val targetH = (size.height * 0.35f).roundToInt().coerceIn(1, 512)
+            var dirty = glowCache.bitmap == null ||
+                glowCache.width != targetW ||
+                glowCache.height != targetH ||
+                glowCache.count != count
             for (slot in 0 until HomeTracksPerPage) {
-                val color = animatedSlots[slot].value
-                if (color.alpha <= 0.004f) continue
-                val center = Offset(
-                    x = size.width * TrackGlowXFactors[slot],
-                    y = ((slot + 0.5f) / count) * size.height,
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to color,
-                        0.36f to color.copy(alpha = color.alpha * 0.60f),
-                        0.68f to color.copy(alpha = color.alpha * 0.20f),
-                        1.0f to color.copy(alpha = 0f),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
+                val cVal = animatedSlots[slot].value.value.toLong()
+                if (glowCache.colors[slot] != cVal) {
+                    glowCache.colors[slot] = cVal
+                    dirty = true
+                }
+            }
+            if (dirty) {
+                val bmp = if (glowCache.bitmap != null && glowCache.width == targetW && glowCache.height == targetH) {
+                    glowCache.bitmap!!
+                } else {
+                    ImageBitmap(targetW, targetH, ImageBitmapConfig.Argb8888).also {
+                        glowCache.bitmap = it
+                        glowCache.width = targetW
+                        glowCache.height = targetH
+                    }
+                }
+                glowCache.count = count
+                val canvas = ComposeCanvas(bmp)
+                val bw = targetW.toFloat()
+                val bh = targetH.toFloat()
+                val radius = maxOf(bw * 0.74f, (bh / count) * 2.4f)
+                glowCache.drawScope.draw(this, layoutDirection, canvas, Size(bw, bh)) {
+                    drawRect(Color.Transparent, blendMode = BlendMode.Clear)
+                    for (slot in 0 until HomeTracksPerPage) {
+                        val color = animatedSlots[slot].value
+                        if (color.alpha <= 0.004f) continue
+                        val center = Offset(
+                            x = bw * TrackGlowXFactors[slot],
+                            y = ((slot + 0.5f) / count) * bh,
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.0f to color,
+                                0.36f to color.copy(alpha = color.alpha * 0.60f),
+                                0.68f to color.copy(alpha = color.alpha * 0.20f),
+                                1.0f to color.copy(alpha = 0f),
+                                center = center,
+                                radius = radius,
+                            ),
+                            radius = radius,
+                            center = center,
+                        )
+                    }
+                }
+            }
+            glowCache.bitmap?.let { bmp ->
+                drawImage(
+                    image = bmp,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.Medium,
                 )
             }
         },

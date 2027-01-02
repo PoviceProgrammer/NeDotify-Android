@@ -268,32 +268,67 @@ internal fun MyWaveHero(
         else -> 0.08f
     }
 
+    val heroBrushCache = remember {
+        object {
+            var width = -1f
+            var height = -1f
+            var bg = -1L
+            var upper = -1L
+            var accent = -1L
+            var bgAlpha = -1f
+            var secAlpha = -1f
+            var vertical: Brush? = null
+            var radial: Brush? = null
+            var center = Offset.Zero
+            var radius = 0f
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("my-wave-hero")
             .drawBehind {
-                val glowCenter = Offset(size.width * 0.5f, size.height * 0.26f)
-                val glowRadius = size.width * 0.75f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to palette.background.copy(alpha = 0f),
-                        0.28f to backdropUpper.value.copy(alpha = secondaryGlowAlpha),
-                        0.72f to heroAccent.value.copy(alpha = secondaryGlowAlpha * 0.6f),
-                        1f to palette.background.copy(alpha = 0f),
-                    ),
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0f to heroAccent.value.copy(alpha = backdropAlpha),
-                        0.62f to backdropUpper.value.copy(alpha = backdropAlpha * 0.35f),
+                val bg = palette.background
+                val upper = backdropUpper.value
+                val accent = heroAccent.value
+                if (heroBrushCache.width != size.width ||
+                    heroBrushCache.height != size.height ||
+                    heroBrushCache.bg != bg.value.toLong() ||
+                    heroBrushCache.upper != upper.value.toLong() ||
+                    heroBrushCache.accent != accent.value.toLong() ||
+                    heroBrushCache.bgAlpha != backdropAlpha ||
+                    heroBrushCache.secAlpha != secondaryGlowAlpha
+                ) {
+                    heroBrushCache.width = size.width
+                    heroBrushCache.height = size.height
+                    heroBrushCache.bg = bg.value.toLong()
+                    heroBrushCache.upper = upper.value.toLong()
+                    heroBrushCache.accent = accent.value.toLong()
+                    heroBrushCache.bgAlpha = backdropAlpha
+                    heroBrushCache.secAlpha = secondaryGlowAlpha
+                    val glowCenter = Offset(size.width * 0.5f, size.height * 0.26f)
+                    val glowRadius = size.width * 0.75f
+                    heroBrushCache.center = glowCenter
+                    heroBrushCache.radius = glowRadius
+                    heroBrushCache.vertical = Brush.verticalGradient(
+                        0f to bg.copy(alpha = 0f),
+                        0.28f to upper.copy(alpha = secondaryGlowAlpha),
+                        0.72f to accent.copy(alpha = secondaryGlowAlpha * 0.6f),
+                        1f to bg.copy(alpha = 0f),
+                    )
+                    heroBrushCache.radial = Brush.radialGradient(
+                        0f to accent.copy(alpha = backdropAlpha),
+                        0.62f to upper.copy(alpha = backdropAlpha * 0.35f),
                         1f to Color.Transparent,
                         center = glowCenter,
                         radius = glowRadius,
-                    ),
-                    radius = glowRadius,
-                    center = glowCenter,
-                )
+                    )
+                }
+                heroBrushCache.vertical?.let { drawRect(brush = it) }
+                heroBrushCache.radial?.let {
+                    drawCircle(brush = it, radius = heroBrushCache.radius, center = heroBrushCache.center)
+                }
             }
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
