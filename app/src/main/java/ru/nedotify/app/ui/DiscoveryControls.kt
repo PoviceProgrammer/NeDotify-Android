@@ -96,6 +96,7 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
     var order by rememberSaveable(stateKey) { mutableStateOf(original.order.name) }
     var downloaded by rememberSaveable(stateKey) { mutableStateOf(original.downloaded?.toString() ?: "all") }
     var unplayed by rememberSaveable(stateKey) { mutableStateOf(original.unplayed?.toString() ?: "all") }
+    var availableOnly by rememberSaveable(stateKey) { mutableStateOf(original.availableOnly?.toString() ?: "all") }
     var error by rememberSaveable(stateKey) { mutableStateOf(if (parsed.isFailure) "Старые правила повреждены. Укажите новые условия перед сохранением." else null) }
     fun applyPreset(presetName: String, preset: SmartRules) {
         if (name.isBlank() || name in setOf("Новые по вкусу", "Свежее за месяц", "Давно не слушал", "Скачанное без прослушиваний")) {
@@ -113,6 +114,7 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
         order = preset.order.name
         downloaded = preset.downloaded?.toString() ?: "all"
         unplayed = preset.unplayed?.toString() ?: "all"
+        availableOnly = preset.availableOnly?.toString() ?: "all"
         error = null
     }
     fun number(value: String, optional: Boolean, label: String): Int? = if (optional && value.isBlank()) null
@@ -145,6 +147,7 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
             BrandedField(artist, { artist = it.take(200) }, label = { Text("Исполнитель содержит") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             BrandedField(query, { query = it.take(200) }, label = { Text("Название, альбом или исполнитель") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             RuleChoice("Скачивание", downloaded, listOf("all" to "Любые", "true" to "Скачанные", "false" to "Не скачанные")) { downloaded = it }
+            RuleChoice("Доступность", availableOnly, listOf("all" to "Любые", "true" to "Только доступные")) { availableOnly = it }
             RuleChoice("Прослушивания", unplayed, listOf("all" to "Любые", "true" to "Ещё не слушал", "false" to "Уже слушал")) { unplayed = it }
             RuleNumber("Прослушано не меньше минут", minimum) { minimum = it; minimumEdited = true }
             if (!minimumEdited && original.minListenedMs > 0L && original.minListenedMs % 60_000 != 0L) Text(
@@ -167,7 +170,7 @@ fun SmartPlaylistDialog(initial: SmartPlaylist? = null, onDismiss: () -> Unit, o
                 if (minMinutes != null) minMinutes.toLong() * 60_000L else original.minListenedMs,
                 number(days, true, "Добавлены за дни"),
                 number(limit, false, "Максимум треков")!!, SmartOrder.valueOf(order), bool(downloaded), bool(unplayed),
-                number(notPlayed, true, "Не слушал дни")).requireFilter()
+                number(notPlayed, true, "Не слушал дни"), bool(availableOnly)).requireFilter()
             onSave(name.trim(), rules)
         } catch (failure: Exception) { error = failure.message ?: "Проверьте правила" }
     }, enabled = name.isNotBlank()) { Text("Сохранить") } }, dismissButton = { WindowAction(onDismiss) { Text("Отмена") } })

@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -58,6 +59,8 @@ data class LiquidSearchState(
     val offline: Boolean = false,
     val discoveries: List<Track> = emptyList(),
     val lyricsOnly: Boolean = false,
+    val unavailableTrackIds: Set<String> = emptySet(),
+    val offlineReadyTrackIds: Set<String> = emptySet(),
 )
 
 data class LiquidSearchActions(
@@ -89,6 +92,7 @@ fun LiquidSearchContent(
     cover: @Composable (String, Modifier) -> Unit = { url, mod -> Cover(url, mod) },
     listState: LazyListState = rememberLazyListState(),
     trackRow: (@Composable (Track, List<Track>, Boolean, String?, () -> Unit) -> Unit)? = null,
+    trackRowWithAvailability: (@Composable (Track, List<Track>, Boolean, String?, TrackAvailability?, () -> Unit) -> Unit)? = null,
 ) {
     var confirmClearHistory by remember { mutableStateOf(false) }
     if (confirmClearHistory) LiquidAlertDialog(onDismissRequest = { confirmClearHistory = false },
@@ -100,14 +104,27 @@ fun LiquidSearchContent(
     val groups = remember(state.result.hits) { state.result.hits.groupBy { it.section } }
     val queue = remember(state.result.hits) {
         state.result.hits.filterIsInstance<MusicSearchHit.Recording>()
-            .filterNot { it.externalOnly || it.temporaryUnverified }.map { it.track }
+            .filterNot {
+                it.externalOnly || it.temporaryUnverified || it.availability == SearchAvailability.UNAVAILABLE
+            }.map { it.track }
     }
     val row: @Composable (MusicSearchHit, Boolean) -> Unit = { hit, promoted ->
         when (hit) {
             is MusicSearchHit.Recording -> {
+                val mappedAvailability = when {
+                    hit.externalOnly -> TrackAvailability.EXTERNAL_ONLY
+                    hit.availability == SearchAvailability.UNAVAILABLE -> TrackAvailability.UNAVAILABLE
+                    hit.availability == SearchAvailability.TEMPORARY_FAILURE -> TrackAvailability.UNKNOWN
+                    hit.availability == SearchAvailability.LOCAL_VERIFIED -> TrackAvailability.AVAILABLE
+                    hit.availability == SearchAvailability.STREAM_VERIFIED -> TrackAvailability.AVAILABLE
+                    else -> null
+                }
                 val status = when {
                     hit.lyricsMatch && hit.temporaryUnverified -> "Найдено по тексту песни · аудио не проверено"
                     hit.lyricsMatch -> "Найдено по тексту песни"
+                    hit.availability == SearchAvailability.UNAVAILABLE -> "Недоступен"
+                    hit.availability == SearchAvailability.TEMPORARY_FAILURE -> "Не удалось проверить"
+                    hit.availability == SearchAvailability.LOCAL_VERIFIED && state.offline -> "Доступен офлайн"
                     hit.temporaryUnverified && !hit.externalOnly -> "Аудио проверим при воспроизведении"
                     hit.temporaryUnverified -> "Доступность аудио не подтверждена"
                     else -> null
@@ -131,30 +148,43 @@ fun LiquidSearchContent(
                 } else {
                     val play = { if (hit.temporaryUnverified) actions.playUnverified(hit.track, queue) else actions.play(hit.track, queue) }
                     Column {
-                        if (trackRow != null) trackRow(hit.track, queue, promoted, status, play)
-                        else {
-                            LiquidTrackListRow(hit.track, onPlay = play, onMore = null, cover = cover)
+                        if (trackRowWithAvailability != null) {
+                            trackRowWithAvailability(hit.track, queue, promoted, status, mappedAvailability, play)
+                        } else if (trackRow != null) {
+                            trackRow(hit.track, queue, promoted, status, play)
+                        } else {
+                            LiquidTrackListRow(hit.track, onPlay = play, onMore = null, cover = cover,
+                                availability = mappedAvailability)
                             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                         hit.lyricEvidence?.let { LyricMatchExcerpt(it) }
                     }
                 }
             }
-            is MusicSearchHit.Catalog -> SearchCatalogRow(hit.entry, promoted, cover) { actions.openCatalog(hit.entry) }
-            is MusicSearchHit.Playlist -> ListItem(
-                headlineContent = { Text(hit.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                supportingContent = {
-                    val source = when {
-                        hit.smart -> "Умный плейлист"
-                        hit.url == null -> "Мой плейлист"
-                        else -> CommonSourceUtils.sourceLabel(hit.source)
-                    }
-                    Text(listOfNotNull(source, hit.owner.takeIf(String::isNotBlank), hit.trackCount?.let(::trackCountLabel))
-                        .joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                },
-                leadingContent = { cover(hit.artwork, Modifier.size(if (promoted) 64.dp else 48.dp)) },
-                modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Открыть плейлист") { actions.openPlaylist(hit) },
-            )
+            is MusicSearchHit.Catalog -> SearchCatalogRow(
+                hit.entry, promoted, cover,
+                offline = state.offline,
+                artistVerdict = state.result.artistVerdicts[hit.entry.key],
+            ) { actions.openCatalog(hit.entry) }
+            is MusicSearchHit.Playlist -> {
+                val playlistOfflineBlocked = state.offline && hit.source != "local"
+                ListItem(
+                    headlineContent = { Text(hit.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        val source = when {
+                            hit.smart -> "Умный плейлист"
+                            hit.url == null -> "Мой плейлист"
+                            else -> CommonSourceUtils.sourceLabel(hit.source)
+                        }
+                        val note = if (playlistOfflineBlocked) "Нужен интернет" else null
+                        Text(listOfNotNull(source, hit.owner.takeIf(String::isNotBlank), hit.trackCount?.let(::trackCountLabel), note)
+                            .joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    },
+                    leadingContent = { cover(hit.artwork, Modifier.size(if (promoted) 64.dp else 48.dp)) },
+                    modifier = Modifier.graphicsLayer { alpha = if (playlistOfflineBlocked) 0.56f else 1f }
+                        .clickable(role = Role.Button, onClickLabel = "Открыть плейлист") { actions.openPlaylist(hit) },
+                )
+            }
         }
     }
 
@@ -377,7 +407,12 @@ private fun LazyListScope.searchLanding(
     }
     if (state.historyEntries.isNotEmpty()) {
         items(state.historyEntries, key = { "history-entry:${it.dedupKey()}" }) { entry ->
-            HistoryEntryRow(entry, actions, cover, liquidItemMotion())
+            HistoryEntryRow(
+                entry, actions, cover, liquidItemMotion(),
+                offline = state.offline,
+                unavailableTrackIds = state.unavailableTrackIds,
+                offlineReadyTrackIds = state.offlineReadyTrackIds,
+            )
         }
     } else {
         items(state.history, key = { "history:$it" }) { query ->
@@ -427,11 +462,21 @@ private fun HistoryEntryRow(
     actions: LiquidSearchActions,
     cover: @Composable (String, Modifier) -> Unit,
     modifier: Modifier = Modifier,
+    offline: Boolean = false,
+    unavailableTrackIds: Set<String> = emptySet(),
+    offlineReadyTrackIds: Set<String> = emptySet(),
 ) {
+    val trackId = if (entry.kind == SearchHistoryKind.TRACK) entry.toTrack()?.id else null
+    val unavailable = trackId != null && trackId in unavailableTrackIds
+    val offlineBlocked = offline && entry.kind != SearchHistoryKind.QUERY &&
+        entry.source.isNotBlank() && entry.source != "local" &&
+        (entry.kind != SearchHistoryKind.TRACK || trackId !in offlineReadyTrackIds)
+    val blocked = unavailable || offlineBlocked
     Row(modifier.fillMaxWidth().heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 52.dp)
-            .clickable(role = Role.Button) { actions.onHistoryEntry(entry) }
+            .graphicsLayer { alpha = if (blocked) 0.56f else 1f }
+            .clickable(enabled = !blocked, role = Role.Button) { actions.onHistoryEntry(entry) }
             .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (entry.kind == SearchHistoryKind.QUERY) {
@@ -461,12 +506,17 @@ private fun HistoryEntryRow(
                         entry.source.isNotBlank() -> CommonSourceUtils.sourceLabel(entry.source, entry.sourceId)
                         else -> ""
                     }
-                    val subtitle = listOf(entry.artist, typeLabel, sourceLabel)
+                    val statusNote = when {
+                        unavailable -> "Недоступен"
+                        offlineBlocked -> "Нужен интернет"
+                        else -> null
+                    }
+                    val subtitle = listOfNotNull(entry.artist, typeLabel, sourceLabel, statusNote)
                         .filter(String::isNotBlank).joinToString(" · ")
                     if (subtitle.isNotBlank()) {
                         Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                            color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -483,17 +533,36 @@ private fun SearchHint(text: String) = Text(text, style = MaterialTheme.typograp
     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
 
 @Composable
-private fun SearchCatalogRow(hit: CatalogHit, promoted: Boolean, cover: @Composable (String, Modifier) -> Unit, onOpen: () -> Unit) {
+private fun SearchCatalogRow(
+    hit: CatalogHit,
+    promoted: Boolean,
+    cover: @Composable (String, Modifier) -> Unit,
+    offline: Boolean = false,
+    artistVerdict: ArtistCatalogVerdict? = null,
+    onOpen: () -> Unit,
+) {
     val album = hit as? CatalogAlbum
     val detail = album?.let {
         val metadata = it.metadata()
         if (it.type == ReleaseType.ALBUM && it.trackCount != null) "Альбом · $metadata" else metadata
     }.orEmpty()
+    val unavailable = (album?.availability == TrackAvailability.UNAVAILABLE) ||
+        (hit is CatalogArtist && artistVerdict in setOf(ArtistCatalogVerdict.CONFIRMED_EMPTY, ArtistCatalogVerdict.INVALID_PAGE))
+    val offlineBlocked = offline && hit.key.source != "local"
+    val availabilityNote = when {
+        hit is CatalogArtist && artistVerdict == ArtistCatalogVerdict.CONFIRMED_EMPTY -> "Нет доступных треков"
+        unavailable -> "Недоступен"
+        offlineBlocked -> "Нужен интернет"
+        album?.availableTrackCount != null && album.trackCount != null && album.unavailableTrackCount > 0 ->
+            "Доступно ${album.availableTrackCount} из ${album.trackCount}"
+        else -> null
+    }
     val shape = RoundedCornerShape(10.dp)
     val size = if (promoted) 64.dp else 48.dp
     Row(Modifier.fillMaxWidth().clip(shape)
         .background(if (promoted) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .72f)
             else androidx.compose.ui.graphics.Color.Transparent)
+        .graphicsLayer { alpha = if (unavailable || offlineBlocked) 0.56f else 1f }
         .clickable(role = Role.Button, onClick = onOpen).padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         cover(hit.artwork, Modifier.size(size).clip(if (hit is CatalogArtist) CircleShape else shape))
@@ -506,6 +575,11 @@ private fun SearchCatalogRow(hit: CatalogHit, promoted: Boolean, cover: @Composa
             }
             if (album != null && album.artistLabel.isNotBlank()) SearchCaption(album.artistLabel)
             SearchCaption(if (album == null) "Исполнитель · ${CommonSourceUtils.sourceLabel(hit.key.source)}" else if (detail.isNotBlank()) detail else "Релиз")
+            availabilityNote?.let { note ->
+                Text(note, style = MaterialTheme.typography.labelSmall,
+                    color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         AnimatedIcon(AppIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }

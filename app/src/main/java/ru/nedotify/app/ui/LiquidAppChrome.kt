@@ -14,7 +14,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,9 +37,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.getSystemService
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.brandedContourColor
@@ -131,7 +135,7 @@ fun LiquidAppChrome(
     var collapsed by remember(scrollCollapseKey, collapseEnabled) { mutableStateOf(false) }
     val collapseProgress = animateFloatAsState(
         if (collapsed) 1f else 0f,
-        if (reduced) snap() else spring(dampingRatio = 1f, stiffness = 460f, visibilityThreshold = .01f),
+        if (reduced) snap() else BrandedMotion.damped(),
         label = "bottom-chrome-collapse",
     )
     val navigationHidden by remember { derivedStateOf { collapseProgress.value >= 1f } }
@@ -190,7 +194,7 @@ fun LiquidAppChrome(
                         slideInVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) { it / 5 },
                 exit = if (reduced) ExitTransition.None else
                     shrinkVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
-                        fadeOut(tween(CHROME_BAR_FADE_OUT_MILLIS)) +
+                        fadeOut(tween(CHROME_BAR_FADE_OUT_MILLIS, easing = LiquidEase)) +
                         slideOutVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase)) { it / 5 },
             ) {
                 val tabStyle = LocalTabStyle.current
@@ -266,9 +270,10 @@ fun LiquidAppChrome(
             end = padding.calculateEndPadding(layoutDirection),
         )
         // The bar animates its measured height, so the scaffold padding (and LocalChromeInsets) follow it to 0.
+        val animatedPalette = LocalAnimatedPalette.current
         Box(Modifier.fillMaxSize()
             .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
-            .background(palette.background)) {
+            .drawBehind { drawRect(animatedPalette?.background?.value ?: palette.background) }) {
             Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
                 .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
                 .consumeWindowInsets(if (keyboardVisible) edges else padding)
@@ -451,6 +456,7 @@ private fun LiquidBottomNavigation(
     val branded = LocalUiStyle.current == UiStyle.Branded
     val tabs = if (branded) brandedTabs else liquidTabs
     val palette = MaterialTheme.colorScheme
+    val anim = LocalAnimatedPalette.current
     val dark = palette.background.luminance() < .4f
     val active = if (settingsSelected) null else selected
     val target = tabs.indexOfFirst { it.first == active }.toFloat()
@@ -462,15 +468,13 @@ private fun LiquidBottomNavigation(
         transitionSpec = { if (reducedMotion) snap() else tween(DesignTokens.MotionBranded.screen, easing = LiquidEase) },
         label = "chrome-selection-front",
     ) { it.chromeSectionIndex.toFloat() } else animateFloatAsState(target,
-        if (reducedMotion) snap() else spring(dampingRatio = .82f, stiffness = 570f), label = "chrome-selection-front")
+        if (reducedMotion) snap() else BrandedMotion.select(), label = "chrome-selection-front")
     val rear = if (navigationMotion != null) navigationMotion.animateFloat(
         transitionSpec = { if (reducedMotion) snap() else tween(DesignTokens.MotionBranded.screen, easing = PlayerOpenEase) },
         label = "chrome-selection-rear",
     ) { it.chromeSectionIndex.toFloat() } else animateFloatAsState(target,
-        if (reducedMotion) snap() else spring(dampingRatio = .95f, stiffness = 315f), label = "chrome-selection-rear")
+        if (reducedMotion) snap() else BrandedMotion.runner(), label = "chrome-selection-rear")
     if (branded) {
-        val pillColor = palette.primary.copy(alpha = if (dark) .24f else .15f)
-        val pillBorder = palette.primary.copy(alpha = if (dark) .28f else .22f)
         val activeTint = if (dark) lerp(palette.onSurface, palette.primary, .24f) else palette.primary
         val inactiveTint = palette.onSurfaceVariant
         val isCompact = tabStyle == "compact"
@@ -493,7 +497,8 @@ private fun LiquidBottomNavigation(
             else -> 22.dp
         }
         val labelSize = if (isCompact) 9.5.sp else 10.5.sp
-        val pillShape = RoundedCornerShape(if (isCompact) 18.dp else 20.dp)
+        val pillRadius = if (isCompact) 18.dp else 20.dp
+        val pillShape = RoundedCornerShape(pillRadius)
         val barModifier = Modifier
             .testTag("liquid-navigation")
             .then(
@@ -525,7 +530,11 @@ private fun LiquidBottomNavigation(
                             }.testTag("chrome-selection-indicator"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(Modifier.size(5.dp).clip(CircleShape).background(activeTint))
+                        Box(Modifier.size(5.dp).clip(CircleShape).drawBehind {
+                            val primary = anim?.primary?.value ?: palette.primary
+                            val dotTint = if (dark) lerp(palette.onSurface, primary, .24f) else primary
+                            drawCircle(dotTint)
+                        })
                     }
                 } else {
                     Box(Modifier.fillMaxHeight().width(slot).padding(horizontal = 2.dp, vertical = 2.dp)
@@ -537,17 +546,30 @@ private fun LiquidBottomNavigation(
                             scaleX = 1f + stretch
                             scaleY = 1f - stretch * .32f
                         }.testTag("chrome-selection-indicator")
-                        .background(pillColor, pillShape)
-                        .border(1.dp, pillBorder, pillShape))
+                        .drawBehind {
+                            val primary = anim?.primary?.value ?: palette.primary
+                            val fill = primary.copy(alpha = if (dark) .24f else .15f)
+                            val strokeColor = primary.copy(alpha = if (dark) .28f else .22f)
+                            val strokePx = 1.dp.toPx()
+                            val halfStroke = strokePx / 2f
+                            val r = pillRadius.toPx().coerceAtMost(size.minDimension / 2f)
+                            drawRoundRect(fill, cornerRadius = CornerRadius(r))
+                            drawRoundRect(
+                                color = strokeColor,
+                                topLeft = Offset(halfStroke, halfStroke),
+                                size = Size(size.width - strokePx, size.height - strokePx),
+                                cornerRadius = CornerRadius((r - halfStroke).coerceAtLeast(0f)),
+                                style = Stroke(strokePx),
+                            )
+                        })
                 }
                 Row(Modifier.fillMaxSize().selectableGroup()) {
                     tabs.forEachIndexed { index, (tab, label, icon) ->
-                        val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
-                        val tint = lerp(inactiveTint, activeTint, selection)
-                        val selectedLabel = selection > .5f
+                        val isSelected = active == tab
+                        val labelWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         Box(Modifier.weight(1f).fillMaxHeight().clip(pillShape)
                             .selectable(
-                                selected = active == tab,
+                                selected = isSelected,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Tab,
@@ -556,24 +578,53 @@ private fun LiquidBottomNavigation(
                             .semantics { contentDescription = label }
                             .padding(top = if (isDots) 2.dp else 0.dp, bottom = if (isDots) 8.dp else 0.dp),
                             contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                AnimatedIcon(icon, null, Modifier.size(iconSize), tint = tint, selected = active == tab)
-                                if (showLabels) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = label,
-                                        modifier = Modifier.semantics { hideFromAccessibility() },
-                                        color = tint,
-                                        fontSize = labelSize,
-                                        lineHeight = (labelSize.value + 2f).sp,
-                                        fontWeight = if (selectedLabel) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                            Box(contentAlignment = Alignment.Center) {
+                                Column(
+                                    modifier = Modifier.graphicsLayer {
+                                        val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                                        alpha = 1f - selection
+                                    },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(icon, null, Modifier.size(iconSize), tint = inactiveTint)
+                                    if (showLabels) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = label,
+                                            modifier = Modifier.semantics { hideFromAccessibility() },
+                                            color = inactiveTint,
+                                            fontSize = labelSize,
+                                            lineHeight = (labelSize.value + 2f).sp,
+                                            fontWeight = labelWeight,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                                    },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    AnimatedIcon(icon, null, Modifier.size(iconSize), tint = activeTint, selected = isSelected)
+                                    if (showLabels) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = label,
+                                            modifier = Modifier.semantics { hideFromAccessibility() },
+                                            color = activeTint,
+                                            fontSize = labelSize,
+                                            lineHeight = (labelSize.value + 2f).sp,
+                                            fontWeight = labelWeight,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -582,9 +633,6 @@ private fun LiquidBottomNavigation(
             }
         }
         return
-    }
-    val rim = remember(palette.primary) {
-        Brush.verticalGradient(listOf(palette.primary.copy(alpha = .65f), palette.primary.copy(alpha = .12f)))
     }
     ChromeGlass(30.dp, Modifier.testTag("liquid-navigation").fillMaxWidth().height(60.dp)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
@@ -599,24 +647,60 @@ private fun LiquidBottomNavigation(
                     scaleX = 1f + stretch
                     scaleY = 1f - stretch * .32f
                 }.testTag("chrome-selection-indicator")
-                .background(palette.primary.copy(alpha = .17f), CircleShape)
-                .border(Dp.Hairline, rim, CircleShape))
+                .drawBehind {
+                    val primary = anim?.primary?.value ?: palette.primary
+                    val strokePx = 1f
+                    val halfStroke = strokePx / 2f
+                    val r = size.minDimension / 2f
+                    drawRoundRect(primary.copy(alpha = .17f), cornerRadius = CornerRadius(r))
+                    val rimBrush = Brush.verticalGradient(
+                        listOf(primary.copy(alpha = .65f), primary.copy(alpha = .12f)),
+                    )
+                    drawRoundRect(
+                        brush = rimBrush,
+                        topLeft = Offset(halfStroke, halfStroke),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius((r - halfStroke).coerceAtLeast(0f)),
+                        style = Stroke(strokePx),
+                    )
+                })
             Row(Modifier.fillMaxSize().selectableGroup()) {
                 liquidTabs.forEachIndexed { index, (tab, label, icon) ->
-                    val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
-                    val tint = lerp(palette.onSurface, palette.primary, selection)
+                    val isSelected = active == tab
                     Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
-                        .selectable(selected = active == tab, role = Role.Tab,
+                        .selectable(selected = isSelected, role = Role.Tab,
                             onClick = { if (tab == null) onSettings() else onSelect(tab) })
                         .semantics { contentDescription = label },
                         contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            AnimatedIcon(icon, null, Modifier.size(21.dp), tint = tint, selected = active == tab)
-                            if (showLabels) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
-                                    color = tint, fontSize = 10.sp, lineHeight = 12.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Box(contentAlignment = Alignment.Center) {
+                            Column(
+                                modifier = Modifier.graphicsLayer {
+                                    val selection = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                                    alpha = 1f - selection
+                                },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(icon, null, Modifier.size(21.dp), tint = palette.onSurface)
+                                if (showLabels) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
+                                        color = palette.onSurface, fontSize = 10.sp, lineHeight = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                                },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                AnimatedIcon(icon, null, Modifier.size(21.dp), tint = palette.primary, selected = isSelected)
+                                if (showLabels) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(label, Modifier.padding(horizontal = 3.dp).semantics { hideFromAccessibility() },
+                                        color = palette.primary, fontSize = 10.sp, lineHeight = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }

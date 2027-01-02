@@ -72,6 +72,8 @@ internal class SearchCoordinator(
     private val warmAudio: suspend (Track, String) -> Track?,
     private val rememberAlternatives: (Track, List<Track>) -> Unit,
     private val metadataHint: suspend (String) -> String?,
+    private val isTrackUnavailable: (String) -> Boolean = { false },
+    private val onTrackAvailabilityResolved: (String, TrackAvailability) -> Unit = { _, _ -> },
     private val onMetrics: (SearchMetrics) -> Unit = {},
 ) {
     private val searchProbeSlots = Semaphore(1)
@@ -198,7 +200,12 @@ internal class SearchCoordinator(
                     hit !is MusicSearchHit.Recording -> hit
                     hit.cataloguePlayable == false -> null
                     hit.externalOnly -> hit.copy(availability = SearchAvailability.EXTERNAL_ONLY)
-                    else -> if (hit.availability == SearchAvailability.LOCAL_VERIFIED) hit else hit.copy(
+                    else -> if (hit.availability == SearchAvailability.LOCAL_VERIFIED) hit
+                    else if (isTrackUnavailable(hit.track.id)) hit.copy(
+                        temporaryUnverified = false,
+                        availability = SearchAvailability.UNAVAILABLE,
+                    )
+                    else hit.copy(
                         temporaryUnverified = hit.cataloguePlayable != true,
                         availability = if (hit.cataloguePlayable == true) SearchAvailability.CATALOG_PLAYABLE else SearchAvailability.UNVERIFIED)
                 }
@@ -256,22 +263,30 @@ internal class SearchCoordinator(
             val candidates = ranker.rank(hits, lyricsOnly = lyricsOnly).filterIsInstance<MusicSearchHit.Recording>()
                 .filter { !it.externalOnly && !SearchSourcePolicy.localOnly(it.track.source) &&
                     it.track.localUri.isBlank() && it.availability != SearchAvailability.LOCAL_VERIFIED && (it.lyricsMatch || ranker.score(it) >= 900) }
-                .take(2)
+                .take(5)
             if (candidates.isEmpty()) return
             if (!lyricsOnly) delay((started + 900 - System.nanoTime() / 1_000_000L).coerceAtLeast(0))
+            var confirmedLeaders = 0
             for (hit in candidates) {
                 if (budget.remaining() < 500) break
                 audioChecks++
-                val verified = load(null, minOf(3_500L, budget.remaining()), false) {
+                val verified = load(null, minOf(5_500L, budget.remaining()), false) {
                     searchProbeSlots.withPermitCompat { warmAudio(hit.track, quality) }
                 }
                 if (verified != null) {
+                    onTrackAvailabilityResolved(hit.track.id, TrackAvailability.AVAILABLE)
                     publish(listOf(hit.copy(cataloguePlayable = true, temporaryUnverified = false,
                         availability = SearchAvailability.STREAM_VERIFIED)))
-                    // One confirmed leader is sufficient; avoid unnecessary audio traffic.
-                    break
-                } else publish(listOf(hit.copy(cataloguePlayable = null, temporaryUnverified = true,
-                    availability = SearchAvailability.TEMPORARY_FAILURE)))
+                    // Confirm up to two leaders to avoid excessive audio traffic.
+                    if (++confirmedLeaders >= 2) break
+                } else {
+                    val unavailable = isTrackUnavailable(hit.track.id)
+                    publish(listOf(hit.copy(
+                        cataloguePlayable = if (unavailable) false else null,
+                        temporaryUnverified = !unavailable,
+                        availability = if (unavailable) SearchAvailability.UNAVAILABLE else SearchAvailability.TEMPORARY_FAILURE,
+                    )))
+                }
             }
         }
 

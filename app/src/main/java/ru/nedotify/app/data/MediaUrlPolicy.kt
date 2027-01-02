@@ -94,6 +94,13 @@ interface MediaHostPolicy {
     fun accepts(source: String, url: HttpUrl): Boolean = sourceFor(url) == source
 
     /**
+     * Whether this source may follow a redirect hop to [url].
+     * Defaults to [accepts]; sources whose entry URL is stricter than their
+     * signed CDN redirect targets (such as LMusic) override this.
+     */
+    fun acceptsRedirect(source: String, url: HttpUrl): Boolean = accepts(source, url)
+
+    /**
      * A host the policy refused.
      *
      * The **host** is reported, never the URL: a signed URL carries a
@@ -176,6 +183,7 @@ object MediaUrlPolicy : MediaHostPolicy {
             "vk-cdn.net", "*.vk-cdn.net",
             "userapi.com", "*.userapi.com",
             "mycdn.me", "*.mycdn.me",
+            "*.vk.me",
         ),
     )
 
@@ -183,8 +191,11 @@ object MediaUrlPolicy : MediaHostPolicy {
         "soundcloud" to "https://soundcloud.com/",
         "youtube" to "https://music.youtube.com/",
         "yandex" to "https://music.yandex.ru/",
+        "lmusic" to "https://lmusic.kz/",
         "vk" to "https://vk.com/",
     )
+
+    private val lmusicRedirectHosts: List<String> = listOf("lmusic.kz", "*.lmusic.kz", "s3.rs-cont.ru")
 
     /** The hosts a source may use. */
     fun hostsFor(source: String): List<String> = allowedHosts[source].orEmpty()
@@ -203,14 +214,18 @@ object MediaUrlPolicy : MediaHostPolicy {
         if (rule.startsWith("*.")) host.endsWith(rule.substring(1)) else host == rule
     }
 
+    private fun hasValidBaseUrlShape(url: HttpUrl): Boolean =
+        url.isHttps &&
+            url.port == DEFAULT_HTTPS_PORT &&
+            url.username.isEmpty() &&
+            url.password.isEmpty() &&
+            url.fragment.isNullOrEmpty() &&
+            url.toString().length <= MAX_URL_LENGTH
+
     override fun sourceFor(url: HttpUrl): String? {
-        if (!url.isHttps) return null
-        if (url.port != DEFAULT_HTTPS_PORT) return null
-        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
-        if (!url.fragment.isNullOrEmpty()) return null
-        if (url.toString().length > MAX_URL_LENGTH) return null
+        if (!hasValidBaseUrlShape(url)) return null
         val source = sourceForHost(url.host)
-        // Intentionally strict per ExtraTrackSourcesTest: root lmusic.kz media URLs may not carry query parameters.
+        // Intentionally strict per ExtraTrackSourcesTest: root lmusic.kz entry URLs must be queryless /api/stream/{id}.
         if (source == "lmusic" && url.host.equals("lmusic.kz", ignoreCase = true) &&
             (url.query != null || !lmusicAudioPath.matches(url.encodedPath))
         ) return null
@@ -223,6 +238,19 @@ object MediaUrlPolicy : MediaHostPolicy {
 
     override fun accepts(source: String, url: HttpUrl): Boolean =
         sourceFor(url) == source && hostAllowed(url.host, source)
+
+    override fun acceptsRedirect(source: String, url: HttpUrl): Boolean {
+        if (!hasValidBaseUrlShape(url)) return false
+        if (source == "lmusic") {
+            return hostAllowed(url.host.lowercase(Locale.ROOT), lmusicRedirectHosts)
+        }
+        return accepts(source, url)
+    }
+
+    fun acceptsRedirect(source: String, url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return acceptsRedirect(source, parsed)
+    }
 
     override fun onRefusedHost(host: String) {
         // The host, never the URL: a signed URL carries a signature.

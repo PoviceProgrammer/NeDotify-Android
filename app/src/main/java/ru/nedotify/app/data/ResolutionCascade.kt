@@ -37,17 +37,58 @@ class ResolutionCascade(budgetMillis: Long, private val now: () -> Long = { Syst
      */
     suspend fun <T> resolve(attempts: List<suspend (remaining: Long) -> T?>): T {
         var firstError: Exception? = null
+        var transientError: Exception? = null
+        var budgetExhausted = false
         for (attempt in attempts) {
             val left = remaining()
-            if (left <= 0L) break
+            if (left <= 0L) {
+                budgetExhausted = true
+                break
+            }
             try {
                 val result = attempt(left)
                 if (result != null) return result
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { if (firstError == null) firstError = error }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (firstError == null) firstError = error
+                if (transientError == null && isTransientResolutionFailure(error)) {
+                    transientError = error
+                }
+            }
+        }
+        transientError?.let { throw it }
+        if (budgetExhausted) {
+            throw SourceConnectionFailure(
+                "Источник не ответил вовремя. Повторите попытку",
+                firstError ?: RuntimeException("Resolution budget exhausted"),
+            )
         }
         throw firstError ?: SourceFailure("Источник не ответил вовремя. Повторите попытку")
     }
+}
+
+internal fun isTransientResolutionFailure(error: Throwable): Boolean {
+    val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+    if (chain.any {
+            it is CancellationException ||
+                it is kotlinx.coroutines.TimeoutCancellationException ||
+                it is SourceConnectionFailure ||
+                it is SourceInfrastructureFailure ||
+                it is YouTubeGuestAudioUnavailable
+        }
+    ) {
+        return true
+    }
+    for (item in chain) {
+        if (item is SourceFailure) {
+            val code = item.httpCode
+            if (code == 401 || code == 403 || code == 408 || code == 429 || (code != null && code in 500..599)) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 /**

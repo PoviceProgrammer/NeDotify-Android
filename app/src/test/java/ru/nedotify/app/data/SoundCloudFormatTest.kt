@@ -43,7 +43,7 @@ class SoundCloudFormatTest {
                 "soundcloud.com"->"<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
                 "a-v2.sndcdn.com"->"client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
                 else -> if (searches.incrementAndGet() == 1) "{}" else
-                    """[{"id":123,"title":"Track","streamable":true},{"id":123,"title":"Track duplicate","streamable":true}]"""
+                    """[{"id":123,"title":"Track","streamable":true,"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/123","format":{"protocol":"progressive"}}]}},{"id":123,"title":"Track duplicate","streamable":true,"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/123","format":{"protocol":"progressive"}}]}}]"""
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
                 .body(text.toResponseBody("application/json".toMediaType())).build()
@@ -82,8 +82,9 @@ class SoundCloudFormatTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val client = SoundCloudClient(network, scope)
-            assertEquals(listOf("4", "5"), client.search("fixture").map { it.sourceId })
-            assertEquals(listOf("4", "5"), client.related("5").map { it.sourceId })
+            // [A-14]: row 5 has no media/transcodings and must not be accepted as playable.
+            assertEquals(listOf("4"), client.search("fixture").map { it.sourceId })
+            assertEquals(listOf("4"), client.related("5").map { it.sourceId })
             val error = runCatching { client.renditions(Track("soundcloud:1", "Preview", source = "soundcloud", sourceId = "1"), "high") }
                 .exceptionOrNull()
             assertTrue(error is SourceFailure && error.message.orEmpty().contains("превью"))
@@ -188,10 +189,10 @@ class SoundCloudFormatTest {
                 "soundcloud.com" -> "<script src=\"https://a-v2.sndcdn.com/assets/main.js\"></script>"
                 "a-v2.sndcdn.com" -> "client_id:\"abcdefghijklmnopqrstuvwxyz123456\""
                 else -> """[
-                    {"id":1,"title":"Large","streamable":true,"artwork_url":"http://i1.sndcdn.com/artworks-1-large.jpg"},
-                    {"id":2,"title":"Medium","streamable":true,"artwork_url":"https://i1.sndcdn.com/artworks-2-t200x200.png?v=2"},
-                    {"id":3,"title":"Missing","streamable":true,"artwork_url":null},
-                    {"id":4,"title":"StringNull","streamable":true,"artwork_url":"null"}
+                    {"id":1,"title":"Large","streamable":true,"artwork_url":"http://i1.sndcdn.com/artworks-1-large.jpg","media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/1","format":{"protocol":"progressive"}}]}},
+                    {"id":2,"title":"Medium","streamable":true,"artwork_url":"https://i1.sndcdn.com/artworks-2-t200x200.png?v=2","media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/2","format":{"protocol":"progressive"}}]}},
+                    {"id":3,"title":"Missing","streamable":true,"artwork_url":null,"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/3","format":{"protocol":"progressive"}}]}},
+                    {"id":4,"title":"StringNull","streamable":true,"artwork_url":"null","media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/4","format":{"protocol":"progressive"}}]}}
                 ]"""
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("test")
@@ -263,9 +264,10 @@ class SoundCloudFormatTest {
         }
     }
 
-    @Test fun `high14 playlist hydrates stub tracks in isolated chunks without calling playlists tracks`() = runBlocking {
+    @Test fun `high14 playlist hydrates stub tracks in isolated chunks and propagates transient hydration errors`() = runBlocking {
         val paths = mutableListOf<String>()
         val stubIds = (1..55).joinToString(",") { """{"id":$it}""" }
+        var firstChunkCode = 404
         val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             paths += request.url.encodedPath
@@ -275,7 +277,7 @@ class SoundCloudFormatTest {
                 request.url.encodedPath == "/resolve" -> 200 to """{"id":99,"kind":"playlist","title":"Big Set","track_count":60,"tracks":[$stubIds]}"""
                 request.url.encodedPath == "/tracks" -> {
                     val ids = request.url.queryParameter("ids").orEmpty().split(',')
-                    if ("1" in ids) 500 to "chunk error"
+                    if ("1" in ids) firstChunkCode to "chunk error"
                     else 200 to ids.joinToString(",", "[", "]") { id ->
                         """{"id":$id,"streamable":true,"policy":"ALLOW","title":"Song $id","permalink_url":"https://soundcloud.com/artist/song-$id","user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/$id","format":{"protocol":"progressive"}}]}}"""
                     }
@@ -288,10 +290,16 @@ class SoundCloudFormatTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val client = SoundCloudClient(network, scope)
+            // Missing/404 chunk is isolated without calling nonexistent /playlists/99/tracks.
             val preview = client.playlist("https://soundcloud.com/artist/sets/big")
             assertFalse("Must never call nonexistent /playlists/99/tracks", paths.any { it.contains("/playlists/99/tracks") })
             assertEquals(5, preview.tracks.size)
             assertEquals("51", preview.tracks.first().id)
+
+            // [A-14]: Transient 500 error during chunk hydration must propagate instead of silently truncating.
+            firstChunkCode = 500
+            val failure = runCatching { client.playlist("https://soundcloud.com/artist/sets/big") }.exceptionOrNull() as? SourceFailure
+            assertEquals(500, failure?.httpCode)
         } finally {
             scope.cancel()
         }
@@ -346,6 +354,54 @@ class SoundCloudFormatTest {
             assertEquals(403, forbidden?.httpCode)
             assertFalse("Track-level 403 must not invalidate cached client_id", client.needsClientId())
             assertEquals(1, scrapes)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `filters unplayable abr master transcodings so lq tracks resolve directly and sq tracks keep aac_96k fallback`() = runBlocking {
+        val requestedPaths = mutableListOf<String>()
+        val lqOnlyTranscodings = """[
+            {"url":"https://api-v2.soundcloud.com/media/aac96","preset":"aac_96k","quality":"lq","format":{"protocol":"hls","mime_type":"audio/mp4; codecs=\"mp4a.40.2\""}},
+            {"url":"https://api-v2.soundcloud.com/media/abr404","preset":"abr_sq","quality":"sq","format":{"protocol":"hls","mime_type":"audio/mpegurl"}}
+        ]"""
+        val sqAndLqTranscodings = """[
+            {"url":"https://api-v2.soundcloud.com/media/aac160","preset":"aac_160k","quality":"sq","format":{"protocol":"hls","mime_type":"audio/mp4; codecs=\"mp4a.40.2\""}},
+            {"url":"https://api-v2.soundcloud.com/media/aac96","preset":"aac_96k","quality":"lq","format":{"protocol":"hls","mime_type":"audio/mp4; codecs=\"mp4a.40.2\""}},
+            {"url":"https://api-v2.soundcloud.com/media/abr404","preset":"abr_sq","quality":"sq","format":{"protocol":"hls","mime_type":"audio/mpegurl"}}
+        ]"""
+        val network = MusicNetwork(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requestedPaths += request.url.encodedPath
+            val (code, body) = when {
+                request.url.host == "soundcloud.com" -> 200 to """<script src="https://a-v2.sndcdn.com/assets/app.js"></script>"""
+                request.url.host == "a-v2.sndcdn.com" -> 200 to """client_id:"abcdefghijklmnopqrstuvwxyz123456""""
+                request.url.encodedPath == "/tracks/1374224023" ->
+                    200 to """{"id":1374224023,"streamable":true,"policy":"ALLOW","media":{"transcodings":$lqOnlyTranscodings}}"""
+                request.url.encodedPath == "/tracks/1349507095" ->
+                    200 to """{"id":1349507095,"streamable":true,"policy":"ALLOW","media":{"transcodings":$sqAndLqTranscodings}}"""
+                request.url.encodedPath == "/media/aac96" ->
+                    200 to """{"url":"https://playback.media-streaming.soundcloud.cloud/aac96/playlist.m3u8"}"""
+                request.url.encodedPath == "/media/abr404" -> 404 to "{}"
+                else -> 404 to "{}"
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("test")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = SoundCloudClient(network, scope)
+            val lqTrack = Track("soundcloud:1374224023", "Break The Rules (Hardstyle)", "Ryan Mcdermid", source = "soundcloud", sourceId = "1374224023")
+            val resolved = client.resolve(lqTrack, quality = "standard")
+            assertEquals("https://playback.media-streaming.soundcloud.cloud/aac96/playlist.m3u8", resolved.url)
+            assertFalse("Must never request dead abr_sq endpoint", "/media/abr404" in requestedPaths)
+
+            val sqTrack = Track("soundcloud:1349507095", "BREAK THE RULES HARDSTYLE", "SICK LEGEND", source = "soundcloud", sourceId = "1349507095")
+            val renditions = client.renditions(sqTrack, quality = "high", preferHls = true)
+            assertEquals(
+                listOf("https://api-v2.soundcloud.com/media/aac160", "https://api-v2.soundcloud.com/media/aac96"),
+                renditions.map { it.endpoint },
+            )
         } finally {
             scope.cancel()
         }

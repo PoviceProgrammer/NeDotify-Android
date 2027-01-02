@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,13 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -33,8 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -44,16 +45,73 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 
-internal data class PlayerFrostColors(
-    val ink: Color,
-    val muted: Color,
-    val active: Color,
+@Stable
+internal class PlayerFrostColors(
+    val inkState: State<Color>,
+    val mutedState: State<Color>,
+    val activeState: State<Color>,
     val lightweight: Boolean,
-)
+) {
+    constructor(ink: Color, muted: Color, active: Color, lightweight: Boolean) :
+        this(mutableStateOf(ink), mutableStateOf(muted), mutableStateOf(active), lightweight)
+
+    val ink: Color get() = inkState.value
+    val muted: Color get() = mutedState.value
+    val active: Color get() = activeState.value
+
+    override fun equals(other: Any?): Boolean =
+        other is PlayerFrostColors &&
+            inkState === other.inkState &&
+            mutedState === other.mutedState &&
+            activeState === other.activeState &&
+            lightweight == other.lightweight
+
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(inkState)
+        result = 31 * result + System.identityHashCode(mutedState)
+        result = 31 * result + System.identityHashCode(activeState)
+        result = 31 * result + lightweight.hashCode()
+        return result
+    }
+}
 
 internal val LocalPlayerFrost = compositionLocalOf<PlayerFrostColors?> { null }
+
+private class FrostWashCache {
+    private var upperColor: Color = Color.Unspecified
+    private var upperBrush: Brush? = null
+    private var lowerColor: Color = Color.Unspecified
+    private var lowerBrush: Brush? = null
+
+    fun upperWash(color: Color): Brush {
+        val cached = upperBrush
+        if (cached != null && upperColor == color) return cached
+        return Brush.radialGradient(
+            colors = listOf(color, color.copy(alpha = .73f), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f,
+        ).also {
+            upperColor = color
+            upperBrush = it
+        }
+    }
+
+    fun lowerWash(color: Color): Brush {
+        val cached = lowerBrush
+        if (cached != null && lowerColor == color) return cached
+        return Brush.radialGradient(
+            colors = listOf(color, color.copy(alpha = .55f), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f,
+        ).also {
+            lowerColor = color
+            lowerBrush = it
+        }
+    }
+}
 
 @Composable
 internal fun PlayerFrostBackdrop(
@@ -66,23 +124,25 @@ internal fun PlayerFrostBackdrop(
     val powerSave = LocalPowerSave.current
     val lightweight = powerSave || !LocalGlass.current
     val reduced = LocalReduceMotion.current
-    val duration = if (reduced || lightweight) 0 else 650
+    val colorSpec = if (reduced || lightweight) snap<Color>() else tween(BrandedMotion.Atmospheric, easing = LiquidEase)
     val neutral = if (dark) Color(0xFF202127) else Color(0xFFDADCE1)
     val palette = artwork ?: PlayerArtworkPalette(neutral, neutral, neutral)
     val hasArtwork = artwork != null
     val baseTarget = if (hasArtwork) palette.base.tonedForBackdrop(dark, glow = false) else neutral
     val upperTarget = if (hasArtwork) palette.upper.tonedForBackdrop(dark, glow = true) else neutral
     val lowerTarget = if (hasArtwork) palette.lower.tonedForBackdrop(dark, glow = true) else neutral
-    val base by animateColorAsState(baseTarget, tween(duration, easing = LiquidEase), label = "player-base")
-    val upper by animateColorAsState(upperTarget, tween(duration, easing = LiquidEase), label = "player-upper")
-    val lower by animateColorAsState(lowerTarget, tween(duration, easing = LiquidEase), label = "player-lower")
+    val base = animateColorAsState(baseTarget, colorSpec, label = "player-base")
+    val upper = animateColorAsState(upperTarget, colorSpec, label = "player-upper")
+    val lower = animateColorAsState(lowerTarget, colorSpec, label = "player-lower")
     val ink = palette.base.mix(if (dark) Color(0xFFFFFDF7) else Color(0xFF191917), .06f)
-    val colors = PlayerFrostColors(
-        ink = ink,
-        muted = ink.copy(alpha = if (dark) .79f else .80f),
-        active = palette.base.mix(if (dark) Color(0xFFFFE7AC) else Color(0xFF352A16), .12f),
-        lightweight = lightweight,
-    )
+    val colors = remember(ink, dark, lightweight, palette) {
+        PlayerFrostColors(
+            ink = ink,
+            muted = ink.copy(alpha = if (dark) .79f else .80f),
+            active = palette.base.mix(if (dark) Color(0xFFFFE7AC) else Color(0xFF352A16), .12f),
+            lightweight = lightweight,
+        )
+    }
     val coverLuminance = remember(artwork, dark) {
         if (artwork == null) if (dark) 0f else 1f
         else maxOf(artwork.base.luminance(), artwork.upper.luminance() * .85f, artwork.lower.luminance() * .85f)
@@ -128,24 +188,30 @@ internal fun PlayerFrostBackdrop(
             )
         }
     }
+    val washCache = remember { FrostWashCache() }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.matchParentSize().clipToBounds().then(backdropModifier).drawWithCache {
-            val background = base
-            val lightWash = Brush.radialGradient(
-                listOf(upper, upper.copy(alpha = .73f), Color.Transparent),
-                center = Offset(size.width * .025f, size.height * .14f),
-                radius = maxOf(size.width * .86f, size.height * .54f, 1f),
-            )
-            val lowerWash = Brush.radialGradient(
-                listOf(lower, lower.copy(alpha = .55f), Color.Transparent),
-                center = Offset(size.width * .22f, size.height * .83f),
-                radius = maxOf(size.width * .80f, size.height * .40f, 1f),
-            )
+            val upperCx = size.width * .025f
+            val upperCy = size.height * .14f
+            val upperRadius = maxOf(size.width * .86f, size.height * .54f, 1f)
+            val lowerCx = size.width * .22f
+            val lowerCy = size.height * .83f
+            val lowerRadius = maxOf(size.width * .80f, size.height * .40f, 1f)
             onDrawBehind {
-                drawRect(background)
+                drawRect(base.value)
                 if (!powerSave && hasArtwork) {
-                    drawRect(lightWash)
-                    drawRect(lowerWash)
+                    withTransform({
+                        translate(left = upperCx, top = upperCy)
+                        scale(scaleX = upperRadius, scaleY = upperRadius, pivot = Offset.Zero)
+                    }) {
+                        drawCircle(brush = washCache.upperWash(upper.value), radius = 1f, center = Offset.Zero)
+                    }
+                    withTransform({
+                        translate(left = lowerCx, top = lowerCy)
+                        scale(scaleX = lowerRadius, scaleY = lowerRadius, pivot = Offset.Zero)
+                    }) {
+                        drawCircle(brush = washCache.lowerWash(lower.value), radius = 1f, center = Offset.Zero)
+                    }
                 }
             }
         }) {
@@ -153,27 +219,22 @@ internal fun PlayerFrostBackdrop(
             Crossfade(
                 visibleBitmap,
                 Modifier.fillMaxSize(),
-                animationSpec = tween(if (reduced || lightweight) 0 else 420, easing = LiquidEase),
+                animationSpec = BrandedMotion.palette(reduced || lightweight),
                 label = "player-cover-backdrop",
             ) { bitmap ->
-                val image = remember(bitmap) { bitmap?.asImageBitmap() }
+                val extraBlur = LocalGlassStyle.current.backgroundBlurPx
+                val image = rememberSoftBlurredBitmap(
+                    bitmap,
+                    extraRadius = if (!lightweight) (5 + extraBlur / 3).coerceIn(5, 14) else (extraBlur / 3).coerceIn(0, 10),
+                )
                 if (image != null) {
-                    val baseModifier = Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = 1.12f
-                        scaleY = 1.12f
-                    }
-                    val extraBlur = LocalGlassStyle.current.backgroundBlurPx
-                    val blurredModifier = if (!lightweight) {
-                        baseModifier.blur((13 + extraBlur).dp, BlurredEdgeTreatment.Rectangle)
-                    } else if (extraBlur > 0 && !powerSave && !reduced) {
-                        baseModifier.blur(extraBlur.dp, BlurredEdgeTreatment.Rectangle)
-                    } else {
-                        baseModifier
-                    }
                     Image(
                         image,
                         null,
-                        blurredModifier,
+                        Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = 1.12f
+                            scaleY = 1.12f
+                        },
                         contentScale = ContentScale.Crop,
                         alpha = artworkAlpha,
                         colorFilter = artworkFilter,
@@ -263,7 +324,19 @@ internal fun BrandedPlayerIconButton(
         },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = if (!enabled) colors.ink.copy(alpha = .38f) else if (active) colors.active else colors.ink
-        CompositionLocalProvider(LocalContentColor provides tint, content = content)
+        FrostIconTintScope(colors = colors, enabled = enabled, active = active, content = content)
     }
+}
+
+@Composable
+private fun FrostIconTintScope(
+    colors: PlayerFrostColors,
+    enabled: Boolean,
+    active: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val tint = if (!enabled) colors.inkState.value.copy(alpha = .38f)
+    else if (active) colors.activeState.value
+    else colors.inkState.value
+    CompositionLocalProvider(LocalContentColor provides tint, content = content)
 }

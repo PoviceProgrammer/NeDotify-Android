@@ -11,9 +11,14 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import ru.nedotify.app.data.CatalogKey
+import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.TrackAvailability
+import ru.nedotify.app.data.resolveEffectiveTrackAvailability
+import ru.nedotify.app.data.summarizeAvailability
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.style.LocalUiStyle
@@ -31,6 +36,9 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     WithTrackRowSources(library, downloads, playback) {
     val data by model.homeLibrary.collectAsStateWithLifecycle()
     val covers by library.playlistCovers.collectAsStateWithLifecycle()
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val playlistSummaries by library.playlistAvailabilitySummaries.collectAsStateWithLifecycle()
+    val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
     val recommendations by model.discovery.recommendation.collectAsStateWithLifecycle()
     val waveSettings by playback.waveSettings.collectAsStateWithLifecycle()
 
@@ -45,8 +53,16 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
         motion = { _, _ -> LiquidTransition.Page }) { openedMix ->
     screenState.SaveableStateProvider(openedMix?.id?.let { "mix:$it" } ?: "home") {
     if(openedMix!=null) {
-        val downloadsState by downloads.downloadStates.collectAsStateWithLifecycle()
         val now by playback.playback.collectAsStateWithLifecycle()
+        val offline = LocalOffline.current
+        val mixTrackIds = remember(openedMix.tracks) { openedMix.tracks.map(Track::id) }
+        var mixProbeJob by remember(openedMix.id) { mutableStateOf<Job?>(null) }
+        LaunchedEffect(openedMix.id, mixTrackIds, offline) {
+            if (openedMix.tracks.isNotEmpty()) mixProbeJob = library.probeTrackList("mix:${openedMix.id}", openedMix.tracks)
+        }
+        DisposableEffect(openedMix.id) {
+            onDispose { library.cancelAvailabilityScope("mix:${openedMix.id}", mixProbeJob) }
+        }
         val mixTracks=remember(openedMix.tracks,mixSort) {
             when(mixSort) {
                 "title"->openedMix.tracks.sortedBy {it.title.lowercase()}
@@ -54,19 +70,38 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
                 else->openedMix.tracks
             }
         }
-        val downloadable=remember(mixTracks,downloadsState) {mixTracks.filter {track->canScheduleDownload(track, downloadsState[track.id])}}
+        val summary = remember(mixTracks, offline, downloadStates, availabilityStates) {
+            val effectiveFor: (Track) -> TrackAvailability = { track ->
+                resolveEffectiveTrackAvailability(track, offline, downloadStates[track.id], availabilityStates[track.id]).first
+                    ?: TrackAvailability.UNKNOWN
+            }
+            summarizeAvailability(
+                mixTracks,
+                effectiveFor,
+                { track ->
+                    downloadStates[track.id] == "complete" ||
+                        (track.localUri.isNotBlank() && effectiveFor(track) != TrackAvailability.UNAVAILABLE)
+                },
+            )
+        }
+        val playableMixTracks = remember(mixTracks, offline, downloadStates, availabilityStates) {
+            mixTracks.filter { resolveEffectiveTrackAvailability(it, offline, downloadStates[it.id], availabilityStates[it.id]).first?.isPlayable != false }
+        }
+        val queue = playableMixTracks.ifEmpty { mixTracks }
+        val downloadable=remember(playableMixTracks,downloadStates) {playableMixTracks.filter {track->canScheduleDownload(track, downloadStates[track.id])}}
         LiquidPlaylistContent(
-            LiquidPlaylistState(openedMix.title,mixTracks,openedMix.coverUrls.firstOrNull().orEmpty(),now.id,smart=false,loading=false,shuffled=now.shuffle,artworkBackground=artworkBackground),
+            LiquidPlaylistState(openedMix.title,mixTracks,openedMix.coverUrls.firstOrNull().orEmpty(),now.id,smart=false,loading=false,shuffled=now.shuffle,artworkBackground=artworkBackground,
+                availabilitySummary = summary.label(offline), playEnabled = playableMixTracks.isNotEmpty()),
             LiquidPlaylistActions(
                 back={onMixChange(null)},
                 more={mixSortMenu=true},
-                play={mixTracks.firstOrNull()?.let {playback.play(it,mixTracks)}},
-                shuffle={if(mixTracks.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(mixTracks.random(),mixTracks)}},
+                play={playback.playCollection(playableMixTracks)},
+                shuffle={if(playableMixTracks.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(playableMixTracks.random(),playableMixTracks)}},
                 download=if(downloadable.isEmpty())null else ({downloads.downloadAll(downloadable)}),
                 sort={mixSortMenu=true},
-                playTrack={playback.play(it,mixTracks)}
+                playTrack={playback.play(it,queue)}
             ),
-            trackRow={track,index->LibraryTrackRow(track,library,downloads,playback,mixTracks,allowDelete=false,number=index+1)},
+            trackRow={track,index->LibraryTrackRow(track,library,downloads,playback,queue,allowDelete=false,number=index+1)},
             restoreScroll = handleBack && openedMix.id == openedMixId,
             playingTrackId = { playback.snapshotForScroll()?.id },
         )
@@ -80,9 +115,12 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
         val tracks = data?.tracks.orEmpty()
         val recent = data?.recent.orEmpty()
         val favorites = remember(tracks) { tracks.filter { it.favorite } }
-        val playlists = remember(data?.playlists, covers) {
+        val playlists = remember(data?.playlists, covers, playlistSummaries) {
             data?.playlists.orEmpty().map {
-                LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count, covers[it.playlist.id].orEmpty())
+                val summary = playlistSummaries[it.playlist.id]
+                LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count, covers[it.playlist.id].orEmpty(),
+                    unavailableCount = summary?.unavailableCount ?: 0,
+                    offlineCount = summary?.offlineCount ?: 0)
             }
         }
         val current by remember(playback) {
@@ -99,6 +137,37 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
         val waveStatusMessage by playback.waveStatusMessage.collectAsStateWithLifecycle()
         val waveAheadCount by playback.waveAheadCount.collectAsStateWithLifecycle()
         val offline = LocalOffline.current
+        fun availabilityForTracks(items: List<Track>): TrackAvailability? {
+            if (items.isEmpty()) return null
+            if (offline) {
+                val hasOffline = items.any { track ->
+                    downloadStates[track.id] == "complete" ||
+                        (track.localUri.isNotBlank() &&
+                            resolveEffectiveTrackAvailability(track, true, downloadStates[track.id], availabilityStates[track.id]).first != TrackAvailability.UNAVAILABLE)
+                }
+                return if (hasOffline) null else TrackAvailability.OFFLINE_UNAVAILABLE
+            }
+            val allUnavailable = items.all { track ->
+                resolveEffectiveTrackAvailability(track, false, downloadStates[track.id], availabilityStates[track.id]).first?.isPlayable == false
+            }
+            return if (allUnavailable) TrackAvailability.UNAVAILABLE else null
+        }
+        val forYouWithAvailability = remember(recommendations.forYouCollections, offline, downloadStates, availabilityStates) {
+            recommendations.forYouCollections.map { col -> col.copy(availability = availabilityForTracks(col.tracks)) }
+        }
+        val discoveriesWithAvailability = remember(recommendations.discoveries, offline, downloadStates, availabilityStates) {
+            recommendations.discoveries.map { item ->
+                val items = (listOfNotNull(item.track) + item.tracks).distinctBy(Track::id)
+                item.copy(availability = availabilityForTracks(items))
+            }
+        }
+        val releasesWithAvailability = remember(recommendations.newReleases, offline, downloadStates, availabilityStates) {
+            recommendations.newReleases.map { rel ->
+                val status = rel.sampleTrack?.let { availabilityForTracks(listOf(it)) }
+                    ?: if (offline) TrackAvailability.OFFLINE_UNAVAILABLE else null
+                rel.copy(availability = status)
+            }
+        }
         val state = LiquidHomeState(
             hero = recent.firstOrNull(),
             continueTracks = recent,
@@ -119,9 +188,9 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
             waveStatus = waveStatus,
             waveStatusMessage = waveStatusMessage,
             waveAheadCount = waveAheadCount,
-            forYouCollections = recommendations.forYouCollections,
-            discoveries = recommendations.discoveries,
-            newReleases = recommendations.newReleases,
+            forYouCollections = forYouWithAvailability,
+            discoveries = discoveriesWithAvailability,
+            newReleases = releasesWithAvailability,
             isColdStart = recommendations.isColdStart,
             hasPersonalizationData = recommendations.hasPersonalizationData,
             backgroundRefreshing = recommendations.backgroundRefreshing,
@@ -153,6 +222,7 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
             playPlaylist = library::playPlaylist,
             renamePlaylist = library::renamePlaylist,
             deletePlaylist = library::deletePlaylist,
+            playCollection = { playback.playCollection(it) },
         )
         if (branded) {
             Box(Modifier.fillMaxSize().padding(top = chromeTopPadding())) {

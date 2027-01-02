@@ -57,13 +57,15 @@ internal data class ParsedPlaylistPreview(
     val warning: String? = null,
     val coverUrl: String = "",
     val author: String = "",
+    val trackAvailability: Map<String, TrackAvailability> = emptyMap(),
 )
 
 internal fun Track.asCatalogTrack() =
     CatalogTrack(source, sourceId, title, listOf(artist), album, durationMs, coverUrl, sourceUrl)
 
 internal fun playlistPreview(provider: String, title: String, tracks: List<CatalogTrack>, total: Int? = null,
-    spotifyPublic: Boolean = false, coverUrl: String = "", author: String = ""): ParsedPlaylistPreview {
+    spotifyPublic: Boolean = false, coverUrl: String = "", author: String = "",
+    trackAvailability: Map<String, TrackAvailability> = emptyMap()): ParsedPlaylistPreview {
     val limit = CatalogImportController.MAX_ITEMS
     val selected = tracks.distinctBy { it.id }.take(limit)
     if (selected.isEmpty()) throw SourceFailure("В плейлисте нет доступных треков")
@@ -75,7 +77,7 @@ internal fun playlistPreview(provider: String, title: String, tracks: List<Catal
         else -> null
     }
     return ParsedPlaylistPreview(provider, CatalogParsers.text(title, 120).ifBlank { "Импорт" }, selected, warning,
-        coverUrl, CatalogParsers.text(author, 120))
+        coverUrl, CatalogParsers.text(author, 120), trackAvailability)
 }
 
 internal sealed interface PlaylistLink {
@@ -620,10 +622,19 @@ internal fun parseSpotifyEmbed(html: String, onExtracted: (Int) -> Unit = {}): P
     val rows = entity.optJSONArray("trackList")?.objects() ?: throw SourceFailure(error)
     val ids = hashSetOf<String>()
     val tracks = rows.mapNotNull { row ->
-        CatalogParsers.spotifyTrack(row.optJSONObject("track") ?: row)?.let { return@mapNotNull it }
-        val uri = row.optText("uri")
-        val id = uri.removePrefix("spotify:track:")
-        if (id == uri || !id.matches(Regex("[A-Za-z0-9]{22}"))) return@mapNotNull null
+        val nested = row.optJSONObject("track")
+        val rowUri = row.optText("uri")
+        val nestedUri = nested?.optText("uri").orEmpty()
+        if (row.optBoolean("isLocal") || row.optBoolean("is_local") ||
+            nested?.optBoolean("isLocal") == true || nested?.optBoolean("is_local") == true ||
+            rowUri.startsWith("spotify:local:", ignoreCase = true) ||
+            nestedUri.startsWith("spotify:local:", ignoreCase = true)
+        ) {
+            return@mapNotNull null
+        }
+        CatalogParsers.spotifyTrack(nested ?: row)?.let { return@mapNotNull it }
+        val id = rowUri.removePrefix("spotify:track:")
+        if (id == rowUri || !id.matches(Regex("[A-Za-z0-9]{22}"))) return@mapNotNull null
         val title = CatalogParsers.text(row.optText("title"), 500)
         val artist = CatalogParsers.text(row.optText("subtitle"), 300)
         if (title.isBlank() || artist.isBlank()) return@mapNotNull null

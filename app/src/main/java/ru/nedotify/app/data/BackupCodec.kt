@@ -13,7 +13,11 @@ import java.util.UUID
  */
 class BackupFormatException(val reason: String) : SourceFailure(reason)
 
-data class BackupPlaylist(val playlist: Playlist, val trackIds: List<String>)
+data class BackupPlaylist(
+    val playlist: Playlist,
+    val trackIds: List<String>,
+    val trackAvailability: Map<String, String> = emptyMap(),
+)
 data class BackupSummary(val tracks: Int, val favorites: Int, val playlists: Int, val sessions: Int, val localTracks: Int,
     val smartPlaylists: Int = 0, val droppedSessions: Int = 0)
 data class LibraryBackup(
@@ -114,9 +118,19 @@ object BackupCodec {
                 sourceUrl = canonicalTrackPage(track), localUri = "",
                 coverUrl = safeCover(track.coverUrl, track.source),
             ) },
-            playlists = backup.playlists.map { entry -> entry.copy(trackIds = entry.trackIds.map { id ->
-                remap[id] ?: invalidWrite("плейлист ссылается на отсутствующий трек")
-            }) },
+            playlists = backup.playlists.map { entry ->
+                val remappedAvailability = entry.trackAvailability.mapNotNull { (trackId, status) ->
+                    val normalized = status.trim().lowercase(Locale.ROOT)
+                    if (normalized !in setOf("available", "unavailable", "unknown", "pending")) null
+                    else remap[trackId]?.let { it to normalized }
+                }.toMap()
+                entry.copy(
+                    trackIds = entry.trackIds.map { id ->
+                        remap[id] ?: invalidWrite("плейлист ссылается на отсутствующий трек")
+                    },
+                    trackAvailability = remappedAvailability,
+                )
+            },
             history = backup.history.map { session -> session.copy(trackId = remap[session.trackId]
                 ?: invalidWrite("история ссылается на отсутствующий трек")) },
         )
@@ -418,7 +432,7 @@ object BackupCodec {
                 "yandex" -> if (!yandexTrackIdPattern.matches(track.sourceId) || track.id != "yandex:${track.sourceId}") fail("неверный идентификатор Яндекс Музыки")
                 "vk" -> if (!vkAudioIdPattern.matches(track.sourceId) || track.id != "vk:${track.sourceId}") fail("неверный идентификатор VK Музыки")
                 "musicbrainz" -> if (!uuid.matches(track.sourceId) || track.id != "musicbrainz:${track.sourceId}") fail("неверный идентификатор MusicBrainz")
-                "deezer", "spotify", "lmusic" ->
+                "deezer", "spotify", "itunes", "lmusic" ->
                     if (!validExtraTrackId(track.source, track.sourceId) || track.id != "${track.source}:${track.sourceId}")
                         fail("неверный идентификатор источника")
                 else -> fail("неизвестный источник музыки")
@@ -454,7 +468,7 @@ object BackupCodec {
 
     private fun safeCover(value: String, source: String): String {
         if (value.isBlank() || source == "local") return ""
-        if (source in extraSearchSources) return extraTrackCover(source, value)
+        if (source in extraSearchSources || source == "itunes") return extraTrackCover(source, value)
         return runCatching {
             val uri = URI(value)
             val host = uri.host?.lowercase(Locale.ROOT).orEmpty()

@@ -140,7 +140,9 @@ internal class WaveRecommendations(
             .flatMap { dao.completedDownloads(it) }.associateBy(OfflineDownload::trackId)
 
         suspend fun candidates(proposals: List<WaveCatalogTrack>): List<WaveCandidate> {
-            val activeProposals = proposals.filterNot { DeletedTracks.isDeleted(it.track.id) }
+            val activeProposals = proposals.filterNot {
+                DeletedTracks.isDeleted(it.track.id) || repository.availability.isKnownUnavailable(it.track.id)
+            }
             if (activeProposals.isEmpty()) return emptyList()
             val plainUnlinked = activeProposals
                 .filter { it.mbid == null && it.isrc == null && it.track.id !in snapshot.links }

@@ -12,8 +12,10 @@ import ru.nedotify.app.downloads.DownloadOriginCooldown
 import ru.nedotify.app.downloads.DownloadDeferredFailure
 import ru.nedotify.app.downloads.DeterministicAudioDefect
 import ru.nedotify.app.downloads.InvalidDownloadedAudio
+import ru.nedotify.app.downloads.StreamVerdict
 import ru.nedotify.app.downloads.downloadRetry
 import ru.nedotify.app.downloads.retryAfterTime
+import ru.nedotify.app.downloads.streamVerdictMessage
 
 /** Shares one metadata budget across candidates. The transfer has its own watchdog. */
 internal class DownloadResolution(
@@ -48,6 +50,7 @@ internal class DownloadResolution(
         } catch (error: Exception) {
             if (isMeteredDeferredError(error)) throw error
             recordFailure(origin, error)
+            if (isTerminalResolveFailure(error)) rejectedTransfers++
             null
         } finally {
             budget -= ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0)
@@ -126,4 +129,32 @@ internal class DownloadResolution(
         }
         throw retryableFailure ?: firstRejectedTransfer ?: firstFailure ?: SourceFailure(DOWNLOAD_AUDIO_UNAVAILABLE)
     }
+}
+
+/**
+ * Classifies terminal recording-level failures raised during `resolve()` (as opposed to transient
+ * network, infrastructure, rate-limit, or guest-restriction failures) so dead `ProviderMapping` rows
+ * can be removed instead of repeatedly wasting budget on every future download attempt (`[D-17]`).
+ */
+internal fun isTerminalResolveFailure(error: Throwable): Boolean {
+    val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+    if (chain.any { it is SourceConnectionFailure || it is SourceInfrastructureFailure || it is YouTubeGuestAudioUnavailable }) {
+        return false
+    }
+    val status = mediaResponseStatus(error)
+    if (status in setOf(404, 410)) return true
+    if (chain.any { it is DeterministicAudioDefect || it is TerminalRecordingFailure || it is SoundCloudFormatUnavailable }) {
+        return true
+    }
+    if (status != null) return false
+    val source = chain.filterIsInstance<SourceFailure>().firstOrNull() ?: return false
+    val msg = source.message.orEmpty()
+    return msg == streamVerdictMessage(StreamVerdict.Live) ||
+        msg == streamVerdictMessage(StreamVerdict.Empty) ||
+        msg == streamVerdictMessage(StreamVerdict.DrmProtected) ||
+        msg.startsWith("YouTube: ") ||
+        msg.contains("SoundCloud предоставляет только превью") ||
+        msg.contains("SoundCloud ограничил доступ") ||
+        msg.contains("SoundCloud отключил стриминг") ||
+        msg.contains("Трек защищён DRM")
 }

@@ -54,15 +54,15 @@ class OtherSourcesAndPolicyFixTest {
 
     @Test fun aud060DownloadAndPlaybackPolicyUnifiesProviderRouting() = runTest {
         assertEquals(
-            listOf("youtube", "soundcloud"),
+            listOf("youtube", "soundcloud", "lmusic"),
             DownloadAndPlaybackPolicy.orderedSources("spotify", DownloadAndPlaybackPolicy.Scenario.PLAYBACK),
         )
         assertEquals(
-            listOf("soundcloud", "youtube"),
+            listOf("soundcloud", "youtube", "lmusic"),
             DownloadAndPlaybackPolicy.orderedSources("spotify", DownloadAndPlaybackPolicy.Scenario.DOWNLOAD),
         )
         assertEquals(
-            listOf("soundcloud", "youtube"),
+            listOf("soundcloud", "youtube", "lmusic"),
             DownloadAndPlaybackPolicy.orderedSources(
                 "spotify",
                 DownloadAndPlaybackPolicy.Scenario.DOWNLOAD,

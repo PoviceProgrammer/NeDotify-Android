@@ -613,6 +613,99 @@ class ResolutionCascadeTest {
         assertEquals(0, fallbackSearches)
     }
 
+    @Test fun `A-03 cascade prefers transient fallback failure and budget exhaustion over primary 404`() = runTest {
+        val cascade1 = ResolutionCascade(5_000)
+        val transientFailure = runCatching {
+            cascade1.resolve(listOf(
+                { _ -> throw SourceFailure("Not found", 404) },
+                { _ -> throw SourceConnectionFailure("Timed out", IOException("timeout")) },
+            ))
+        }.exceptionOrNull()!!
+        assertTrue(transientFailure is SourceConnectionFailure)
+        assertEquals(TrackAvailability.UNKNOWN, classifyAvailabilityFailure(transientFailure, offline = false))
+
+        var clock = 1_000L
+        val cascade2 = ResolutionCascade(1_000, now = { clock })
+        val exhaustedFailure = runCatching {
+            cascade2.resolve(listOf(
+                { _ -> clock += 1_500L; throw SourceFailure("Gone", 410) },
+                { _ -> "fallback-never-reached" },
+            ))
+        }.exceptionOrNull()!!
+        assertTrue(exhaustedFailure is SourceConnectionFailure)
+        assertEquals(TrackAvailability.UNKNOWN, classifyAvailabilityFailure(exhaustedFailure, offline = false))
+    }
+
+    @Test fun `A-03 yandex 403 and youtube parallel transient fallback are never classified unavailable`() = runTest {
+        val yandexTrack = Track("yandex:42", "Song", "Artist", durationMs = 180_000L, source = "yandex", sourceId = "42")
+        val yandexCatalogItem = CatalogTrack("yandex-public", "42", "Song", listOf("Artist"), "", 180_000L)
+        val yandexCoordinator = testCoordinator(
+            resolveDirect = { _, _, _ -> throw SourceFailure("Forbidden", 403) },
+            searchTracks = { _, _ -> emptyList() },
+        )
+        val yandexError = runCatching {
+            yandexCoordinator.prepareYandexCatalogTrack(yandexCatalogItem, yandexTrack)
+        }.exceptionOrNull()!!
+        assertEquals(403, (yandexError as SourceFailure).httpCode)
+        assertEquals(TrackAvailability.UNKNOWN, classifyAvailabilityFailure(yandexError, offline = false))
+
+        val ytTrack = Track("youtube:abcdefghijk", "Song", "Artist", durationMs = 180_000L, source = "youtube", sourceId = "abcdefghijk")
+        val ytCoordinator = testCoordinator(
+            resolveDirect = { _, source, _ ->
+                if (source == "youtube") throw SourceFailure("Removed", 404)
+                else throw SourceFailure("Rate limited", 429)
+            },
+            searchTracks = { source, _ ->
+                if (source == "soundcloud") throw SourceConnectionFailure("SC timeout", IOException())
+                else emptyList()
+            },
+        )
+        val ytError = runCatching { ytCoordinator.resolveRemote(ytTrack) }.exceptionOrNull()!!
+        assertEquals(TrackAvailability.UNKNOWN, classifyAvailabilityFailure(ytError, offline = false))
+    }
+
+    @Test fun deezerFallbackReachesLMusicWhenYouTubeUnavailableAndSoundCloudMisses() = runTest {
+        val deezer = Track("deezer:4192763552", "Весь этот мир", "NEMIGA", durationMs = 145_000L,
+            source = "deezer", sourceId = "4192763552")
+        val ytCandidate = Track("youtube:abtIF-KugVo", "Весь этот мир", "NEMIGA, Дорогой Дневник", durationMs = 146_000L,
+            source = "youtube", sourceId = "abtIF-KugVo")
+        val lmusicCandidate = Track("lmusic:467822", "Весь этот мир", "NEMIGA, Дорогой Дневник", durationMs = 0L,
+            source = "lmusic", sourceId = "467822")
+        val searched = mutableListOf<String>()
+        val coordinator = testCoordinator(
+            searchTracks = { source, _ ->
+                searched += source
+                when (source) {
+                    "youtube" -> listOf(ytCandidate)
+                    "soundcloud" -> emptyList()
+                    "lmusic" -> listOf(lmusicCandidate)
+                    else -> emptyList()
+                }
+            },
+            resolveDirect = { _, source, _ ->
+                if (source == "youtube") throw YouTubeGuestAudioUnavailable()
+                ResolvedStream("https://lmusic.kz/api/stream/467822", "audio/mpeg")
+            },
+        )
+
+        val resolved = coordinator.resolveRemote(deezer, rememberFallback = false)
+        assertEquals("https://lmusic.kz/api/stream/467822", resolved.url)
+        assertTrue("Expected lmusic fallback search, saw $searched", "lmusic" in searched)
+    }
+
+    @Test fun recordingQueriesIncludesPrimaryArtistForCollaboratorTracks() {
+        val collab = Track("youtube:abtIF-KugVo", "Весь этот мир", "NEMIGA, Дорогой Дневник",
+            source = "youtube", sourceId = "abtIF-KugVo")
+        assertEquals(
+            listOf(
+                "NEMIGA, Дорогой Дневник Весь этот мир",
+                "NEMIGA Весь этот мир",
+                "Весь этот мир",
+            ),
+            StreamResolutionCoordinator.recordingQueries(collab),
+        )
+    }
+
     private fun testCoordinator(
         isOffline: suspend () -> Boolean = { false },
         currentQuality: suspend () -> String = { "high" },

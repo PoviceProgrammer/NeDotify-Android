@@ -2,11 +2,9 @@ package ru.nedotify.app.ui
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +27,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.tokens.DesignTokens
 import kotlin.math.roundToInt
 
@@ -53,34 +52,52 @@ internal fun SwipeToPlayNext(
     val threshold = with(density) { 72.dp.toPx() }
     val limit = with(density) { 112.dp.toPx() }
     val iconHalfWidth = with(density) { 11.dp.toPx() }
+    val showIcon by remember(iconHalfWidth) { derivedStateOf { offset >= iconHalfWidth * 2 } }
     var armed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val revealColor by animateColorAsState(if (armed) colors.primary else colors.primaryContainer,
-        if (reduceMotion) snap() else tween(110, easing = LiquidEase), label = "play-next-swipe")
+    val revealColor = animateColorAsState(if (armed) colors.primary else colors.primaryContainer,
+        BrandedMotion.switch(reduceMotion), label = "play-next-swipe")
     val gesture = Modifier.pointerInput(threshold, limit, reduceMotion) {
-        var travelled = 0f
         fun finish(confirmed: Boolean) {
             armed = false
+            settle?.cancel()
             if (reduceMotion) offset = 0f
-            else settle = scope.launch {
-                animate(offset, 0f, animationSpec = spring(dampingRatio = .82f, stiffness = 500f)) { value, _ -> offset = value }
+            else if (offset != 0f) settle = scope.launch {
+                animate(offset, 0f, animationSpec = BrandedMotion.damped()) { value, _ -> offset = value }
             }
             if (confirmed) action()
         }
-        detectHorizontalDragGestures(
-            onDragStart = {
+        try {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val start = awaitActionSwipe(down) { towardLeft -> !towardLeft } ?: return@awaitEachGesture
                 settle?.cancel()
-                travelled = 0f
-            },
-            onHorizontalDrag = { change, delta ->
-                change.consume()
-                travelled = (travelled + delta).coerceIn(0f, limit)
-                armed = travelled >= threshold
-                offset = (offset + delta).coerceIn(0f, minOf(limit, size.width.toFloat()))
-            },
-            onDragEnd = { finish(armed) },
-            onDragCancel = { finish(false) },
-        )
+                val initialOffset = offset
+                val maxOffset = minOf(limit, size.width.toFloat())
+                var confirmed = false
+                fun update(x: Float) {
+                    val travelled = (initialOffset + (x - down.position.x)).coerceIn(0f, limit)
+                    armed = travelled >= threshold
+                    offset = travelled.coerceIn(0f, maxOffset)
+                }
+                update(start.position.x)
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+                    change.consume()
+                    update(change.position.x)
+                    if (!change.pressed) {
+                        confirmed = armed
+                        break
+                    }
+                }
+                finish(confirmed)
+            }
+        } finally {
+            armed = false
+            if (offset != 0f && settle?.isActive != true) finish(false)
+        }
     }
     Box(
         modifier.fillMaxWidth().clip(RoundedCornerShape(DesignTokens.Radius.small.dp))
@@ -91,10 +108,10 @@ internal fun SwipeToPlayNext(
                     true
                 })
             }.drawBehind {
-                if (offset > 0f) drawRect(revealColor, size = Size(offset, size.height))
+                if (offset > 0f) drawRect(revealColor.value, size = Size(offset, size.height))
             },
     ) {
-        if (offset >= iconHalfWidth * 2) {
+        if (showIcon) {
             LiquidSwap(armed, Modifier.align(AbsoluteAlignment.CenterLeft)
                     .absoluteOffset { IntOffset((offset / 2 - iconHalfWidth).roundToInt(), 0) }
                     .size(22.dp).graphicsLayer {

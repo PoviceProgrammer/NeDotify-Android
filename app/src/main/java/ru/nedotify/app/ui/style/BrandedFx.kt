@@ -8,7 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -17,7 +16,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.ui.LiquidEase
 import ru.nedotify.app.ui.LiquidReveal
+import ru.nedotify.app.ui.LocalChromeContentVisible
+import ru.nedotify.app.ui.LocalPowerSave
 import ru.nedotify.app.ui.LocalReduceMotion
+import ru.nedotify.app.ui.rememberLifecycleStarted
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /**
@@ -59,15 +61,18 @@ internal fun Modifier.brandedEntrance(entered: Boolean, origin: TransformOrigin 
 /** Soft low-contrast breathing for loading skeletons, Branded only; Classic keeps the static fill. */
 @Composable
 internal fun Modifier.brandedShimmer(): Modifier {
-    if (LocalUiStyle.current != UiStyle.Branded || LocalReduceMotion.current) return this
+    if (LocalUiStyle.current != UiStyle.Branded) return this
+    val lifecycleStarted = rememberLifecycleStarted()
+    val animate = !LocalReduceMotion.current && !LocalPowerSave.current && LocalChromeContentVisible.current && lifecycleStarted
+    if (!animate) return this
     val pulse = rememberInfiniteTransition(label = "skeleton-pulse")
-    val alpha by pulse.animateFloat(
+    val alpha = pulse.animateFloat(
         initialValue = .55f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(DesignTokens.MotionBranded.palette, easing = LiquidEase), RepeatMode.Reverse),
         label = "skeleton-alpha")
     val overlay = MaterialTheme.colorScheme.onSurface
     return drawWithContent {
         drawContent()
-        drawRect(overlay.copy(alpha = .04f * alpha))
+        drawRect(overlay.copy(alpha = .04f * alpha.value))
     }
 }

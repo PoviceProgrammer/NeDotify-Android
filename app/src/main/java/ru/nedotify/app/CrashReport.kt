@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 
 /**
  * Temporary launch-crash reporter for debug builds only: the host's adb channel to the test
@@ -22,28 +23,43 @@ import android.widget.TextView
  * the wire. Remove once the launch regression is diagnosed.
  */
 object CrashReport {
+    private const val CRASH_FILE = "last-crash.txt"
+
     /** The trace of the most recent uncaught exception, handed to the report screen. */
     @Volatile
     var trace: String? = null
+
+    fun readPersisted(context: Context): String? = runCatching {
+        File(context.filesDir, CRASH_FILE).takeIf { it.isFile && it.length() > 0L }?.readText()
+    }.getOrNull()
+
+    fun clear(context: Context) {
+        trace = null
+        runCatching { File(context.filesDir, CRASH_FILE).delete() }
+    }
 
     fun install(app: Application) {
         val debuggable = (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (!debuggable) return
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            if (trace == null) {
-                trace = buildString {
-                    append("Thread: ").append(thread.name).append('\n')
-                    append(Log.getStackTraceString(error))
-                    error.cause?.let {
-                        append("\n\nCaused by:\n")
-                        append(Log.getStackTraceString(it))
-                    }
+            val formatted = buildString {
+                append("Thread: ").append(thread.name).append('\n')
+                append(Log.getStackTraceString(error))
+                error.cause?.let {
+                    append("\n\nCaused by:\n")
+                    append(Log.getStackTraceString(it))
                 }
             }
+            if (trace == null) {
+                trace = formatted
+            }
+            runCatching { Log.e("NeDotifyCrash", formatted) }
+            runCatching { File(app.filesDir, CRASH_FILE).writeText(trace ?: formatted) }
             try {
                 app.startActivity(Intent(app, CrashReportActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
             } catch (_: Exception) {}
+            Process.killProcess(Process.myPid())
         }
     }
 }
@@ -66,7 +82,8 @@ class CrashReportActivity : Activity() {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             movementMethod = ScrollingMovementMethod()
-            text = CrashReport.trace ?: "Стектрейс не перехвачен — запустите приложение ещё раз."
+            text = CrashReport.trace ?: CrashReport.readPersisted(this@CrashReportActivity)
+                ?: "Стектрейс не перехвачен — запустите приложение ещё раз."
         }
         column.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -80,12 +97,14 @@ class CrashReportActivity : Activity() {
         column.addView(Button(this).apply {
             text = "Открыть приложение"
             setOnClickListener {
+                CrashReport.clear(this@CrashReportActivity)
                 try { startActivity(Intent(this@CrashReportActivity, MainActivity::class.java)) } catch (_: Exception) {}
             }
         })
         column.addView(Button(this).apply {
             text = "Закрыть приложение"
             setOnClickListener {
+                CrashReport.clear(this@CrashReportActivity)
                 finish()
                 Process.killProcess(Process.myPid())
             }

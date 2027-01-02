@@ -27,6 +27,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -182,6 +183,9 @@ internal fun PlaybackSeekBar(
     style: PlayerSeekBarStyle = PlayerSeekBarStyle.CLASSIC,
     playing: Boolean = false,
     renderer: PlayerSeekBarRenderer = LocalPlayerSeekBarRenderer.current,
+    fillColorState: State<Color>? = null,
+    trackColorState: State<Color>? = null,
+    timeColorState: State<Color>? = null,
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val haptic = LocalHapticFeedback.current
@@ -258,27 +262,75 @@ internal fun PlaybackSeekBar(
         }
     }.then(gesture)
     val frost = LocalPlayerFrost.current
-    val darkBackdrop = if (frost != null) frost.ink.luminance() > 0.5f else MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val thumbColor = if (darkBackdrop) Color(0xFFFFFDF7) else fillColor
+    val fallbackBgLuminance = MaterialTheme.colorScheme.background.luminance()
     Column(Modifier.fillMaxWidth()) {
-        renderer.Render(
-            spec = PlayerSeekBarVisualSpec(
-                style = style,
-                progress = progressProvider,
-                scrubbing = scrubbing,
-                playing = playing,
-                enabled = seekEnabled,
-                rtl = rtl,
-                fillColor = fillColor,
-                trackColor = trackColor,
-                thumbColor = thumbColor,
-            ),
+        SeekBarTrackSurface(
+            renderer = renderer,
+            frost = frost,
+            fallbackBgLuminance = fallbackBgLuminance,
+            style = style,
+            progress = progressProvider,
+            scrubbing = scrubbing,
+            playing = playing,
+            enabled = seekEnabled,
+            rtl = rtl,
+            fillColor = fillColor,
+            trackColor = trackColor,
+            fillColorState = fillColorState,
+            trackColorState = trackColorState,
             modifier = trackModifier,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val timeStyle = sonethReadout(MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
-            Text(clock(shownSecond * 1000), color = timeColor, style = timeStyle, maxLines = 1)
-            Text(if (seekEnabled) clock(duration) else "—:—", color = timeColor, style = timeStyle, maxLines = 1)
+            SeekBarTimeLabel(clock(shownSecond * 1000), timeColor, timeColorState, timeStyle)
+            SeekBarTimeLabel(if (seekEnabled) clock(duration) else "—:—", timeColor, timeColorState, timeStyle)
         }
     }
+}
+
+@Composable
+private fun SeekBarTrackSurface(
+    renderer: PlayerSeekBarRenderer,
+    frost: PlayerFrostColors?,
+    fallbackBgLuminance: Float,
+    style: PlayerSeekBarStyle,
+    progress: () -> Float,
+    scrubbing: Boolean,
+    playing: Boolean,
+    enabled: Boolean,
+    rtl: Boolean,
+    fillColor: Color,
+    trackColor: Color,
+    fillColorState: State<Color>?,
+    trackColorState: State<Color>?,
+    modifier: Modifier,
+) {
+    val resolvedFill = fillColorState?.value ?: fillColor
+    val resolvedTrack = trackColorState?.value ?: trackColor
+    val darkBackdrop = if (frost != null) frost.inkState.value.luminance() > 0.5f else fallbackBgLuminance < 0.5f
+    val thumbColor = if (darkBackdrop) Color(0xFFFFFDF7) else resolvedFill
+    renderer.Render(
+        spec = PlayerSeekBarVisualSpec(
+            style = style,
+            progress = progress,
+            scrubbing = scrubbing,
+            playing = playing,
+            enabled = enabled,
+            rtl = rtl,
+            fillColor = resolvedFill,
+            trackColor = resolvedTrack,
+            thumbColor = thumbColor,
+        ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SeekBarTimeLabel(
+    text: String,
+    fallbackColor: Color,
+    colorState: State<Color>?,
+    style: TextStyle,
+) {
+    Text(text, color = colorState?.value ?: fallbackColor, style = style, maxLines = 1)
 }

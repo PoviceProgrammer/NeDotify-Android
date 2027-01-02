@@ -35,7 +35,9 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * What one attempt of a download has observed.
@@ -73,9 +75,19 @@ internal data class HlsPackage(
     val shortestSegmentUs: Long,
     val variant: String? = null,
     val medianSegmentUs: Long = shortestSegmentUs,
+    val segmentCount: Int = resources.count { it.role == HlsResourceRole.MEDIA_SEGMENT },
 ) {
     val segments get() = resources.map(HlsResource::url).distinct()
 }
+
+internal fun canonicalPackageKeys(trackId: String, url: String, hlsManifest: HlsPackage?): Set<String> =
+    if (hlsManifest != null) {
+        linkedSetOf(downloadCacheKey(trackId, url)).apply {
+            hlsManifest.resources.forEach { add(downloadCacheKey(trackId, it.url)) }
+        }
+    } else {
+        setOf(downloadCacheKey(trackId, url))
+    }
 
 internal fun hlsMedianSegmentUs(segmentDurationsUs: List<Long>): Long {
     if (segmentDurationsUs.isEmpty()) return 0L
@@ -85,14 +97,180 @@ internal fun hlsMedianSegmentUs(segmentDurationsUs: List<Long>): Long {
     return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2L
 }
 
-internal fun hlsToleranceUs(medianSegmentUs: Long): Long =
-    (medianSegmentUs / 3L).coerceIn(400_000L, 1_000_000L)
+internal fun hlsToleranceUs(
+    medianSegmentUs: Long,
+    segmentCount: Int = 0,
+    durationUs: Long = 0L,
+): Long {
+    val base = (medianSegmentUs / 3L).coerceIn(400_000L, 1_000_000L)
+    if (segmentCount <= 0 && durationUs <= 0L) return base
+    // Nominal #EXTINF rounding accumulates across segments on long HLS tracks.
+    val driftUs = maxOf(
+        segmentCount.coerceAtLeast(0).toLong() * 40_000L,
+        durationUs.coerceAtLeast(0L) / 100L,
+    )
+    val maxCapUs = if (durationUs > 0L) minOf(15_000_000L, maxOf(base, durationUs / 20L)) else 15_000_000L
+    return (base + driftUs).coerceAtMost(maxCapUs)
+}
+
+internal enum class ProgressiveDurationReliability {
+    /** Container or MP3 Xing/Info/VBRI header declares an exact duration. */
+    EXACT_CONTAINER,
+
+    /** MP3 without Xing/Info/VBRI where Media3 Mp3Extractor uses ConstantBitrateSeeker. */
+    CBR_ESTIMATE_ONLY,
+}
+
+internal data class ProgressiveVerificationInput(
+    val expectedMs: Long,
+    val containerDurationMs: Long,
+    val decodedUs: Long,
+    val reliability: ProgressiveDurationReliability,
+    val cachedBytes: Long,
+    val contentLength: Long,
+    val resourceComplete: Boolean,
+    val maxBytesRead: Long? = null,
+)
+
+internal fun id3v2AudioStartOffset(header10: ByteArray): Long {
+    if (header10.size < 10) return 0L
+    if (header10[0] != 'I'.code.toByte() || header10[1] != 'D'.code.toByte() || header10[2] != '3'.code.toByte()) {
+        return 0L
+    }
+    val b6 = header10[6].toInt() and 0xFF
+    val b7 = header10[7].toInt() and 0xFF
+    val b8 = header10[8].toInt() and 0xFF
+    val b9 = header10[9].toInt() and 0xFF
+    if ((b6 or b7 or b8 or b9) and 0x80 != 0) return 0L
+    val tagSize = (b6 shl 21) or (b7 shl 14) or (b8 shl 7) or b9
+    val hasFooter = (header10[5].toInt() and 0x10) != 0
+    return 10L + tagSize.toLong() + if (hasFooter) 10L else 0L
+}
+
+internal fun hasMp3ExactSeekHeader(frameWindow: ByteArray): Boolean {
+    fun matchesTag(offset: Int, a: Char, b: Char, c: Char, d: Char): Boolean =
+        offset >= 0 && offset + 4 <= frameWindow.size &&
+            frameWindow[offset] == a.code.toByte() &&
+            frameWindow[offset + 1] == b.code.toByte() &&
+            frameWindow[offset + 2] == c.code.toByte() &&
+            frameWindow[offset + 3] == d.code.toByte()
+
+    fun hasXingWithFrames(offset: Int): Boolean {
+        if (offset + 8 > frameWindow.size) return false
+        if (!matchesTag(offset, 'X', 'i', 'n', 'g') && !matchesTag(offset, 'I', 'n', 'f', 'o')) return false
+        val flags = ((frameWindow[offset + 4].toInt() and 0xFF) shl 24) or
+            ((frameWindow[offset + 5].toInt() and 0xFF) shl 16) or
+            ((frameWindow[offset + 6].toInt() and 0xFF) shl 8) or
+            (frameWindow[offset + 7].toInt() and 0xFF)
+        return (flags and 0x01) != 0
+    }
+
+    var i = 0
+    while (i <= frameWindow.size - 4) {
+        val b0 = frameWindow[i].toInt() and 0xFF
+        val b1 = frameWindow[i + 1].toInt() and 0xFF
+        if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) {
+            val versionBits = (b1 ushr 3) and 0x03
+            val layerBits = (b1 ushr 1) and 0x03
+            val b2 = frameWindow[i + 2].toInt() and 0xFF
+            val bitrateIndex = (b2 ushr 4) and 0x0F
+            val sampleRateIndex = (b2 ushr 2) and 0x03
+            if (versionBits != 1 && layerBits != 0 && bitrateIndex != 0x0F && sampleRateIndex != 0x03) {
+                val channelMode = (frameWindow[i + 3].toInt() ushr 6) and 0x03
+                val sideInfoBytes = when {
+                    versionBits == 3 && channelMode != 3 -> 32
+                    versionBits == 3 -> 17
+                    channelMode != 3 -> 17
+                    else -> 9
+                }
+                val xingOffset = i + 4 + sideInfoBytes
+                if (hasXingWithFrames(xingOffset)) return true
+                val hasCrc = (b1 and 0x01) == 0
+                if (hasCrc && hasXingWithFrames(xingOffset + 2)) return true
+                val vbriOffset = i + 4 + 32
+                if (vbriOffset + 18 <= frameWindow.size && matchesTag(vbriOffset, 'V', 'B', 'R', 'I')) {
+                    return true
+                }
+                return false
+            }
+        }
+        i++
+    }
+    return false
+}
+
+internal fun validateProgressiveDecodedAudio(input: ProgressiveVerificationInput) {
+    if (input.cachedBytes <= 0L) {
+        throw SourceFailure("Источник вернул пустой файл")
+    }
+    if (input.contentLength > 0L && (input.cachedBytes != input.contentLength || !input.resourceComplete)) {
+        throw SourceFailure("Файл загружен не полностью")
+    }
+    if (input.decodedUs <= 0L) {
+        throw SourceFailure("В скачанной записи отсутствует часть аудио")
+    }
+    audioDurationDefect(input.expectedMs, input.decodedUs / 1_000L)?.let {
+        throw DeterministicAudioDefect(it)
+    }
+    if (input.reliability == ProgressiveDurationReliability.EXACT_CONTAINER && input.containerDurationMs > 0L) {
+        val containerUs = input.containerDurationMs * 1_000L
+        if (input.decodedUs < containerUs - 750_000L) {
+            throw SourceFailure("В скачанной записи отсутствует часть аудио")
+        }
+    } else if (input.maxBytesRead != null && input.cachedBytes > 0L) {
+        // Without a reliable container duration (e.g. VBR MP3 without Xing/Info/VBRI and expectedMs == 0),
+        // guard against premature extractor/decoder EOF stopping well short of the cached audio payload.
+        val trailingAllowance = minOf(65_536L, maxOf(4_096L, input.cachedBytes / 10L))
+        val minRequiredRead = (input.cachedBytes - trailingAllowance).coerceAtLeast(1L)
+        if (input.maxBytesRead < minRequiredRead) {
+            throw SourceFailure("В скачанной записи отсутствует часть аудио")
+        }
+    }
+}
 
 private const val HLS_REVISION = "nedotify.offline.hlsRevision"
 private const val HLS_MANIFEST_CONTENT = "nedotify.offline.hlsManifestContent"
 private const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 private const val MAX_HLS_MANIFEST_BYTES = 2 * 1024 * 1024
 private val hlsUriAttribute = Regex("""(?:^|[:,])\s*URI="([^"]+)"""")
+private val hlsKeyMethodAttribute = Regex("""(?:^|,)\s*METHOD=([^,\s]+)""", RegexOption.IGNORE_CASE)
+
+/**
+ * Resolves the SimpleCache key for an existing offline resource, transparently falling back to
+ * legacy YouTube keys that retained the session `id=o-...` query parameter prior to Wave 3 (`[D-10]`).
+ */
+@UnstableApi
+internal fun resolveExistingCacheKey(cache: Cache, prefix: String, url: String): String {
+    val primary = downloadCacheKeyWithPrefix(prefix, url)
+    if (cache.getCachedSpans(primary).isNotEmpty()) return primary
+    val legacyGoogleVideo = prefix + mediaIdentity(url, stripGoogleVideoSessionId = false)
+    if (legacyGoogleVideo != primary && cache.getCachedSpans(legacyGoogleVideo).isNotEmpty()) return legacyGoogleVideo
+    val legacyUnnormalised = prefix + mediaIdentity(url, normaliseSignedPath = false)
+    if (legacyUnnormalised != primary && legacyUnnormalised != legacyGoogleVideo &&
+        cache.getCachedSpans(legacyUnnormalised).isNotEmpty()
+    ) {
+        return legacyUnnormalised
+    }
+    return primary
+}
+
+internal fun validateHlsEncryptionMethods(manifestText: String) {
+    for (rawLine in manifestText.lineSequence()) {
+        val line = rawLine.trim()
+        if (!line.startsWith("#EXT-X-KEY:", ignoreCase = true) &&
+            !line.startsWith("#EXT-X-SESSION-KEY:", ignoreCase = true)
+        ) continue
+        val attributes = line.substringAfter(':')
+        val method = hlsKeyMethodAttribute.find(attributes)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.trim('"')
+            ?.uppercase(Locale.ROOT)
+        if (method == null || method !in setOf("NONE", "AES-128")) {
+            throw DeterministicAudioDefect(streamVerdictMessage(StreamVerdict.DrmProtected))
+        }
+    }
+}
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun canonicalHlsManifest(base: String, manifest: String): String {
@@ -145,12 +323,14 @@ internal fun validateHlsMediaPlaylist(
     playlist: HlsPlaylist,
     originSource: String? = null,
     resolveUrl: (String, String) -> String = { base, ref -> UriUtil.resolveToUri(base, ref).toString() },
+    manifestText: String? = null,
 ): List<HlsResource> {
     val media = playlist as? HlsMediaPlaylist
     if (media == null || !media.hasEndTag) throw DeterministicAudioDefect(streamVerdictMessage(StreamVerdict.Live))
     if (media.segments.isEmpty()) throw DeterministicAudioDefect(streamVerdictMessage(StreamVerdict.Empty))
     if (media.protectionSchemes != null || media.segments.any { it.drmInitData != null })
         throw DeterministicAudioDefect(streamVerdictMessage(StreamVerdict.DrmProtected))
+    if (manifestText != null) validateHlsEncryptionMethods(manifestText)
     if (media.segments.any { it.hasGapTag }) throw DeterministicAudioDefect("В HLS-плейлисте отсутствуют аудиофрагменты")
 
     return buildList {
@@ -308,14 +488,19 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
 
     private fun cacheFactory(id: String, observed: ObservedKeys?, upstream: DataSource.Factory?): CacheDataSource.Factory {
         val prefix = downloadPrefix(id)
+        val offlineRead = upstream == null
         return CacheDataSource.Factory()
             .setCache(cache).setCacheKeyFactory { spec ->
                 val url = spec.uri.toString()
-                downloadCacheKeyWithPrefix(prefix, url).also { observed?.keys?.add(it) }
+                val key = if (offlineRead) resolveExistingCacheKey(cache, prefix, url)
+                else downloadCacheKeyWithPrefix(prefix, url)
+                key.also { observed?.keys?.add(it) }
             }
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(if (upstream != null) CacheDataSource.FLAG_BLOCK_ON_CACHE else 0)
     }
+    internal fun resolveOfflineKey(id: String, url: String): String =
+        resolveExistingCacheKey(cache, downloadPrefix(id), url)
     /** The bytes of one resource of the package. */
     fun cachedBytes(key:String):Long=cache.getCachedBytes(key,0,C.LENGTH_UNSET.toLong())
     fun resourceComplete(key: String, offset: Long = 0, length: Long = C.LENGTH_UNSET.toLong()): Boolean {
@@ -405,7 +590,7 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
         imported: Map<String, String> = emptyMap(),
         originSource: String? = null,
     ): HlsPackage {
-        val resources = validateHlsMediaPlaylist(manifest.playlist, originSource)
+        val resources = validateHlsMediaPlaylist(manifest.playlist, originSource, manifestText = manifest.text)
         val media = manifest.playlist as HlsMediaPlaylist
         // Standalone playback has no master scope for EXT-X-DEFINE IMPORT.
         val definitions = Regex("""(?m)^#EXT-X-DEFINE:IMPORT="([^"]+)"[^\r\n]*""")
@@ -428,6 +613,7 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
             durationUs = media.durationUs,
             shortestSegmentUs = durations.min(),
             medianSegmentUs = hlsMedianSegmentUs(durations),
+            segmentCount = media.segments.size,
         )
     }
 
@@ -483,8 +669,15 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
         )
 
     internal fun removeHlsPackageResources(id: String, pack: HlsPackage) {
-        val keys = linkedSetOf(downloadCacheKey(id, pack.url))
-        pack.resources.forEach { keys += downloadCacheKey(id, it.url) }
+        val prefix = downloadPrefix(id)
+        val keys = linkedSetOf(
+            downloadCacheKeyWithPrefix(prefix, pack.url),
+            prefix + mediaIdentity(pack.url, normaliseSignedPath = false),
+        )
+        pack.resources.forEach {
+            keys += downloadCacheKeyWithPrefix(prefix, it.url)
+            keys += prefix + mediaIdentity(it.url, normaliseSignedPath = false)
+        }
         keys.forEach(cache::removeResource)
     }
 
@@ -517,6 +710,9 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                 // Keep the full logical length for Media3 while reading bounded YouTube ranges.
                 rangeChunkBytes = if (url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor) == "youtube")
                     MediaHttp.YOUTUBE_RANGE_BYTES else null,
+                expectedContentLength = {
+                    ContentMetadata.getContentLength(cache.getContentMetadata(key)).takeIf { it > 0L }
+                },
             ))
         }.build()
         val upstream = OkHttpDataSource.Factory(http)
@@ -524,26 +720,107 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
     }
 
     fun removeProgressive(id:String,url:String) {
-        val key = downloadCacheKey(id, url)
+        val prefix = downloadPrefix(id)
+        val key = downloadCacheKeyWithPrefix(prefix, url)
         cache.removeResource(key)
         clearOfflineRestartMetadata(cache, key)
+        val legacyKeys = linkedSetOf(
+            prefix + mediaIdentity(url, stripGoogleVideoSessionId = false),
+            prefix + mediaIdentity(url, normaliseSignedPath = false),
+        )
+        for (legacyKey in legacyKeys) {
+            if (legacyKey != key) {
+                cache.removeResource(legacyKey)
+                clearOfflineRestartMetadata(cache, legacyKey)
+            }
+        }
+    }
+
+    private fun inspectMp3Reliability(id: String, url: String, cachedLength: Long): ProgressiveDurationReliability {
+        if (cachedLength <= 0L) return ProgressiveDurationReliability.CBR_ESTIMATE_ONLY
+        return try {
+            val uri = url.toUri()
+            val dataSource = factory(id, online = false).createDataSource()
+            fun readRange(offset: Long, maxBytes: Int): ByteArray {
+                if (offset < 0L || offset >= cachedLength || maxBytes <= 0) return ByteArray(0)
+                val toRead = minOf(maxBytes.toLong(), cachedLength - offset).toInt()
+                val spec = DataSpec.Builder().setUri(uri).setPosition(offset).setLength(toRead.toLong()).build()
+                val out = ByteArray(toRead)
+                var read = 0
+                try {
+                    dataSource.open(spec)
+                    while (read < toRead) {
+                        val n = dataSource.read(out, read, toRead - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                } finally {
+                    dataSource.close()
+                }
+                return if (read == out.size) out else out.copyOf(read)
+            }
+            val head = readRange(0L, 10)
+            val audioOffset = id3v2AudioStartOffset(head)
+            val frameWindow = readRange(audioOffset, 8192)
+            if (hasMp3ExactSeekHeader(frameWindow)) ProgressiveDurationReliability.EXACT_CONTAINER
+            else ProgressiveDurationReliability.CBR_ESTIMATE_ONLY
+        } catch (_: IOException) {
+            ProgressiveDurationReliability.CBR_ESTIMATE_ONLY
+        }
+    }
+
+    private fun trackingDataSourceFactory(
+        delegate: DataSource.Factory,
+        maxReadPosition: AtomicLong,
+    ): DataSource.Factory = DataSource.Factory {
+        val wrapped = delegate.createDataSource()
+        object : DataSource by wrapped {
+            private var cursor = 0L
+
+            override fun open(dataSpec: DataSpec): Long {
+                cursor = dataSpec.position.coerceAtLeast(0L)
+                return wrapped.open(dataSpec)
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val count = wrapped.read(buffer, offset, length)
+                if (count > 0) {
+                    cursor += count
+                    maxReadPosition.accumulateAndGet(cursor, ::maxOf)
+                }
+                return count
+            }
+        }
     }
 
     internal suspend fun verifyAudio(id: String, url: String, mime: String, expectedMs: Long, hls: HlsPackage? = null) {
         val item = MediaItem.Builder().setUri(url).setMimeType(mime.ifBlank { null }).build()
-        val source = DefaultMediaSourceFactory(factory(id, online = false))
+        val offlineFactory = factory(id, online = false)
+        val source = DefaultMediaSourceFactory(offlineFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
         try {
             if (hls != null) {
                 audioDurationDefect(expectedMs, hls.durationUs / 1000)?.let { throw DeterministicAudioDefect(it) }
                 val decodeBudget = (hls.durationUs / 1000L / 4L).coerceIn(180_000L, 900_000L)
-                withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
-                    val toleranceUs = hlsToleranceUs(hls.medianSegmentUs)
-                    verifyDecodedAudio(context, item, source, hls.durationUs, toleranceUs)
+                val toleranceUs = hlsToleranceUs(hls.medianSegmentUs, hls.segmentCount, hls.durationUs)
+                val decodedUs = withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
+                    verifyDecodedAudio(context, item, source)
                 }
+                validateHlsDecodedAudio(expectedMs, hls.durationUs, decodedUs, toleranceUs)
                 return
             }
-            val (durationMs, checkAacSamples) = withinBudget(15_000, "Проверка скачанного аудио не завершилась") {
+            val key = downloadCacheKey(id, url)
+            val (cachedLength, contentLength, isComplete) = withContext(Dispatchers.IO) {
+                val cached = cachedBytes(key)
+                val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+                val complete = length <= 0L || resourceComplete(key)
+                Triple(cached, length, complete)
+            }
+            if (cachedLength <= 0L) throw SourceFailure("Источник вернул пустой файл")
+            if (contentLength > 0L && (cachedLength != contentLength || !isComplete)) {
+                throw SourceFailure("Файл загружен не полностью")
+            }
+            val (durationMs, checkAacSamples, isMp3) = withinBudget(15_000, "Проверка скачанного аудио не завершилась") {
                 MetadataRetriever.Builder(context, item).setMediaSourceFactory(source).build().use { retriever ->
                     val trackGroups = retriever.retrieveTrackGroups().awaitResult()
                     val audio = (0 until trackGroups.length).map(trackGroups::get).filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -556,21 +833,48 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
                                     format.containerMimeType in setOf(MimeTypes.AUDIO_MP4, MimeTypes.VIDEO_MP4))
                         }
                     }
+                    val mp3Track = mime.equals(MimeTypes.AUDIO_MPEG, ignoreCase = true) || audio.any { group ->
+                        (0 until group.length).any { index ->
+                            group.getFormat(index).sampleMimeType == MimeTypes.AUDIO_MPEG
+                        }
+                    }
                     val timeline = retriever.retrieveTimeline().awaitResult()
                     val duration = if (timeline.isEmpty) C.TIME_UNSET else timeline.getWindow(0, Timeline.Window()).durationMs
-                    audioDurationDefect(expectedMs, duration)?.let { throw DeterministicAudioDefect(it) }
-                    duration to checkAac
+                    Triple(duration, checkAac, mp3Track)
                 }
             }
-            val decodeBudget = (durationMs / 4).coerceIn(180_000L, 600_000L)
-            withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
+            val reliability = if (isMp3) {
+                withContext(Dispatchers.IO) { inspectMp3Reliability(id, url, cachedLength) }
+            } else {
+                ProgressiveDurationReliability.EXACT_CONTAINER
+            }
+            if (reliability == ProgressiveDurationReliability.EXACT_CONTAINER && durationMs > 0L) {
+                audioDurationDefect(expectedMs, durationMs)?.let { throw DeterministicAudioDefect(it) }
+            }
+            val budgetBaseMs = maxOf(expectedMs, if (durationMs > 0L) durationMs else 0L)
+            val decodeBudget = (budgetBaseMs / 4L).coerceIn(180_000L, 600_000L)
+            val maxReadPosition = AtomicLong(0L)
+            val trackingSource = DefaultMediaSourceFactory(trackingDataSourceFactory(offlineFactory, maxReadPosition))
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+            val decodedUs = withinBudget(decodeBudget, "Проверка скачанного аудио не завершилась") {
                 if (checkAacSamples) {
                     val uri = url.toUri()
-                    val length = cachedBytes(downloadCacheKey(id, url))
-                    verifyAacSamples(uri, length, factory(id, online = false).createDataSource())
+                    verifyAacSamples(uri, cachedLength, offlineFactory.createDataSource())
                 }
-                verifyDecodedAudio(context, item, source, durationMs * 1_000, 750_000L)
+                verifyDecodedAudio(context, item, trackingSource)
             }
+            validateProgressiveDecodedAudio(
+                ProgressiveVerificationInput(
+                    expectedMs = expectedMs,
+                    containerDurationMs = durationMs,
+                    decodedUs = decodedUs,
+                    reliability = reliability,
+                    cachedBytes = cachedLength,
+                    contentLength = contentLength,
+                    resourceComplete = isComplete,
+                    maxBytesRead = maxReadPosition.get(),
+                )
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -597,88 +901,20 @@ class DownloadStorage(private val context:Context,private val network:MusicNetwo
         return total
     }
 
-    private fun verifiedRangeBytesOnDisk(key: String, offset: Long, requiredEnd: Long): Long? {
-        if (requiredEnd <= offset) return null
-        val spans = cache.getCachedSpans(key)
-        if (spans.isEmpty()) return null
-        val covering = spans.filter { span ->
-            val spanEnd = if (span.length > Long.MAX_VALUE - span.position) Long.MAX_VALUE else span.position + span.length
-            span.length > 0 && span.position < requiredEnd && spanEnd > offset
-        }.sortedBy { it.position }
-        if (covering.isEmpty()) return null
-        var covered = offset
-        var totalOnDisk = 0L
-        for (span in covering) {
-            val file = span.file ?: return null
-            if (!file.isFile || file.length() < span.length) return null
-            if (span.position > covered) return null
-            val spanEnd = if (span.length > Long.MAX_VALUE - span.position) Long.MAX_VALUE else span.position + span.length
-            if (spanEnd > covered) covered = spanEnd
-            totalOnDisk += span.length
-        }
-        return if (covered >= requiredEnd) totalOnDisk else null
-    }
-
-    private fun resourceCompleteOnDisk(key: String, offset: Long = 0, length: Long = C.LENGTH_UNSET.toLong()): Boolean {
-        if (!resourceComplete(key, offset, length)) return false
-        val required = if (length != C.LENGTH_UNSET.toLong()) length
-            else ContentMetadata.getContentLength(cache.getContentMetadata(key)) - offset
-        if (required <= 0L || offset > Long.MAX_VALUE - required) return false
-        return verifiedRangeBytesOnDisk(key, offset, offset + required) != null
-    }
-
-    private fun totalVerifiedBytesOnDisk(keys: Set<String>): Long? {
-        var total = 0L
-        for (key in keys) {
-            val spans = cache.getCachedSpans(key)
-            if (spans.isEmpty()) return null
-            for (span in spans) {
-                val file = span.file ?: return null
-                if (!file.isFile || file.length() < span.length) return null
-                total += span.length
-            }
-        }
-        return total
-    }
-
-    internal fun isCompletePackageIntact(record: OfflineDownload): Boolean {
-        if (record.state != "complete" || record.uri.isBlank() || record.bytes <= 0L) return false
-        return try {
-            if (record.mimeType.equals(HLS_MANIFEST_MIME, ignoreCase = true)) {
-                val manifestKey = downloadCacheKey(record.trackId, record.uri)
-                if (!resourceCompleteOnDisk(manifestKey)) return false
-                val manifestLength = ContentMetadata.getContentLength(cache.getContentMetadata(manifestKey))
-                if (manifestLength !in 1..MAX_HLS_MANIFEST_BYTES.toLong()) return false
+    internal fun isCompletePackageIntact(record: OfflineDownload): Boolean =
+        isCompletePackageIntactInCache(
+            cache = cache,
+            record = record,
+            readManifestBytes = { manifestLength ->
                 val spec = DataSpec.Builder().setUri(record.uri.toUri()).setLength(manifestLength).build()
-                val manifestBytes = DataSourceInputStream(factory(record.trackId, online = false).createDataSource(), spec).use { input ->
+                DataSourceInputStream(factory(record.trackId, online = false).createDataSource(), spec).use { input ->
                     ByteArray(manifestLength.toInt()).also { DataInputStream(input).readFully(it) }
                 }
-                val playlist = HlsPlaylistParser().parse(record.uri.toUri(), manifestBytes.inputStream())
-                val resources = validateHlsMediaPlaylist(playlist)
-                val allKeys = linkedSetOf(manifestKey)
-                for (resource in resources) {
-                    val resKey = downloadCacheKey(record.trackId, resource.url)
-                    if (!resourceCompleteOnDisk(resKey, resource.offset, resource.length)) return false
-                    allKeys += resKey
-                }
-                val diskBytes = totalVerifiedBytesOnDisk(allKeys) ?: return false
-                diskBytes >= record.bytes
-            } else {
-                val key = downloadCacheKey(record.trackId, record.uri)
-                if (!resourceCompleteOnDisk(key)) return false
-                val diskBytes = totalVerifiedBytesOnDisk(setOf(key)) ?: return false
-                diskBytes >= record.bytes
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: IOException) {
-            false
-        } catch (_: androidx.media3.common.ParserException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        }
-    }
+            },
+            parsePlaylist = { uri, bytes ->
+                HlsPlaylistParser().parse(uri.toUri(), bytes.inputStream())
+            },
+        )
 
     fun remove(id:String) {keys(id).forEach(cache::removeResource)}
 
@@ -721,3 +957,112 @@ suspend fun awaitDownload(downloader:Downloader,progress:Downloader.ProgressList
 }
 
 data class OfflineAsset(val id:String,val uri:String,val mime:String,val generation:String)
+
+@UnstableApi
+private fun verifiedRangeBytesOnDisk(cache: Cache, key: String, offset: Long, requiredEnd: Long): Long? {
+    if (requiredEnd <= offset) return null
+    val spans = cache.getCachedSpans(key)
+    if (spans.isEmpty()) return null
+    val covering = spans.filter { span ->
+        val spanEnd = if (span.length > Long.MAX_VALUE - span.position) Long.MAX_VALUE else span.position + span.length
+        span.length > 0 && span.position < requiredEnd && spanEnd > offset
+    }.sortedBy { it.position }
+    if (covering.isEmpty()) return null
+    var covered = offset
+    var totalOnDisk = 0L
+    for (span in covering) {
+        val file = span.file ?: return null
+        if (!file.isFile || file.length() < span.length) return null
+        if (span.position > covered) return null
+        val spanEnd = if (span.length > Long.MAX_VALUE - span.position) Long.MAX_VALUE else span.position + span.length
+        if (spanEnd > covered) covered = spanEnd
+        totalOnDisk += span.length
+    }
+    return if (covered >= requiredEnd) totalOnDisk else null
+}
+
+@UnstableApi
+private fun resourceCompleteOnDisk(
+    cache: Cache,
+    key: String,
+    offset: Long = 0,
+    length: Long = C.LENGTH_UNSET.toLong(),
+): Boolean {
+    val required = if (length != C.LENGTH_UNSET.toLong()) length
+        else ContentMetadata.getContentLength(cache.getContentMetadata(key)) - offset
+    if (required <= 0L || offset > Long.MAX_VALUE - required) return false
+    if (!cache.isCached(key, offset, required)) return false
+    return verifiedRangeBytesOnDisk(cache, key, offset, offset + required) != null
+}
+
+@UnstableApi
+private fun totalVerifiedBytesOnDisk(cache: Cache, keys: Set<String>): Long? {
+    var total = 0L
+    for (key in keys) {
+        val spans = cache.getCachedSpans(key)
+        if (spans.isEmpty()) return null
+        for (span in spans) {
+            val file = span.file ?: return null
+            if (!file.isFile || file.length() < span.length) return null
+            total += span.length
+        }
+    }
+    return total
+}
+
+/**
+ * Verifies that every canonical resource of a completed offline package is intact on disk.
+ *
+ * Pre-Wave-2 downloads could record an inflated `record.bytes` containing extra keys from
+ * `observed.keys`, so once every canonical resource has passed full cached-range and disk-span
+ * verification we only require `diskBytes > 0L` instead of failing on `diskBytes < record.bytes`.
+ */
+@UnstableApi
+internal fun isCompletePackageIntactInCache(
+    cache: Cache,
+    record: OfflineDownload,
+    readManifestBytes: (manifestLength: Long) -> ByteArray?,
+    parsePlaylist: (uri: String, bytes: ByteArray) -> HlsPlaylist,
+    resolveUrl: (String, String) -> String = { base, ref -> UriUtil.resolveToUri(base, ref).toString() },
+): Boolean {
+    if (record.state != "complete" || record.uri.isBlank() || record.bytes <= 0L) return false
+    return try {
+        if (record.mimeType.equals(HLS_MANIFEST_MIME, ignoreCase = true)) {
+            val prefix = downloadPrefix(record.trackId)
+            val manifestKey = resolveExistingCacheKey(cache, prefix, record.uri)
+            if (!resourceCompleteOnDisk(cache, manifestKey)) return false
+            val manifestLength = ContentMetadata.getContentLength(cache.getContentMetadata(manifestKey))
+            if (manifestLength !in 1..MAX_HLS_MANIFEST_BYTES.toLong()) return false
+            val manifestBytes = readManifestBytes(manifestLength) ?: return false
+            val playlist = parsePlaylist(record.uri, manifestBytes)
+            val resources = validateHlsMediaPlaylist(
+                playlist = playlist,
+                resolveUrl = resolveUrl,
+                manifestText = manifestBytes.decodeToString(),
+            )
+            val allKeys = linkedSetOf(manifestKey)
+            for (resource in resources) {
+                val resKey = resolveExistingCacheKey(cache, prefix, resource.url)
+                if (!resourceCompleteOnDisk(cache, resKey, resource.offset, resource.length)) return false
+                allKeys += resKey
+            }
+            val diskBytes = totalVerifiedBytesOnDisk(cache, allKeys) ?: return false
+            diskBytes > 0L
+        } else {
+            val key = resolveExistingCacheKey(cache, downloadPrefix(record.trackId), record.uri)
+            if (!resourceCompleteOnDisk(cache, key)) return false
+            val diskBytes = totalVerifiedBytesOnDisk(cache, setOf(key)) ?: return false
+            diskBytes > 0L
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: IOException) {
+        false
+    } catch (_: androidx.media3.common.ParserException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: DeterministicAudioDefect) {
+        false
+    }
+}

@@ -26,14 +26,27 @@ internal object BrandedMotion {
     fun <T> dialog(reduced: Boolean): FiniteAnimationSpec<T> = spec(DesignTokens.MotionBranded.dialog, reduced)
     fun <T> state(reduced: Boolean): FiniteAnimationSpec<T> = spec(DesignTokens.MotionBranded.state, reduced)
     fun <T> screen(reduced: Boolean): FiniteAnimationSpec<T> = spec(DesignTokens.MotionBranded.screen, reduced)
+    fun <T> palette(reduced: Boolean): FiniteAnimationSpec<T> = spec(DesignTokens.MotionBranded.palette, reduced)
 
     /** Runner/thumb physics: damped, no overshoot - the kit never bounces. */
     fun <T> runner(): SpringSpec<T> = spring(dampingRatio = .9f, stiffness = 400f)
     fun <T> select(): SpringSpec<T> = spring(dampingRatio = .9f, stiffness = 500f)
+    fun <T> damped(): SpringSpec<T> = spring(dampingRatio = .88f, stiffness = 420f)
+    /** Slight expressive overshoot reserved for celebratory micro-interactions such as FavoriteButton. */
+    fun <T> expressive(): SpringSpec<T> = spring(dampingRatio = .52f, stiffness = 440f)
 
     /** Press feedback magnitudes from the Interaction token group. */
     val PressScale = DesignTokens.Interaction.pressedScale / 100f
     val PressTintAlpha = DesignTokens.Interaction.pressedTint / 100f
+
+    const val CoverCrossfade = DesignTokens.MotionBranded.state
+    const val PlayerOpen = 380
+    const val PlayerClose = 300
+    const val PlayerEnterFade = 280
+    const val PlayerExitFade = 200
+    /** Deliberately slow atmospheric transitions for full-screen player backdrops. */
+    const val Atmospheric = 650
+    const val MeshEnergy = 750
 
     // Indeterminate loops are derived from tokens rather than raw milliseconds.
     val IndeterminateLoop = DesignTokens.MotionBranded.palette * 4

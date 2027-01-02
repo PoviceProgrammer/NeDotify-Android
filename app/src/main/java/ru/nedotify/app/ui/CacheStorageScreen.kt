@@ -17,6 +17,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -44,7 +46,9 @@ import ru.nedotify.app.data.CacheCategoryStats
 import ru.nedotify.app.data.CacheStorageSnapshot
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.SettingsViewModel
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.controls.BrandedIconButton
+import ru.nedotify.app.ui.style.controls.BrandedSpinner
 import ru.nedotify.app.ui.tokens.DesignTokens
 import java.util.Locale
 
@@ -201,10 +205,10 @@ internal fun CacheStorageContent(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         if (snapshot.clearing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
+                            BrandedSpinner(
+                                size = 18.dp,
                                 color = buttonInk,
+                                strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
@@ -319,9 +323,9 @@ private fun CacheOverviewCard(
     val usedBytes = snapshot.totalBytes
     val freeLimitBytes = (limitBytes - usedBytes).coerceAtLeast(0L)
     val usedPercent = if (limitBytes > 0L) (usedBytes.toDouble() / limitBytes.toDouble() * 100.0).coerceIn(0.0, 100.0) else 0.0
-    val animatedFill by animateFloatAsState(
+    val animatedFill = animateFloatAsState(
         targetValue = if (snapshot.loading) 0f else 1f,
-        animationSpec = if (reduced) snap() else tween(520, easing = LiquidEase),
+        animationSpec = BrandedMotion.palette(reduced),
         label = "cache-donut-fill",
     )
 
@@ -354,11 +358,12 @@ private fun CacheOverviewCard(
                     val sum = nonZero.sumOf { it.bytes }.coerceAtLeast(1L)
                     if (nonZero.isNotEmpty()) {
                         val gapDegrees = if (nonZero.size > 1) 7f else 0f
-                        val availableSweep = (360f - gapDegrees * nonZero.size).coerceAtLeast(60f) * animatedFill
+                        val fill = animatedFill.value
+                        val availableSweep = (360f - gapDegrees * nonZero.size).coerceAtLeast(60f) * fill
                         var startAngle = -90f
                         nonZero.forEach { item ->
                             val rawSweep = (item.bytes.toFloat() / sum.toFloat()) * availableSweep
-                            val sweep = rawSweep.coerceAtLeast(if (animatedFill > 0.1f) 6f else 0f)
+                            val sweep = rawSweep.coerceAtLeast(if (fill > 0.1f) 6f else 0f)
                             drawArc(
                                 color = segmentColors[item.category] ?: colors.primary,
                                 startAngle = startAngle,
@@ -478,7 +483,7 @@ private fun CacheCategoryRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
-    val animatedShare by animateFloatAsState(
+    val animatedShare = animateFloatAsState(
         targetValue = barFraction,
         animationSpec = if (reduced) snap() else tween(360, easing = LiquidEase),
         label = "cache-bar",
@@ -553,18 +558,19 @@ private fun CacheCategoryRow(
                     .fillMaxWidth()
                     .height(3.5.dp)
                     .clip(CircleShape)
-                    .background(colors.surfaceContainerHigh),
-            ) {
-                if (animatedShare > 0f) {
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(animatedShare.coerceAtLeast(0.025f))
-                            .clip(CircleShape)
-                            .background(barColor),
-                    )
-                }
-            }
+                    .background(colors.surfaceContainerHigh)
+                    .drawBehind {
+                        val share = animatedShare.value
+                        if (share > 0f) {
+                            val w = size.width * share.coerceAtLeast(0.025f)
+                            drawRoundRect(
+                                color = barColor,
+                                size = Size(w, size.height),
+                                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                            )
+                        }
+                    },
+            )
         }
     }
 }

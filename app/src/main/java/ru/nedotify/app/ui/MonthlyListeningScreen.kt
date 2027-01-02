@@ -1,11 +1,13 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -32,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import ru.nedotify.app.data.MonthlyListeningReport
 import ru.nedotify.app.ui.state.ProfileViewModel
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.controls.BrandedButton
 import ru.nedotify.app.ui.style.controls.BrandedLinearProgress
 import ru.nedotify.app.ui.style.controls.BrandedOutlinedButton
@@ -152,8 +155,12 @@ private fun MonthlyRecapPages(report: MonthlyListeningReport, modifier: Modifier
             state = pager,
             modifier = Modifier.fillMaxWidth().weight(1f).testTag("monthly-recap-pages"),
             key = { sections[it] },
-            userScrollEnabled = !reduced,
+            userScrollEnabled = true,
             verticalAlignment = Alignment.Top,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pager,
+                snapAnimationSpec = if (reduced) snap() else BrandedMotion.runner(),
+            ),
         ) { index ->
             val section = sections[index]
             val motion = if (reduced) Modifier else Modifier.graphicsLayer {

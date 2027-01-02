@@ -18,6 +18,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -50,6 +53,7 @@ import ru.nedotify.app.data.YourSoundArtist
 import ru.nedotify.app.ui.state.PlaybackConnection
 import ru.nedotify.app.ui.state.ProfileViewModel
 import ru.nedotify.app.ui.state.YourSoundUiState
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.controls.BrandedLinearProgress
 import ru.nedotify.app.ui.style.controls.LocalTopNotifications
 
@@ -504,7 +508,7 @@ private fun TopArtistRow(
 ) {
     val reduced = LocalReduceMotion.current
     val targetFraction = (artist.sharePercent / 100f).coerceIn(0.04f, 1f)
-    val animatedFraction by animateFloatAsState(
+    val animatedFraction = animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = if (reduced) snap() else tween(420, easing = LiquidEase),
         label = "top-artist-bar",
@@ -537,16 +541,18 @@ private fun TopArtistRow(
                     .fillMaxWidth()
                     .height(5.dp)
                     .clip(CircleShape)
-                    .background(SoundTrackBg),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(animatedFraction)
-                        .clip(CircleShape)
-                        .background(SoundTextPrimary),
-                )
-            }
+                    .background(SoundTrackBg)
+                    .drawBehind {
+                        val w = size.width * animatedFraction.value
+                        if (w > 0f) {
+                            drawRoundRect(
+                                color = SoundTextPrimary,
+                                size = Size(w, size.height),
+                                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                            )
+                        }
+                    },
+            )
         }
         Text(
             "${artist.sharePercent}%",
@@ -817,12 +823,12 @@ private fun FrequencyPillBar(
             val reduced = LocalReduceMotion.current
             val containerColor by animateColorAsState(
                 targetValue = if (isActive) SoundTextPrimary else SoundControl,
-                animationSpec = if (reduced) snap() else tween(160),
+                animationSpec = BrandedMotion.switch(reduced),
                 label = "freq-bg",
             )
             val contentColor by animateColorAsState(
                 targetValue = if (isActive) SoundBg else SoundTextMuted,
-                animationSpec = if (reduced) snap() else tween(160),
+                animationSpec = BrandedMotion.switch(reduced),
                 label = "freq-fg",
             )
             Row(
@@ -1024,7 +1030,7 @@ private fun SoundArtworkImage(
         model?.let {
             ImageRequest.Builder(context)
                 .data(it)
-                .crossfade(if (reduced) 0 else 150)
+                .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
                 .size(384, 384)
                 .build()
         }

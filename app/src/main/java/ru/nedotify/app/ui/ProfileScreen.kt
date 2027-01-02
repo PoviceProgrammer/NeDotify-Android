@@ -53,7 +53,7 @@ internal fun ListeningStatsScreen(
         item(key = "annual-listening") {
             ProfileShortcut("Итоги года", "Ваши треки, исполнители и время прослушивания", AppIcons.Headphones, onAnnual)
         }
-        item {
+        item(key = "profile-periods") {
             Row(Modifier.padding(top=10.dp).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 ReportPeriod.entries.forEach {value->BrandedChip(period==value,{model.selectReportPeriod(value)},label={Text(reportPeriodLabel(value))})}
             }
@@ -122,7 +122,7 @@ internal fun ListeningStatsScreen(
                 }
             }
         }
-        item {
+        item(key = "profile-shortcuts") {
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 LiquidSectionHeading("Быстрый доступ")
                 ProfileShortcut("Любимые треки","$favoriteCount треков",AppIcons.Favorite){onLibrary("favorites")}
@@ -144,7 +144,7 @@ internal fun ListeningStatsScreen(
                     }
                 }
             }
-            if(report.history.size>historyLimit)item {BrandedOutlinedButton({historyLimit+=20},Modifier.fillMaxWidth()){Text("Показать ещё")}}
+            if(report.history.size>historyLimit)item(key = "profile-history-more") {BrandedOutlinedButton({historyLimit+=20},Modifier.fillMaxWidth()){Text("Показать ещё")}}
         }
     }
 }

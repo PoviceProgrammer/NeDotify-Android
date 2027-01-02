@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -40,8 +40,8 @@ import ru.nedotify.app.ui.AnimatedIcon
 import ru.nedotify.app.ui.TransferCaption
 import ru.nedotify.app.ui.TransferPhase
 import ru.nedotify.app.ui.AppIcons
-import ru.nedotify.app.ui.LiquidEase
 import ru.nedotify.app.ui.LocalReduceMotion
+import ru.nedotify.app.ui.style.BrandedMotion
 
 /** Moves the single notification surface to the frontmost NeDotify dialog. */
 internal class TopNotificationLayer(val queue: SnackbarHostState) {
@@ -85,13 +85,13 @@ internal fun TopNotificationHost(modifier: Modifier = Modifier) {
         contentKey = { item -> item?.let { it.data ?: it.transferPhase } },
         transitionSpec = {
             val enter = if (reduced) EnterTransition.None else
-                fadeIn(tween(180)) + slideInVertically(tween(300, easing = LiquidEase)) { -it / 2 } +
-                    scaleIn(tween(300, easing = LiquidEase), initialScale = .76f, transformOrigin = origin)
+                fadeIn(BrandedMotion.state(false)) + slideInVertically(BrandedMotion.screen(false)) { -it / 2 } +
+                    scaleIn(BrandedMotion.screen(false), initialScale = .76f, transformOrigin = origin)
             val exit = if (reduced) ExitTransition.None else
-                fadeOut(tween(150)) + slideOutVertically(tween(190, easing = LiquidEase)) { -it / 2 } +
-                    scaleOut(tween(190, easing = LiquidEase), targetScale = .82f, transformOrigin = origin)
+                fadeOut(BrandedMotion.menu(false)) + slideOutVertically(BrandedMotion.state(false)) { -it / 2 } +
+                    scaleOut(BrandedMotion.state(false), targetScale = .82f, transformOrigin = origin)
             (enter togetherWith exit).using(SizeTransform(clip = false) { _, _ ->
-                tween(if (reduced) 0 else 230, easing = LiquidEase)
+                if (reduced) snap() else BrandedMotion.screen(false)
             })
         },
         label = "top-notification",

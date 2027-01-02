@@ -8,7 +8,8 @@ import org.json.JSONObject
 import kotlin.coroutines.coroutineContext
 
 data class CatalogTrack(val provider:String,val id:String,val title:String,val artists:List<String>,
-    val album:String="",val durationMs:Long=0,val coverUrl:String="",val pageUrl:String="", val isrc:String?=null, val mbid:String?=null) {
+    val album:String="",val durationMs:Long=0,val coverUrl:String="",val pageUrl:String="", val isrc:String?=null, val mbid:String?=null,
+    val availability: TrackAvailability? = null) {
     val key:String get()="$provider:$id"
     val artist:String get()=CatalogParsers.text(artists.joinToString(", "),2048)
 }
@@ -18,6 +19,7 @@ data class CatalogCollection<T>(
     val items: List<T>,
     val truncated: Boolean = false,
     val totalCount: Int? = null,
+    val omittedCount: Int = 0,
 )
 
 object CatalogParsers {
@@ -49,15 +51,18 @@ object CatalogParsers {
     }
     internal fun isUnsupportedYandexEntity(item: JSONObject): Boolean {
         if (item.optText("type", "music") in setOf("podcast-episode", "podcast")) return true
+        if (item.optText("error").isNotBlank()) return true
         val rawTitle = text(item.optText("title"), 500)
+        if (rawTitle.isBlank() && item.has("available") && !item.optBoolean("available", true)) return true
         val artists = item.optJSONArray("artists")?.objects().orEmpty()
             .map { text(it.optText("name"), 300) }
             .filter { it.isNotBlank() }
-        return rawTitle.isNotBlank() && artists.isEmpty()
+        if (artists.isNotEmpty()) return false
+        return rawTitle.isNotBlank() || item.optText("id").isNotBlank()
     }
     internal fun text(raw:String,limit:Int):String = CommonSourceUtils.sanitizeText(raw, limit)
     fun spotifyTrack(item:JSONObject):CatalogTrack? {
-        if(item.optBoolean("is_local") || !item.optBoolean("is_playable", true) || item.optText("type","track")!="track")return null
+        if(item.optBoolean("is_local") || item.optText("type","track")!="track")return null
         val id=item.optText("id").takeIf {it.matches(Regex("[A-Za-z0-9]{22}"))}?:return null
         val title=text(item.optText("name"),500).takeIf {it.isNotBlank()}?:return null
         val artists=item.optJSONArray("artists")?.objects().orEmpty().map {text(it.optText("name"),300)}.filter {it.isNotBlank()}.take(20)
@@ -83,8 +88,9 @@ object CatalogParsers {
         val artists=item.optJSONArray("artists")?.objects().orEmpty().map {text(it.optText("name"),300)}.filter {it.isNotBlank()}.take(20)
         if(artists.isEmpty())return null
         val album=item.optJSONArray("albums")?.optJSONObject(0)
+        val available = if (item.has("available") && !item.optBoolean("available", true)) TrackAvailability.UNAVAILABLE else null
         return CatalogTrack("yandex",id,title,artists,text(album?.optText("title").orEmpty(),500),item.optLong("durationMs").coerceIn(0,86_400_000),
-            yandexCover(item.optText("coverUri")),"https://music.yandex.ru/track/$id")
+            yandexCover(item.optText("coverUri")),"https://music.yandex.ru/track/$id", availability = available)
     }
     fun yandexPlaylist(item:JSONObject,defaultUid:String):CatalogPlaylist? {
         val kind=item.optText("kind").takeIf {it.matches(Regex("[0-9]{1,24}"))}?:return null
@@ -215,7 +221,7 @@ class YandexCatalog(private val connections:ProviderConnections) {
         probeDuration: suspend (String) -> Long?,
     ): ResolvedStream {
         // The public download-info document and the CDN never receive OAuth headers.
-        val document = connections.network.text(okhttp3.Request.Builder().url(variant.url).build(), 64 * 1024)
+        val document = YandexDownloadInfo.fetchDownloadInfoXml(connections.network, variant.url)
         val url = YandexDownloadInfo.directLink(document)
         val expiresAt = System.currentTimeMillis() + 45_000L
         val actualDurationMs = probeDuration(url)
@@ -254,10 +260,14 @@ class YandexCatalog(private val connections:ProviderConnections) {
     }
     internal suspend fun playlistLinkPreview(path: String, onExtracted: (Int) -> Unit): ParsedPlaylistPreview = withContext(Dispatchers.IO) {
         val (result, tracks) = readPlaylist(path, onExtracted = onExtracted, allowPartial = false)
-        playlistPreview("yandex", result.optText("title").ifBlank { "Плейлист Яндекс Музыки" }, tracks.items,
+        val preview = playlistPreview("yandex", result.optText("title").ifBlank { "Плейлист Яндекс Музыки" }, tracks.items,
             result.optInt("trackCount").takeIf { it > 0 },
             coverUrl = CatalogParsers.yandexCover(result.optJSONObject("cover")?.optText("uri").orEmpty()),
             author = result.optJSONObject("owner")?.optText("name").orEmpty())
+        if (tracks.omittedCount <= 0) return@withContext preview
+        val omittedNotice = "Часть треков (${tracks.omittedCount}) удалена или недоступна в Яндекс Музыке и была пропущена."
+        val warning = listOfNotNull(preview.warning?.takeIf(String::isNotBlank), omittedNotice).joinToString(" ")
+        preview.copy(warning = warning)
     }
     private suspend fun readPlaylist(
         path: String,
@@ -292,11 +302,12 @@ class YandexCatalog(private val connections:ProviderConnections) {
         val fetched=fetchTracksDetailed(missing,generation) { onExtracted(existing.size + it) }
         val resolved=existing + fetched.tracks.associateBy {it.id}
         val accountedIds=resolved.keys + unsupportedEmbeddedIds + fetched.rawIds
-        if(ids.any {it !in accountedIds})throw SourceFailure("Яндекс Музыка не вернула данные всех треков плейлиста")
+        val omittedCount=ids.count { it !in accountedIds }
         return result to CatalogCollection(
             items = ids.mapNotNull(resolved::get),
             truncated = truncated,
             totalCount = declaredCount.takeIf { it > 0 } ?: rows.size,
+            omittedCount = omittedCount,
         )
     }
     suspend fun likedTracks():List<CatalogTrack> = likedTracksCollection(allowPartial = false).items
@@ -306,9 +317,14 @@ class YandexCatalog(private val connections:ProviderConnections) {
         val root=connections.get("yandex","users/$uid/likes/tracks",expectedGeneration=generation).optJSONObject("result")?.optJSONObject("library")?:throw SourceFailure("Яндекс Музыка не вернула избранное")
         val idResult=CatalogParsers.completeIdsResult(root,"избранное",allowPartial)
         val fetched=fetchTracksDetailed(idResult.items,generation)
-        if(idResult.items.any {it !in fetched.rawIds})throw SourceFailure("Яндекс Музыка не вернула данные всех любимых треков. Повторите позже")
+        val omittedCount=idResult.items.count { it !in fetched.rawIds }
         val byId=fetched.tracks.associateBy {it.id}
-        return@withContext CatalogCollection(idResult.items.mapNotNull(byId::get), idResult.truncated, idResult.totalCount)
+        return@withContext CatalogCollection(
+            items = idResult.items.mapNotNull(byId::get),
+            truncated = idResult.truncated,
+            totalCount = idResult.totalCount,
+            omittedCount = omittedCount,
+        )
     }
     private suspend fun fetchTracksDetailed(
         ids: List<String>,
@@ -321,11 +337,21 @@ class YandexCatalog(private val connections:ProviderConnections) {
             coroutineContext.ensureActive()
             val rows = connections.postYandex("tracks", mapOf("track-ids" to batch.joinToString(","), "with-positions" to "false"), generation)
                 .optJSONArray("result") ?: throw SourceFailure("Яндекс Музыка не вернула данные треков")
+            for (index in 0 until rows.length()) {
+                if (!rows.isNull(index) && rows.optJSONObject(index) == null) {
+                    throw SourceFailure("Яндекс Музыка вернула некорректные данные треков")
+                }
+            }
             val objects = rows.objects()
+            val batchRawIds = mutableSetOf<String>()
             objects.forEach { row ->
                 val rawId = row.optText("id")
-                if (rawId.matches(Regex("[0-9]{1,24}"))) rawIds += rawId
+                if (rawId.matches(Regex("[0-9]{1,24}"))) batchRawIds += rawId
             }
+            if (objects.isNotEmpty() && batchRawIds.isEmpty()) {
+                throw SourceFailure("Яндекс Музыка вернула некорректные данные треков")
+            }
+            rawIds += batchRawIds
             output += objects.mapNotNull(CatalogParsers::yandexTrack)
             onExtracted(output.size)
         }

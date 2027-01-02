@@ -15,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ru.nedotify.app.ui.LocalAnimatedPalette
 import ru.nedotify.app.ui.LocalReduceMotion
 import ru.nedotify.app.ui.tokens.DesignTokens
 import ru.nedotify.app.ui.style.BrandedMotion
@@ -50,12 +52,13 @@ private fun BrandedShell(
     background: Color?,
     border: Color?,
     foreground: Color,
+    backgroundState: State<Color>? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val reduced = LocalReduceMotion.current
-    val wash by animateColorAsState(
+    val wash = animateColorAsState(
         if (pressed) brandedPressTint() else Color.Transparent,
         BrandedMotion.press(reduced), label = "branded-press-wash")
     val visual = DesignTokens.Radius.small.dp
@@ -66,11 +69,13 @@ private fun BrandedShell(
                 val h = minOf(40.dp.toPx(), size.height)
                 val top = (size.height - h) / 2
                 val r = visual.toPx()
-                background?.let { drawRoundRect(it, Offset(0f, top), Size(size.width, h), CornerRadius(r)) }
+                (backgroundState?.value ?: background)?.let {
+                    drawRoundRect(it, Offset(0f, top), Size(size.width, h), CornerRadius(r))
+                }
                 border?.let {
                     drawRoundRect(it, Offset(0f, top), Size(size.width, h), CornerRadius(r), style = Stroke(1.dp.toPx()))
                 }
-                drawRoundRect(wash, Offset(0f, top), Size(size.width, h), CornerRadius(r))
+                drawRoundRect(wash.value, Offset(0f, top), Size(size.width, h), CornerRadius(r))
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -95,11 +100,13 @@ internal fun BrandedButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
+    val animated = LocalAnimatedPalette.current
     BrandedShell(
         onClick, modifier, enabled,
         background = if (destructive) palette.error else palette.primary,
         border = null,
         foreground = if (destructive) palette.onError else palette.onPrimary,
+        backgroundState = if (destructive) null else animated?.primary,
         content = content,
     )
 }
@@ -155,10 +162,10 @@ internal fun BrandedIconButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val reduced = LocalReduceMotion.current
-    val wash by animateColorAsState(
+    val wash = animateColorAsState(
         if (pressed) brandedPressTint() else Color.Transparent,
         BrandedMotion.press(reduced), label = "branded-icon-wash")
-    val tint by animateColorAsState(
+    val tint = animateColorAsState(
         when {
             !enabled -> palette.onSurfaceVariant.copy(alpha = .38f)
             pressed -> palette.onSurface
@@ -170,9 +177,14 @@ internal fun BrandedIconButton(
         modifier.size(DesignTokens.Layout.touchTarget.dp)
             .semantics { contentDescription?.let { this.contentDescription = it } }
             .clickable(interaction, rememberBrandedIndication(), enabled = enabled, role = Role.Button, onClick = onClick)
-            .drawBehind { drawRoundRect(wash, cornerRadius = CornerRadius(visual.toPx())) },
+            .drawBehind { drawRoundRect(wash.value, cornerRadius = CornerRadius(visual.toPx())) },
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides tint, content = content)
+        AnimatedContentColor(tint, content)
     }
+}
+
+@Composable
+private fun AnimatedContentColor(color: State<Color>, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalContentColor provides color.value, content = content)
 }

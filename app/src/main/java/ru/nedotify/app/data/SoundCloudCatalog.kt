@@ -53,8 +53,15 @@ internal object SoundCloudCatalog {
                 ),
             )
         }
+        val trackCount = row.optInt("track_count", -1).takeIf { it >= 0 }
+        val availability = when {
+            trackCount == 0 -> TrackAvailability.UNAVAILABLE
+            row.optText("sharing").equals("private", ignoreCase = true) -> TrackAvailability.UNAVAILABLE
+            row.optText("policy").equals("BLOCK", ignoreCase = true) -> TrackAvailability.UNAVAILABLE
+            else -> null
+        }
         return CatalogAlbum(key, title, artwork(row.optText("artwork_url")), listOfNotNull(credit), year,
-            row.optInt("track_count", -1).takeIf { it >= 0 }, type)
+            trackCount, type, availability = availability)
     }
 
     private val artworkSizeSuffix = Regex("-(?:large|t200x200)(?=\\.[a-zA-Z0-9]+(?:\\?|#|$))")

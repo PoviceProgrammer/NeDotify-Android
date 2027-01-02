@@ -222,4 +222,27 @@ class StreamCacheTest {
         } finally { supervisor.cancel() }
     }
 
+    @Test fun exactStreamKeyDifferentiatesQualityScopeAndExternalNetworkSyncAvoidsDuplicateCallback() = runTest {
+        var network = "wifi|wlan0"
+        var callbacks = 0
+        val cache = StreamCache(
+            backgroundScope,
+            now = { 0L },
+            expiryMarginMs = 0L,
+            networkIdentity = { network },
+            onNetworkChanged = { callbacks++ },
+        ) { key -> ResolvedStream("https://cdn/$key", expiresAt = 60_000L) }
+
+        cache.get("yandex:1|high|yandex:guest:0|audio/mpeg")
+        assertTrue(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:user42:1|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|standard|yandex:guest:0|audio/mpeg"))
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mp4"))
+
+        network = "wifi,vpn|tun0"
+        cache.onExternalNetworkChange()
+        assertFalse(cache.hasFresh("yandex:1|high|yandex:guest:0|audio/mpeg"))
+        assertEquals(0, callbacks)
+    }
+
 }

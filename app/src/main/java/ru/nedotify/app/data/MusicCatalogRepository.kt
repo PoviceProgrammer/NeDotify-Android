@@ -22,14 +22,29 @@ class MusicCatalogRepository internal constructor(
     private val preferences: Preferences,
     private val soundCloud: SoundCloudClient,
     private val youtube: InnerTubeClient,
+    private val network: MusicNetwork,
+    private val onProviderAvailability: (Map<String, TrackAvailability>, String) -> Unit = { _, _ -> },
+    private val isLocalReadable: (suspend (Track) -> Boolean)? = null,
+    private val hasCompletedDownload: (suspend (String) -> Boolean)? = null,
 ) {
     private data class Cached<T>(val value: T, val storedAt: Long = android.os.SystemClock.elapsedRealtime())
     private val youtubeArtists = LruCache<CatalogKey, Cached<YouTubeArtistPage>>(32)
     private val soundCloudArtists = LruCache<CatalogKey, Cached<ArtistPage>>(32)
     private val releases = LruCache<CatalogKey, Cached<List<CatalogAlbum>>>(32)
     private val artistRecordings = LruCache<CatalogKey, Cached<List<Track>>>(32)
+    private val artistRecordingsAvailability = LruCache<CatalogKey, Cached<Map<String, TrackAvailability>>>(32)
     private val albums = LruCache<CatalogKey, Cached<AlbumPage>>(64)
     private val artistAvatars = ArtistAvatarCache(File(context.cacheDir, "artist-avatar-cache-v1.json"))
+    private val avatarFallbacks = ArtistAvatarFallbacks(
+        fetchJson = { url -> sourceObject(network.get(url, maxBytes = 256 * 1024)) },
+    )
+    private val avatarCascade = ArtistAvatarCascade(
+        searchArtists = { source, query ->
+            search(query, source, CatalogKind.ARTIST) {}.filterIsInstance<CatalogArtist>()
+        },
+        artistArtwork = { key -> artist(key).artist.artwork },
+        fallbacks = avatarFallbacks,
+    )
     internal val artistProbeCache = ArtistCatalogProbeCache()
 
     suspend fun search(
@@ -54,13 +69,26 @@ class MusicCatalogRepository internal constructor(
     }
 
     suspend fun artist(key: CatalogKey): ArtistPage = withContext(Dispatchers.IO) {
+        if (!key.isValid(CatalogKind.ARTIST)) throw SourceFailure("Некорректный идентификатор каталога")
+        val offline = preferences.appearance.first().offline
+        if (offline && key.source != "local") {
+            val cached = when (key.source) {
+                "youtube" -> youtubeArtists.get(key)?.takeIf(::isFreshCache)?.value?.profile
+                "soundcloud" -> soundCloudArtists.get(key)?.takeIf(::isFreshCache)?.value
+                else -> null
+            }
+            if (cached != null) return@withContext cached
+        }
         validate(key, CatalogKind.ARTIST)
         when (key.source) {
-            "youtube" -> youtubeArtist(key).profile
+            "youtube" -> youtubeArtist(key).profile.also { seedUnavailable(it.trackAvailability) }
             "soundcloud" -> soundCloudArtists.cached(key) { bounded { soundCloud.artistPage(key) } }
+                .also { seedUnavailable(it.trackAvailability) }
             else -> {
                 val (identity, rows) = deviceArtist(key)
-                ArtistPage(CatalogArtist(key, identity.displayName), "", tracks(rows))
+                val deviceTracks = tracks(rows)
+                val availability = deviceAvailabilityMap(deviceTracks)
+                ArtistPage(CatalogArtist(key, identity.displayName), "", deviceTracks, trackAvailability = availability)
             }
         }
     }
@@ -109,7 +137,10 @@ class MusicCatalogRepository internal constructor(
                     ?.let { cached ->
                         val releases = cached.releases.map { it.title }.filter(String::isNotBlank).distinct()
                         val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(cached.profile.description, key = key)
-                        return@withContext if (cached.profile.tracks.isEmpty()) {
+                        val playableTracks = cached.profile.tracks.filter {
+                            cached.profile.trackAvailability[it.id] != TrackAvailability.UNAVAILABLE
+                        }
+                        return@withContext if (playableTracks.isEmpty()) {
                             ArtistCatalogProbeResult.ConfirmedEmpty(
                                 key = key,
                                 artist = cached.profile.artist,
@@ -121,8 +152,8 @@ class MusicCatalogRepository internal constructor(
                             ArtistCatalogProbeResult.Available(
                                 key = key,
                                 artist = cached.profile.artist,
-                                trackCount = cached.profile.tracks.size,
-                                sampleTracks = cached.profile.tracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                                trackCount = playableTracks.size,
+                                sampleTracks = playableTracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
                                 sampleReleases = releases,
                                 description = cached.profile.description,
                                 crossPlatformRefs = refs,
@@ -141,7 +172,10 @@ class MusicCatalogRepository internal constructor(
                     ?.value
                     ?.let { cached ->
                         val refs = ArtistIdentityMatcher.extractCrossPlatformRefs(cached.description, key = key)
-                        return@withContext if (cached.tracks.isEmpty()) {
+                        val playableTracks = cached.tracks.filter {
+                            cached.trackAvailability[it.id] != TrackAvailability.UNAVAILABLE
+                        }
+                        return@withContext if (playableTracks.isEmpty()) {
                             ArtistCatalogProbeResult.ConfirmedEmpty(
                                 key = key,
                                 artist = cached.artist,
@@ -152,9 +186,9 @@ class MusicCatalogRepository internal constructor(
                             ArtistCatalogProbeResult.Available(
                                 key = key,
                                 artist = cached.artist,
-                                trackCount = cached.tracks.size,
-                                sampleTracks = cached.tracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
-                                sampleReleases = cached.tracks.mapNotNull { it.album.takeIf(String::isNotBlank) }.distinct(),
+                                trackCount = playableTracks.size,
+                                sampleTracks = playableTracks.take(12).map { ArtistTrackSignature(it.title, it.album, it.artist) },
+                                sampleReleases = playableTracks.mapNotNull { it.album.takeIf(String::isNotBlank) }.distinct(),
                                 description = cached.description,
                                 crossPlatformRefs = refs,
                             )
@@ -229,9 +263,10 @@ class MusicCatalogRepository internal constructor(
     internal suspend fun clearArtistAvatarCache() = artistAvatars.clear()
 
     /**
-     * Resolves an artist's avatar (and catalog key) using Soneth's existing
-     * Artist Search providers (YouTube Music, then SoundCloud), caching hits
-     * on disk and in memory so «Твой звук» opens immediately on repeat visits.
+     * Resolves an artist's avatar (and catalog key) using Soneth's Artist
+     * Search providers (YouTube Music, then SoundCloud) with the desktop
+     * fallback cascade (Deezer → Wikipedia → iTunes), caching hits on disk
+     * and in memory so «Твой звук» opens immediately on repeat visits.
      */
     internal suspend fun resolveArtistAvatar(
         artistName: String,
@@ -246,47 +281,7 @@ class MusicCatalogRepository internal constructor(
         if (preferences.appearance.first().offline) {
             return@withContext artistAvatars.get(cacheKey) ?: ResolvedArtistAvatar()
         }
-        val nameKey = normalizeTagKey(term)
-        fun pickBest(hits: List<CatalogHit>): CatalogArtist? {
-            val artists = hits.filterIsInstance<CatalogArtist>()
-            val exact = artists.filter { normalizeTagKey(it.title) == nameKey }
-            val candidates = exact.ifEmpty {
-                artists.filter {
-                    val normalized = normalizeTagKey(it.title)
-                    normalized.startsWith(nameKey) || nameKey.startsWith(normalized) || normalized.contains(nameKey)
-                }
-            }.ifEmpty { artists.take(2) }
-            return candidates.firstOrNull { it.artwork.isNotBlank() && it.verified }
-                ?: candidates.firstOrNull { it.artwork.isNotBlank() }
-                ?: exact.firstOrNull()
-                ?: candidates.firstOrNull()
-        }
-        suspend fun queryProvider(source: String): CatalogArtist? = try {
-            withTimeoutOrNull(6_000) { pickBest(search(term, source, CatalogKind.ARTIST) {}) }
-        } catch (_: Exception) {
-            null
-        }
-
-        val ytHit = queryProvider("youtube")
-        var bestKey = ytHit?.key
-        var bestUrl = ytHit?.artwork.orEmpty().trim()
-
-        if (bestUrl.isEmpty()) {
-            val scHit = queryProvider("soundcloud")
-            if (scHit != null) {
-                if (bestKey == null) bestKey = scHit.key
-                if (scHit.artwork.isNotBlank()) bestUrl = scHit.artwork.trim()
-            }
-        }
-        if (bestUrl.isEmpty() && bestKey != null) {
-            bestUrl = try {
-                withTimeoutOrNull(4_500) { artist(bestKey).artist.artwork.trim() }.orEmpty()
-            } catch (_: Exception) {
-                ""
-            }
-        }
-
-        val resolved = ResolvedArtistAvatar(bestUrl, bestKey)
+        val resolved = avatarCascade.resolve(term)
         artistAvatars.put(cacheKey, resolved)
         resolved
     }
@@ -302,23 +297,90 @@ class MusicCatalogRepository internal constructor(
         }
     }
 
-    suspend fun artistTracks(key: CatalogKey): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun artistTracks(key: CatalogKey): List<Track> = artistTracksWithAvailability(key).first
+
+    suspend fun artistTracksWithAvailability(key: CatalogKey): Pair<List<Track>, Map<String, TrackAvailability>> = withContext(Dispatchers.IO) {
+        if (!key.isValid(CatalogKind.ARTIST)) throw SourceFailure("Некорректный идентификатор каталога")
+        val offline = preferences.appearance.first().offline
+        if (offline && key.source != "local") {
+            val cachedTracks = artistRecordings.get(key)?.takeIf(::isFreshCache)?.value
+            if (cachedTracks != null) {
+                val cachedAvailability = artistRecordingsAvailability.get(key)?.takeIf(::isFreshCache)?.value.orEmpty()
+                return@withContext cachedTracks to cachedAvailability
+            }
+        }
         validate(key, CatalogKind.ARTIST)
         when (key.source) {
-            "youtube" -> artistRecordings.cached(key) { bounded { youtube.artistTracks(youtubeArtist(key)) } }
-            "soundcloud" -> artistRecordings.cached(key) { bounded { soundCloud.artistTracks(key) } }
-            else -> tracks(deviceArtist(key).second)
+            "youtube" -> {
+                val cachedTracks = artistRecordings.get(key)?.takeIf(::isFreshCache)?.value
+                if (cachedTracks != null) {
+                    cachedTracks to artistRecordingsAvailability.get(key)?.takeIf(::isFreshCache)?.value.orEmpty()
+                } else {
+                    val (tracks, availability) = bounded { youtube.artistTracksWithAvailability(youtubeArtist(key)) }
+                    currentCoroutineContext().ensureActive()
+                    artistRecordings.put(key, Cached(tracks))
+                    artistRecordingsAvailability.put(key, Cached(availability))
+                    seedUnavailable(availability)
+                    tracks to availability
+                }
+            }
+            "soundcloud" -> {
+                val cachedTracks = artistRecordings.get(key)?.takeIf(::isFreshCache)?.value
+                if (cachedTracks != null) {
+                    cachedTracks to artistRecordingsAvailability.get(key)?.takeIf(::isFreshCache)?.value.orEmpty()
+                } else {
+                    val (tracks, availability) = bounded { soundCloud.artistTracksWithAvailability(key) }
+                    currentCoroutineContext().ensureActive()
+                    artistRecordings.put(key, Cached(tracks))
+                    artistRecordingsAvailability.put(key, Cached(availability))
+                    seedUnavailable(availability)
+                    tracks to availability
+                }
+            }
+            else -> {
+                val deviceTracks = tracks(deviceArtist(key).second)
+                deviceTracks to deviceAvailabilityMap(deviceTracks)
+            }
         }
     }
 
     suspend fun album(key: CatalogKey): AlbumPage = withContext(Dispatchers.IO) {
+        if (!key.isValid(CatalogKind.ALBUM)) throw SourceFailure("Некорректный идентификатор каталога")
+        val offline = preferences.appearance.first().offline
+        if (offline && key.source != "local") {
+            albums.get(key)?.takeIf(::isFreshCache)?.value?.let { return@withContext it }
+        }
         validate(key, CatalogKind.ALBUM)
         when (key.source) {
             "youtube" -> albums.cached(key) { bounded { youtube.albumPage(key) } }
+                .also { seedUnavailable(it.trackAvailability) }
             "soundcloud" -> albums.cached(key) { bounded { soundCloud.albumPage(key) } }
+                .also { seedUnavailable(it.trackAvailability) }
             else -> deviceAlbum(key)
         }
     }
+
+    private fun seedUnavailable(entries: Map<String, TrackAvailability>) {
+        val unavailable = entries.filterValues { it == TrackAvailability.UNAVAILABLE }
+        if (unavailable.isNotEmpty()) onProviderAvailability(unavailable, "Недоступен в источнике")
+    }
+
+    private suspend fun deviceAvailabilityMap(deviceTracks: List<Track>): Map<String, TrackAvailability> {
+        val result = LinkedHashMap<String, TrackAvailability>(deviceTracks.size)
+        for (track in deviceTracks) {
+            val downloaded = hasCompletedDownload?.invoke(track.id) == true
+            val readable = downloaded || when {
+                track.localUri.isBlank() -> false
+                isLocalReadable != null -> isLocalReadable.invoke(track)
+                else -> true
+            }
+            result[track.id] = if (readable) TrackAvailability.AVAILABLE else TrackAvailability.UNAVAILABLE
+        }
+        return result
+    }
+
+    private fun isFreshCache(cached: Cached<*>): Boolean =
+        android.os.SystemClock.elapsedRealtime() - cached.storedAt < 600_000
 
     private suspend fun youtubeArtist(key: CatalogKey): YouTubeArtistPage =
         youtubeArtists.cached(key) { bounded { youtube.artistPage(key) } }
@@ -418,8 +480,17 @@ class MusicCatalogRepository internal constructor(
         }
         val order = sortDeviceAlbumTracks(tagged)
         val year = tagged.mapNotNull { it.second?.year }.distinct().singleOrNull()
-        val album = deviceRelease(identity, rows).copy(year = year)
-        return AlbumPage(album, order.map { it.copy(coverUrl = it.coverUrl.ifBlank { album.artwork }) })
+        val availability = deviceAvailabilityMap(order)
+        val unavailableCount = order.count { availability[it.id] == TrackAvailability.UNAVAILABLE }
+        val availableCount = (order.size - unavailableCount).coerceAtLeast(0)
+        val albumStatus = if (order.isNotEmpty() && unavailableCount >= order.size) TrackAvailability.UNAVAILABLE else null
+        val album = deviceRelease(identity, rows).copy(
+            year = year,
+            availableTrackCount = availableCount,
+            unavailableTrackCount = unavailableCount,
+            availability = albumStatus,
+        )
+        return AlbumPage(album, order.map { it.copy(coverUrl = it.coverUrl.ifBlank { album.artwork }) }, trackAvailability = availability)
     }
 
     private fun deviceRelease(identity: DeviceAlbum, rows: List<SearchTrack>): CatalogAlbum {

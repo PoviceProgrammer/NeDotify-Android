@@ -29,7 +29,12 @@ internal class ExtraTrackSources(
         "hitmos", "lmusic" -> if (query.trim().length < 2) emptyList() else {
             val url = webOrigins.getValue(source).toHttpUrl().newBuilder().addPathSegment("search")
                 .addQueryParameter("q", query).build()
-            parseWebTrackSearch(source, network.getWithoutRedirects(url.toString(), WEB_PAGE_BYTES))
+            val html = if (source == "lmusic") {
+                network.getSameOriginRedirects(url.toString(), WEB_PAGE_BYTES)
+            } else {
+                network.getWithoutRedirects(url.toString(), WEB_PAGE_BYTES)
+            }
+            parseWebTrackSearch(source, html)
         }
         else -> error("Unknown track source")
     }
@@ -37,13 +42,19 @@ internal class ExtraTrackSources(
     suspend fun resolveLMusic(
         id: String,
         expectedDurationMs: Long,
+        timeoutMs: Long = PLAYBACK_LMUSIC_TIMEOUT_MS,
         probeDuration: suspend (String) -> Mp3DurationProbe = { network.probeMp3DurationDetailed(it, "lmusic") },
     ): ResolvedStream {
-        if (!webTrackId.matches(id)) throw SourceFailure("Некорректный идентификатор LMusic")
+        if (!webTrackId.matches(id)) throw TerminalRecordingFailure("Некорректный идентификатор LMusic")
         val url = "https://lmusic.kz/api/stream/$id"
-        val probe = withinBudget(4_000L, "LMusic не ответил вовремя. Повторите попытку") {
+        val probe = withinBudget(timeoutMs, "LMusic не ответил вовремя. Повторите попытку") {
             val detailed = probeDuration(url)
-            if (detailed.durationMs == null && !network.probeMp3(url)) {
+            val audioOk = when {
+                detailed.durationMs != null -> true
+                detailed.audioVerified -> detailed.validAudio
+                else -> network.probeMp3(url, "lmusic")
+            }
+            if (!audioOk) {
                 throw SourceFailure("Аудиофайл LMusic недоступен")
             }
             detailed
@@ -51,9 +62,14 @@ internal class ExtraTrackSources(
         if (expectedDurationMs > 0 && probe.durationMs != null && probe.hasSeekHeader &&
             !matchesLMusicRecordingDuration(expectedDurationMs, probe.durationMs)
         ) {
-            throw SourceFailure("LMusic не предоставил полную запись")
+            throw ru.nedotify.app.downloads.DeterministicAudioDefect("LMusic не предоставил полную запись")
         }
         return ResolvedStream(url, "audio/mpeg", expiresAt = System.currentTimeMillis() + 15 * 60_000L)
+    }
+
+    companion object {
+        internal const val PLAYBACK_LMUSIC_TIMEOUT_MS = 6_000L
+        internal const val DOWNLOAD_LMUSIC_TIMEOUT_MS = 10_000L
     }
 
     private suspend fun catalogue(
@@ -85,11 +101,17 @@ internal val extraSearchSources = listOf("deezer", "spotify", "hitmos", "lmusic"
 internal fun catalogueAudioSources(source: String): List<String> =
     DownloadAndPlaybackPolicy.catalogueFallbackSources(source)
 
-internal fun canDownloadTrack(track: Track): Boolean =
-    track.localUri.isBlank() && track.sourceId.isNotBlank() && (
-        track.source in setOf("youtube", "soundcloud", "yandex", "spotify", "deezer", "lmusic", "vk") ||
-            (track.source == "musicbrainz" && musicBrainzUuid.matches(track.sourceId))
-        )
+internal fun canDownloadTrack(track: Track): Boolean {
+    if (track.localUri.isNotBlank() || track.sourceId.isBlank() || track.source == "local") return false
+    if (track.source == "youtube" && track.sourceId.startsWith("unavailable_")) return false
+    if (track.source == "musicbrainz" && !musicBrainzUuid.matches(track.sourceId)) return false
+    if (!DownloadAndPlaybackPolicy.isKnownSource(track.source, track.sourceId)) return false
+    return DownloadAndPlaybackPolicy.route(
+        track.source,
+        DownloadAndPlaybackPolicy.Scenario.DOWNLOAD,
+        track.sourceId,
+    ).orderedSources.isNotEmpty()
+}
 
 private val webOrigins = mapOf("hitmos" to "https://rus.hitmos.fm", "lmusic" to "https://lmusic.kz")
 private val webTrackId = Regex("[0-9]{1,12}")
@@ -102,6 +124,7 @@ private const val WEB_PAGE_BYTES = 1024 * 1024
 internal fun validExtraTrackId(source: String, id: String): Boolean = when (source) {
     "deezer" -> numericTrackId.matches(id)
     "spotify" -> spotifyTrackId.matches(id) || (id.startsWith("itunes_") && numericTrackId.matches(id.removePrefix("itunes_")))
+    "itunes" -> numericTrackId.matches(id)
     "lmusic", "hitmos" -> webTrackId.matches(id)
     else -> false
 }
@@ -112,6 +135,7 @@ internal fun extraTrackPage(source: String, id: String, url: String): String {
         "deezer" -> "https://www.deezer.com/track/$id"
         "spotify" -> if (id.startsWith("itunes_")) "https://music.apple.com/song/${id.removePrefix("itunes_")}"
             else "https://open.spotify.com/track/$id"
+        "itunes" -> "https://music.apple.com/song/$id"
         "hitmos" -> "https://rus.hitmos.fm/song/$id"
         "lmusic" -> {
             val origin = webOrigins.getValue(source).toHttpUrl()
@@ -132,6 +156,7 @@ internal fun extraTrackCover(source: String, value: String): String {
     val allowed = when (source) {
         "deezer" -> url.host.endsWith(".dzcdn.net")
         "spotify" -> url.host == "i.scdn.co" || url.host.endsWith(".mzstatic.com")
+        "itunes" -> url.host.endsWith(".mzstatic.com")
         "hitmos" -> url.host == "static-c1.hitmos.fm"
         "lmusic" -> url.host == "s3.rs-cont.ru"
         else -> false
@@ -139,11 +164,19 @@ internal fun extraTrackCover(source: String, value: String): String {
     return if (allowed) url.newBuilder().query(null).fragment(null).build().toString() else ""
 }
 
+internal fun isDeezerTrackReadable(item: JSONObject): Boolean =
+    !item.has("readable") || item.optBoolean("readable", true)
+
 internal fun deezerTrack(item: JSONObject): Track? {
+    val readable = isDeezerTrackReadable(item)
+    val durationSec = item.optLong("duration").coerceIn(0, 86_400)
+    // Deezer is a metadata-only catalogue with YouTube/SoundCloud playback fallback:
+    // drop unreadable stripped stubs without duration, but keep full metadata for region-locked tracks.
+    if (!readable && durationSec <= 0L) return null
     val album = item.optJSONObject("album")
     val track = catalogueTrack("deezer", item.optText("id"), item.optText("title"),
         item.optJSONObject("artist")?.optText("name").orEmpty(), album?.optText("title").orEmpty(),
-        item.optLong("duration").coerceIn(0, 86_400) * 1000,
+        durationSec * 1000,
         cover = album?.let { it.optText("cover_big").ifBlank { it.optText("cover_medium") } }.orEmpty())
     if (track != null) {
         SearchRecordingIdentityCache.put(track.id, SearchRecordingIds.from(item.optText("isrc"), item.optText("mbid")))

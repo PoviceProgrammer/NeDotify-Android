@@ -11,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -236,6 +237,8 @@ class MainActivity:ComponentActivity() {
                     notificationsAsked=true;notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }}
+            val systemReducedMotion = rememberReducedMotion()
+            CompositionLocalProvider(LocalSystemReduceMotion provides systemReducedMotion) {
             if(scanAccessDialog && ready) {
                 val canRequest=shouldShowRequestPermissionRationale(musicPermission) || !musicPermissionAsked
                 NeDotifyTheme(appearance,dark,null) {
@@ -252,7 +255,7 @@ class MainActivity:ComponentActivity() {
                     dismissButton={WindowAction({scanAccessDialog=false}){Text("Отмена")}})
                 }
             }
-            val reducedMotion = rememberReducedMotion() || appearance.reduceMotion
+            val reducedMotion = systemReducedMotion || appearance.reduceMotion
             val homeReveal = animateFloatAsState(if (ready) 1f else 0f,
                 if (reducedMotion) snap() else tween(220, easing = LiquidEase), label = "startup-home")
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
@@ -302,6 +305,7 @@ class MainActivity:ComponentActivity() {
                     onDismissRequest = welcome::skip,
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
                 ) { WelcomeWizardScreen(welcome, current, welcomePermissions, reopened = true, playback = playback) }
+            }
             }
         }
     }

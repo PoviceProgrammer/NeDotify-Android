@@ -12,6 +12,7 @@ data class HomeCollection(
     val kind: HomeCollectionKind = HomeCollectionKind.TASTE_PICK,
     val mixId: String? = null,
     val artistKey: CatalogKey? = null,
+    val availability: TrackAvailability? = null,
 )
 
 data class HomeDiscoveryItem(
@@ -23,6 +24,7 @@ data class HomeDiscoveryItem(
     val artistKey: CatalogKey? = null,
     val tracks: List<Track> = emptyList(),
     val isNewArtist: Boolean = false,
+    val availability: TrackAvailability? = null,
 )
 
 data class HomeReleaseItem(
@@ -36,4 +38,5 @@ data class HomeReleaseItem(
     val albumKey: CatalogKey? = null,
     val sampleTrack: Track? = null,
     val reason: String = "",
+    val availability: TrackAvailability? = null,
 )

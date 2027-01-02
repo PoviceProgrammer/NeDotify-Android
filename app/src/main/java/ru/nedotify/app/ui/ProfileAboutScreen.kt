@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,7 +50,12 @@ internal fun ProfileAboutContent(onLicenses: () -> Unit) {
         ProfileControlPanel {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(painterResource(R.drawable.ic_nedotify), null, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)))
+                Image(
+                    painterResource(R.drawable.ic_soneth_launcher),
+                    null,
+                    Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Fit,
+                )
                 Column {
                     val wordmark = sonethWordmark(MaterialTheme.typography.titleLarge)
                     Text("Soneth", style = wordmark, maxLines = 1, autoSize = sonethHeadingAutoSize(wordmark.fontSize))

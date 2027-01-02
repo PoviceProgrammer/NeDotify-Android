@@ -1,5 +1,6 @@
 package ru.nedotify.app.ui
 
+import android.app.ActivityManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -73,8 +74,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.core.content.getSystemService
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -171,7 +174,7 @@ internal fun LyricsContent(
     }
     val reducedMotion = LocalReduceMotion.current
     val powerSave = LocalPowerSave.current
-    val maxScrollDuration = if (powerSave) 300 else 840
+    val maxScrollDuration = if (powerSave) 300 else 560
 
     LaunchedEffect(dragging) { if (dragging) browsing = true }
     LaunchedEffect(list, browsing, dragging) {
@@ -226,7 +229,7 @@ internal fun LyricsContent(
         // The small reserve also absorbs frame quantisation and sample delivery.
         val remainingMs = nextTime?.let { ((it - displayPosState.value).coerceAtLeast(0L) / speed).toInt() }
         val scrollDuration = if (consecutive && remainingMs != null) {
-            (remainingMs * .8f).toInt().coerceIn(80, maxScrollDuration)
+            (remainingMs * .8f).toInt().coerceIn(120, maxScrollDuration)
         } else maxScrollDuration
         val followEase = if (scrollDuration < maxScrollDuration) LyricsEase else LyricsFollowEase
         followedItem = targetItemIndex
@@ -382,8 +385,8 @@ internal fun LyricsContent(
                                                     )
                                                     AnimatedVisibility(
                                                         visible = showTr,
-                                                        enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200, easing = LyricsEase)) + fadeIn(tween(200)),
-                                                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160, easing = LyricsEase)) + fadeOut(tween(140)),
+                                                        enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200, easing = LyricsEase)) + fadeIn(tween(200, easing = LyricsEase)),
+                                                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160, easing = LyricsEase)) + fadeOut(tween(140, easing = LyricsEase)),
                                                     ) {
                                                         Text(
                                                             tr,
@@ -428,8 +431,14 @@ internal fun LyricsContent(
                     val focalBottomPadding = (maxHeight * (1f - LyricsFocalRatio)).coerceAtLeast(24.dp)
                     val sourceName = current?.source.orEmpty()
                     val isManualSource = current?.isManual == true
-                    val blurSteps = remember(density) {
-                        with(density) { (1..8).map { step ->
+                    val context = LocalContext.current
+                    val lowRam = remember(context) {
+                        context.getSystemService<ActivityManager>()?.isLowRamDevice == true
+                    }
+                    val isScrolling by remember(list) { derivedStateOf { list.isScrollInProgress } }
+                    val blurSteps = remember(density, lowRam) {
+                        if (lowRam) emptyList()
+                        else with(density) { (1..8).map { step ->
                             val radius = (step * .25f).dp.toPx()
                             BlurEffect(radius, radius, TileMode.Decal)
                         } }
@@ -451,7 +460,7 @@ internal fun LyricsContent(
                         if (hasIntroDots) {
                             item(key = "intro-dots") {
                                 val introActive = active < 0
-                                val introAlpha by animateFloatAsState(
+                                val introAlpha = animateFloatAsState(
                                     targetValue = when {
                                         introActive -> .66f
                                         active == 0 -> .24f
@@ -465,7 +474,7 @@ internal fun LyricsContent(
                                         .widthIn(max = LyricsMeasure)
                                         .fillMaxWidth()
                                         .padding(horizontal = 24.dp, vertical = 12.dp)
-                                        .graphicsLayer { alpha = introAlpha },
+                                        .graphicsLayer { alpha = introAlpha.value },
                                 ) {
                                     InstrumentalDots(
                                         active = introActive,
@@ -505,15 +514,18 @@ internal fun LyricsContent(
                                 if (selected) 1f else if (distance == 1) .18f else 0f,
                                 fade, label = "lyric-line-lead",
                             )
+                            val manualScrolling = (browsing || dragging) && isScrolling
+                            val disableBlur = readable || powerSave || lowRam || manualScrolling
                             val blur = animateFloatAsState(
-                                if (readable || powerSave) 0f else when (distance) {
-                                    0 -> 0f
+                                if (disableBlur) 0f else when (distance) {
                                     1 -> 1f
                                     2 -> 3f
                                     3 -> 6f
-                                    else -> 8f
+                                    4 -> 8f
+                                    else -> 0f
                                 },
-                                lineMotion, label = "lyric-line-blur",
+                                if (manualScrolling || lowRam) snap() else lineMotion,
+                                label = "lyric-line-blur",
                             )
 
                             val rowModifier = Modifier
@@ -541,7 +553,11 @@ internal fun LyricsContent(
                                 val ink = Modifier.graphicsLayer {
                                     alpha = lineAlpha.value
                                     if (!reducedMotion && !powerSave) translationY = lineLead.floatValue * leadWeight.value
-                                    renderEffect = blurSteps.getOrNull(blur.value.roundToInt() - 1)
+                                    renderEffect = if (lowRam || powerSave || manualScrolling || distance !in 1..4) {
+                                        null
+                                    } else {
+                                        blurSteps.getOrNull(blur.value.roundToInt() - 1)
+                                    }
                                 }
                                 if (line.text.isBlank()) {
                                     InstrumentalDots(
@@ -563,8 +579,8 @@ internal fun LyricsContent(
                                         )
                                         AnimatedVisibility(
                                             visible = showTr,
-                                            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200, easing = LyricsEase)) + fadeIn(tween(200)),
-                                            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160, easing = LyricsEase)) + fadeOut(tween(140)),
+                                            enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200, easing = LyricsEase)) + fadeIn(tween(200, easing = LyricsEase)),
+                                            exit = if (reducedMotion) ExitTransition.None else shrinkVertically(tween(160, easing = LyricsEase)) + fadeOut(tween(140, easing = LyricsEase)),
                                         ) {
                                             Text(
                                                 text = tr,
@@ -642,9 +658,12 @@ private fun InstrumentalDots(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val started = rememberLifecycleStarted()
+    val powerSave = LocalPowerSave.current
+    val animate = active && playing && !reducedMotion && !powerSave && started
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(active, playing, reducedMotion) {
-        if (!active || !playing || reducedMotion) return@LaunchedEffect
+    LaunchedEffect(animate) {
+        if (!animate) return@LaunchedEffect
         while (isActive) {
             val current = phase.value % 1f
             val remainingMs = ((1f - current) * 1_350f).roundToInt().coerceAtLeast(16)
@@ -657,16 +676,16 @@ private fun InstrumentalDots(
         val cy = size.height / 2f
         val spacing = 14.dp.toPx()
         val startX = baseRadius + 2.dp.toPx()
-        val progress = phase.value
+        val progress = if (animate) phase.value else 0f
         for (i in 0 until 3) {
-            val wave = if (active && playing && !reducedMotion) {
+            val wave = if (animate) {
                 val shifted = ((progress - i * 0.22f) % 1f + 1f) % 1f
                 (0.5f + 0.5f * sin(shifted * 2f * PI.toFloat())).coerceIn(0f, 1f)
             } else {
                 0.7f
             }
             val dotAlpha = if (active) (0.36f + 0.64f * wave) * tint.alpha else tint.alpha
-            val scale = if (active && playing && !reducedMotion) 0.90f + 0.22f * wave else 1f
+            val scale = if (animate) 0.90f + 0.22f * wave else 1f
             drawCircle(
                 color = tint.copy(alpha = dotAlpha.coerceIn(0f, 1f)),
                 radius = baseRadius * scale,
@@ -691,8 +710,8 @@ private fun LyricsTranslationStatusBanner(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = if (reduced) EnterTransition.None else fadeIn(tween(160)) + expandVertically(tween(180)),
-        exit = if (reduced) ExitTransition.None else fadeOut(tween(140)) + shrinkVertically(tween(160)),
+        enter = if (reduced) EnterTransition.None else fadeIn(tween(160, easing = LyricsEase)) + expandVertically(tween(180, easing = LyricsEase)),
+        exit = if (reduced) ExitTransition.None else fadeOut(tween(140, easing = LyricsEase)) + shrinkVertically(tween(160, easing = LyricsEase)),
     ) {
         Row(
             Modifier

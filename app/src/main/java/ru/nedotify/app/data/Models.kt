@@ -63,6 +63,23 @@ data class PlaylistTrack(
     val trackId: String,
     val position: Int,
     @ColumnInfo(defaultValue = "0") val savedByUser: Boolean = false,
+    val availability: String? = null,
+)
+
+@Entity(tableName = "track_availability")
+data class TrackAvailabilityEntry(
+    @PrimaryKey val trackId: String,
+    val status: String,
+    val reason: String = "",
+    val checkedAt: Long = 0L,
+)
+
+data class PlaylistTrackAvailabilityRow(val trackId: String, val availability: String)
+data class PlaylistAvailabilitySummaryRow(
+    val playlistId: String,
+    val total: Int,
+    val unavailableCount: Int,
+    val offlineCount: Int,
 )
 
 @Entity(tableName = "history", indices = [
@@ -89,7 +106,23 @@ data class PlaylistCover(val playlistId:String,val coverUrl:String)
 data class BackupSnapshot(val tracks:List<Track>,val playlists:List<Playlist>,
     val links:List<PlaylistTrack>,val history:List<ListeningSession>,val smartPlaylists:List<SmartPlaylist> = emptyList(),
     val localAliases:List<LocalTrackAlias> = emptyList(),val totalSessions:Int=history.size)
-data class ResolvedStream(val url: String, val mimeType: String? = null, val expiresAt: Long = 0, val requestedQuality: String? = null)
+data class ResolvedStream(
+    val url: String,
+    val mimeType: String? = null,
+    val expiresAt: Long = 0,
+    val requestedQuality: String? = null,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val stripReferer: Boolean = false,
+    val clientName: String? = null,
+) {
+    internal fun mediaSourceTag(origin: String): MediaSourceTag = MediaSourceTag(
+        source = origin,
+        userAgent = userAgent,
+        referer = referer,
+        stripReferer = stripReferer,
+    )
+}
 data class SearchTrack(val id:String,val title:String,val artist:String,val album:String="",val source:String="local",val coverUrl:String="")
 
 data class SearchLibraryEntry(
@@ -404,6 +437,7 @@ interface LibraryDao {
     @Transaction suspend fun deleteTrack(id:String) {
         deleteTrackHistory(id)
         deleteWaveTrackActivity(id)
+        deleteTrackAvailability(id)
         deleteTrackRow(id)
     }
     @Query("SELECT * FROM playlists ORDER BY createdAt,id") suspend fun allPlaylists():List<Playlist>
@@ -486,14 +520,72 @@ interface LibraryDao {
     @Query("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=:id)") suspend fun hasPlaylist(id:String):Boolean
     @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlistId=:playlistId AND trackId=:trackId)")
     suspend fun hasPlaylistTrack(playlistId:String,trackId:String):Boolean
-    @Transaction suspend fun appendTransferredTrack(playlistId:String,track:Track,newPlaylist:Playlist?) {
+    @Query("SELECT * FROM track_availability")
+    fun observeTrackAvailability(): kotlinx.coroutines.flow.Flow<List<TrackAvailabilityEntry>>
+    @Upsert suspend fun putTrackAvailability(entry: TrackAvailabilityEntry)
+    @Upsert suspend fun putTrackAvailabilityBatch(entries: List<TrackAvailabilityEntry>)
+    @Query("DELETE FROM track_availability WHERE trackId=:trackId")
+    suspend fun deleteTrackAvailability(trackId: String)
+    @Query("""DELETE FROM track_availability
+        WHERE trackId NOT IN (SELECT id FROM tracks WHERE source='local')
+          AND (
+              (status='available' AND checkedAt < :availableCutoff)
+              OR (status='unavailable' AND checkedAt < :unavailableCutoff)
+              OR (status NOT IN ('available', 'unavailable') AND checkedAt < :otherCutoff)
+          )""")
+    suspend fun pruneExpiredTrackAvailability(
+        availableCutoff: Long,
+        unavailableCutoff: Long,
+        otherCutoff: Long,
+    )
+    @Query("DELETE FROM track_availability WHERE trackId NOT IN (SELECT id FROM tracks WHERE source='local')")
+    suspend fun clearNonLocalTrackAvailability()
+    @Query("UPDATE playlist_tracks SET availability=NULL WHERE trackId NOT IN (SELECT id FROM tracks WHERE source='local')")
+    suspend fun clearNonLocalPlaylistTrackAvailability()
+    @Query("UPDATE playlist_tracks SET availability=:availability WHERE playlistId=:playlistId AND trackId=:trackId")
+    suspend fun setPlaylistTrackAvailability(playlistId: String, trackId: String, availability: String?)
+    @Query("UPDATE playlist_tracks SET availability=:availability WHERE trackId=:trackId")
+    suspend fun updatePlaylistAvailabilityForTrack(trackId: String, availability: String?)
+    @Query("SELECT trackId, availability FROM playlist_tracks WHERE playlistId=:playlistId AND availability IS NOT NULL")
+    fun observePlaylistAvailability(playlistId: String): kotlinx.coroutines.flow.Flow<List<PlaylistTrackAvailabilityRow>>
+    @Query("""SELECT pt.playlistId AS playlistId, COUNT(*) AS total,
+        SUM(CASE
+            WHEN d.trackId IS NOT NULL THEN 0
+            WHEN t.source='local' THEN CASE
+                WHEN t.localUri='' THEN 1
+                WHEN ta.status='unavailable' THEN 1
+                WHEN ta.trackId IS NULL AND pt.availability='unavailable' THEN 1
+                ELSE 0
+            END
+            WHEN t.source='hitmos' THEN 1
+            WHEN ta.status='available' AND ta.checkedAt > 0
+                 AND ta.checkedAt >= (CAST(strftime('%s','now') AS INTEGER) * 1000 - 1800000) THEN 0
+            WHEN ta.status='unavailable' AND ta.checkedAt > 0
+                 AND ta.checkedAt >= (CAST(strftime('%s','now') AS INTEGER) * 1000 - 21600000) THEN 1
+            WHEN ta.trackId IS NULL AND pt.availability='unavailable' THEN 1
+            ELSE 0
+        END) AS unavailableCount,
+        SUM(CASE
+            WHEN d.trackId IS NOT NULL THEN 1
+            WHEN t.localUri!='' AND NOT (
+                ta.status='unavailable' OR (ta.trackId IS NULL AND pt.availability='unavailable')
+            ) THEN 1
+            ELSE 0
+        END) AS offlineCount
+        FROM playlist_tracks pt JOIN tracks t ON t.id=pt.trackId
+        LEFT JOIN offline_downloads d ON d.trackId=t.id AND d.state='complete'
+        LEFT JOIN track_availability ta ON ta.trackId=t.id
+        GROUP BY pt.playlistId""")
+    fun observePlaylistAvailabilitySummaries(): kotlinx.coroutines.flow.Flow<List<PlaylistAvailabilitySummaryRow>>
+
+    @Transaction suspend fun appendTransferredTrack(playlistId:String,track:Track,newPlaylist:Playlist?,availability:String?=null) {
         if(newPlaylist!=null)ensurePlaylist(newPlaylist)
         if(!hasPlaylist(playlistId))throw SourceFailure("Плейлист назначения удалён")
         val position=nextPosition(playlistId)
         if(position<0)throw SourceFailure("Слишком большой плейлист")
         DeletedTracks.restore(track.id)
         putTrack(track)
-        addLink(PlaylistTrack(playlistId,track.id,position,savedByUser=true))
+        addLink(PlaylistTrack(playlistId,track.id,position,savedByUser=true,availability=availability))
         markPlaylistSave(playlistId,track.id)
     }
     @Upsert suspend fun putPlaylists(playlists:List<Playlist>)
@@ -720,13 +812,21 @@ internal fun Track.preservingLibraryState(old:Track?,refreshLocalMetadata:Boolea
 @Database(
     entities = [Track::class, Playlist::class, PlaylistTrack::class, ListeningSession::class, OfflineDownload::class,
         SmartPlaylist::class, ProviderMapping::class, LocalTrackAlias::class, WaveRecording::class,
-        WaveRecordingLink::class, WaveEvent::class],
-    version = 10,
+        WaveRecordingLink::class, WaveEvent::class, TrackAvailabilityEntry::class],
+    version = 11,
     exportSchema = true,
 )
 abstract class LibraryDatabase: RoomDatabase() {
     abstract fun library():LibraryDao
     companion object {
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlist_tracks ADD COLUMN availability TEXT")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS track_availability (
+                    trackId TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL,
+                    reason TEXT NOT NULL, checkedAt INTEGER NOT NULL)""")
+            }
+        }
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_tracks_playlistId_position_trackId ON playlist_tracks (playlistId, position, trackId)")

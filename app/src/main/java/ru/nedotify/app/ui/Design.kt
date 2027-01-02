@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -36,6 +37,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.chrisbanes.haze.*
 import ru.nedotify.app.data.Appearance
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
 import ru.nedotify.app.ui.style.brandedColorScheme
@@ -59,9 +61,22 @@ internal val LocalShowPlatforms = staticCompositionLocalOf { true }
 internal val LocalNavLabels = staticCompositionLocalOf { true }
 val LocalPowerSave=staticCompositionLocalOf { false }
 internal val LocalReduceMotion=staticCompositionLocalOf { false }
-private val LocalSystemReduceMotion=staticCompositionLocalOf<Boolean?> { null }
+internal val LocalSystemReduceMotion=staticCompositionLocalOf<Boolean?> { null }
+internal val LocalChromeContentVisible=staticCompositionLocalOf { true }
 val LocalOffline=staticCompositionLocalOf { false }
+internal val LocalAnimatedPalette = staticCompositionLocalOf<AnimatedAppPalette?> { null }
 val LocalBackdrop=staticCompositionLocalOf<HazeState> { error("Missing backdrop") }
+
+@Stable
+internal class AnimatedAppPalette(
+    val background: State<Color>,
+    val surface: State<Color>,
+    val primary: State<Color>,
+    val primaryContainer: State<Color>,
+    val secondaryContainer: State<Color>,
+    val surfaceContainer: State<Color>,
+    val surfaceContainerHigh: State<Color>,
+)
 
 @Composable
 internal fun NeDotifyTheme(appearance:Appearance,dark:Boolean,artworkColor:Color?,powerSave:Boolean=LocalPowerSave.current,content:@Composable ()->Unit) {
@@ -165,51 +180,59 @@ private fun NeDotifyTheme(
             }
         }
     }
-    val colors=animatedPalette(target, powerSave)
-    fun type(size:Int,line:Int,weight:Int)=androidx.compose.ui.text.TextStyle(
-        fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=FontWeight(weight))
-    val body=type(DesignTokens.Typography.Body.size,DesignTokens.Typography.Body.lineHeight,DesignTokens.Typography.Body.weight)
-    val small=type(DesignTokens.Typography.BodySmall.size,DesignTokens.Typography.BodySmall.lineHeight,DesignTokens.Typography.BodySmall.weight)
-    val label=type(DesignTokens.Typography.Label.size,DesignTokens.Typography.Label.lineHeight,DesignTokens.Typography.Label.weight)
-    val sectionTitle = DesignTokens.Typography.SectionTitle.let { type(it.size, it.lineHeight, it.weight) }
-    val title=type(DesignTokens.Typography.Title.size,DesignTokens.Typography.Title.lineHeight,DesignTokens.Typography.Title.weight)
-    val headline=type(DesignTokens.Typography.Headline.size,DesignTokens.Typography.Headline.lineHeight,DesignTokens.Typography.Headline.weight)
-    val typography = if (uiStyle == UiStyle.Branded) brandedTypography else Typography(
-        headlineLarge=headline,headlineMedium=headline,headlineSmall=sectionTitle,
-        titleLarge=title,titleMedium=body.copy(fontWeight=FontWeight.SemiBold),titleSmall=small.copy(fontWeight=FontWeight.SemiBold),
-        bodyLarge=body,bodyMedium=body,bodySmall=small,
-        labelLarge=small.copy(fontWeight=FontWeight.Medium),labelMedium=label,labelSmall=label
-    )
-    MaterialTheme(colorScheme = colors, typography = typography) {
-        CompositionLocalProvider(LocalContentColor provides colors.onBackground, LocalUiStyle provides uiStyle, content = content)
+    val animated = animatedPalette(target, powerSave)
+    val typography = remember(uiStyle, brandedTypography) {
+        if (uiStyle == UiStyle.Branded) brandedTypography else {
+            fun type(size:Int,line:Int,weight:Int)=androidx.compose.ui.text.TextStyle(
+                fontFamily=FontFamily.SansSerif,fontSize=size.sp,lineHeight=line.sp,fontWeight=FontWeight(weight))
+            val body=type(DesignTokens.Typography.Body.size,DesignTokens.Typography.Body.lineHeight,DesignTokens.Typography.Body.weight)
+            val small=type(DesignTokens.Typography.BodySmall.size,DesignTokens.Typography.BodySmall.lineHeight,DesignTokens.Typography.BodySmall.weight)
+            val label=type(DesignTokens.Typography.Label.size,DesignTokens.Typography.Label.lineHeight,DesignTokens.Typography.Label.weight)
+            val sectionTitle = DesignTokens.Typography.SectionTitle.let { type(it.size, it.lineHeight, it.weight) }
+            val title=type(DesignTokens.Typography.Title.size,DesignTokens.Typography.Title.lineHeight,DesignTokens.Typography.Title.weight)
+            val headline=type(DesignTokens.Typography.Headline.size,DesignTokens.Typography.Headline.lineHeight,DesignTokens.Typography.Headline.weight)
+            Typography(
+                headlineLarge=headline,headlineMedium=headline,headlineSmall=sectionTitle,
+                titleLarge=title,titleMedium=body.copy(fontWeight=FontWeight.SemiBold),titleSmall=small.copy(fontWeight=FontWeight.SemiBold),
+                bodyLarge=body,bodyMedium=body,bodySmall=small,
+                labelLarge=small.copy(fontWeight=FontWeight.Medium),labelMedium=label,labelSmall=label
+            )
+        }
+    }
+    MaterialTheme(colorScheme = target, typography = typography) {
+        CompositionLocalProvider(
+            LocalContentColor provides target.onBackground,
+            LocalUiStyle provides uiStyle,
+            LocalAnimatedPalette provides animated,
+            content = content,
+        )
     }
 }
 
 @Composable
-private fun animatedPalette(target:ColorScheme, powerSave:Boolean):ColorScheme {
-    if (LocalReduceMotion.current || powerSave) return target
+private fun animatedPalette(target:ColorScheme, powerSave:Boolean):AnimatedAppPalette? {
+    if (LocalReduceMotion.current || powerSave) return null
     val transition=updateTransition(target,label="app-palette")
-    @Composable fun color(label:String, role:(ColorScheme)->Color):Color = transition.animateColor(
-        transitionSpec={tween(DesignTokens.MotionBranded.palette,easing=LiquidEase)},label=label) { role(it) }.value
+    @Composable fun color(label:String, role:(ColorScheme)->Color):State<Color> = transition.animateColor(
+        transitionSpec={tween(DesignTokens.MotionBranded.palette,easing=LiquidEase)},label=label) { role(it) }
     val background=color("background"){it.background}
     val surface=color("surface"){it.surface}
     val primary=color("primary"){it.primary}
     val primaryContainer=color("selected-container"){it.primaryContainer}
     val secondaryContainer=color("secondary-container"){it.secondaryContainer}
-    fun ink(foreground: Color, base: Color, finalBase: Color): Color =
-        if (base == finalBase) foreground else contrastInk(base, foreground)
-    val result=target.copy(primary=primary,onPrimary=ink(target.onPrimary,primary,target.primary),
-        primaryContainer=primaryContainer,onPrimaryContainer=ink(target.onPrimaryContainer,primaryContainer,target.primaryContainer),
-        background=background,onBackground=ink(target.onBackground,background,target.background),
-        surface=surface,onSurface=ink(target.onSurface,surface,target.surface),
-        onSurfaceVariant=ink(target.onSurfaceVariant,surface,target.surface),
-        outline=color("outline"){it.outline},outlineVariant=color("outline-variant"){it.outlineVariant},
-        secondaryContainer=secondaryContainer,onSecondaryContainer=ink(target.onSecondaryContainer,secondaryContainer,target.secondaryContainer),
-        surfaceVariant=color("surface-variant"){it.surfaceVariant},surfaceContainer=color("surface-container"){it.surfaceContainer},
-        surfaceContainerLow=color("surface-low"){it.surfaceContainerLow},surfaceContainerHigh=color("surface-high"){it.surfaceContainerHigh},
-        surfaceContainerHighest=color("surface-highest"){it.surfaceContainerHighest},
-        surfaceContainerLowest=color("surface-lowest"){it.surfaceContainerLowest})
-    return if(transition.isRunning || transition.currentState!=target)result else target
+    val surfaceContainer=color("surface-container"){it.surfaceContainer}
+    val surfaceContainerHigh=color("surface-high"){it.surfaceContainerHigh}
+    return remember(transition) {
+        AnimatedAppPalette(
+            background = background,
+            surface = surface,
+            primary = primary,
+            primaryContainer = primaryContainer,
+            secondaryContainer = secondaryContainer,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+        )
+    }
 }
 
 /** Wallpaper-derived accent only; the app's neutral surfaces keep the reference's hierarchy. */
@@ -247,7 +270,10 @@ fun Modifier.glass(radius:Dp=DesignTokens.Radius.medium.dp,frosted:Boolean=false
     val enabled=canBlur && glassOn
     val shape=RoundedCornerShape(radius)
     val border = colors.onSurface.copy(alpha = .10f)
-    if (!frosted) return this.clip(shape).background(colors.surface)
+    if (!frosted) {
+        val anim = LocalAnimatedPalette.current
+        return this.clip(shape).drawBehind { drawRect(anim?.surface?.value ?: colors.surface) }
+    }
     val targetBlur = when {
         !enabled -> 0.dp
         style.tier == "ultra" -> style.blurPx.dp
@@ -285,11 +311,13 @@ internal fun rememberPowerSaveMode():Boolean {
 fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true) {
     val background=MaterialTheme.colorScheme.background
     val accent=MaterialTheme.colorScheme.primary
+    val anim=LocalAnimatedPalette.current
     Canvas(modifier) {
-        drawRect(background)
+        drawRect(anim?.background?.value ?: background)
         if(!decorated)return@Canvas
         val w=size.width;val h=size.height
-        drawCircle(Brush.radialGradient(listOf(accent.copy(alpha=if(dark).055f else .035f),Color.Transparent),
+        val resolvedAccent=anim?.primary?.value ?: accent
+        drawCircle(Brush.radialGradient(listOf(resolvedAccent.copy(alpha=if(dark).055f else .035f),Color.Transparent),
             Offset(w*.9f,h*.12f),w),w,Offset(w*.9f,h*.12f))
     }
 }
@@ -298,15 +326,14 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
 fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music,
     cachedOnly:Boolean=false) {
     Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        AnimatedIcon(placeholder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp))
+        Icon(placeholder, null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         val context=LocalContext.current
         val model=rememberArtworkModel(url,offline=cachedOnly || LocalOffline.current,allowCachedNetwork=cachedOnly)
             ?.takeUnless { cachedOnly && it.startsWith("content:", ignoreCase = true) }
         val reduced = LocalReduceMotion.current
         val request = remember(model, context, reduced, cachedOnly) {
             model?.let {
-                ImageRequest.Builder(context).data(it).crossfade(if (reduced) 0 else 220).apply {
+                ImageRequest.Builder(context).data(it).crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade).apply {
                     if (cachedOnly) networkCachePolicy(coil3.request.CachePolicy.DISABLED)
                 }.build()
             }

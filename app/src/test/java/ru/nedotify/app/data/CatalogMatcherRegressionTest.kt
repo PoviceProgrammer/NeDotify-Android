@@ -40,14 +40,14 @@ class CatalogMatcherRegressionTest {
         val dashMatch = CatalogMatcher.match(aliceCatalog, listOf(channelWithDash))
         assertNotNull(dashMatch)
         assertEquals(channelWithDash, dashMatch!!.track)
-        assertEquals(1.0, dashMatch.confidence, 1e-6)
+        assertTrue("Embedded-artist upload should score in 0.87..0.95, got ${dashMatch.confidence}", dashMatch.confidence in 0.87..0.95)
 
         val artistTitleCatalog = CatalogTrack("spotify", "at1", "Artist Title", listOf("Artist"), durationMs = 180_000)
         val artistDashArtistTitle = scTrack("42", "Artist - Artist Title", "Uploader", 180_000)
         val atMatch = CatalogMatcher.match(artistTitleCatalog, listOf(artistDashArtistTitle))
         assertNotNull(atMatch)
         assertEquals(artistDashArtistTitle, atMatch!!.track)
-        assertEquals(1.0, atMatch.confidence, 1e-6)
+        assertTrue("Embedded-artist upload should score in 0.87..0.95, got ${atMatch.confidence}", atMatch.confidence in 0.87..0.95)
 
         val skyHighCatalog = CatalogTrack("spotify", "sh1", "Sky High", listOf("Elektronomia"), durationMs = 180_000)
         val spacePrefixed = ytTrack("space000001", "Elektronomia Sky High", "Elektronomia", 180_000)
@@ -329,5 +329,44 @@ class CatalogMatcherRegressionTest {
         val resolved = CatalogMatcher.resolve(remastered, listOf { q -> sentQuery = q; listOf(original) })
         assertEquals(original.id, resolved.id)
         assertEquals("Queen Bohemian Rhapsody", sentQuery)
+    }
+
+    @Test fun matchesArtistUploadedSoundCloudTrackWithPromoSuffixAndSharedAliasPrefix() {
+        val deezer = CatalogTrack("deezer", "1831942287", "BREAK THE RULES HARDSTYLE", listOf("SICK LEGEND"), durationMs = 151_000L)
+        val officialAliasUpload = scTrack(
+            "1349507095",
+            "SICK CVNT - BREAK THE RULES HARDSTYLE / AVAILABLE ON SPOTIFY & APPLE MUSIC",
+            "SICK LEGEND",
+            durationMs = 150_897L,
+        )
+        val promoOnly = scTrack(
+            "1349507096",
+            "BREAK THE RULES HARDSTYLE / AVAILABLE ON SPOTIFY & APPLE MUSIC",
+            "SICK LEGEND",
+            durationMs = 150_897L,
+        )
+        val unrelatedPrefix = scTrack(
+            "1349507097",
+            "OTHER ARTIST - BREAK THE RULES HARDSTYLE",
+            "SICK LEGEND",
+            durationMs = 150_897L,
+        )
+        val remixPrefix = scTrack(
+            "1349507098",
+            "SICK REMIX - BREAK THE RULES HARDSTYLE",
+            "SICK LEGEND",
+            durationMs = 150_897L,
+        )
+        val wrongDurationAlias = officialAliasUpload.copy(id = "soundcloud:1349507099", sourceId = "1349507099", durationMs = 160_000L)
+
+        assertEquals(promoOnly, CatalogMatcher.match(deezer, listOf(promoOnly))?.track)
+        assertEquals(officialAliasUpload, CatalogMatcher.match(deezer, listOf(officialAliasUpload))?.track)
+        assertNull(CatalogMatcher.match(deezer, listOf(unrelatedPrefix)))
+        assertNull(CatalogMatcher.match(deezer, listOf(remixPrefix)))
+        assertNull(CatalogMatcher.match(deezer, listOf(wrongDurationAlias)))
+
+        // Single-word artist must still reject multi-word prefix extension even when uploaded by the same artist name.
+        val alice = CatalogTrack("spotify", "p1", "Poison", listOf("Alice"), durationMs = 180_000L)
+        assertNull(CatalogMatcher.match(alice, listOf(scTrack("99", "Alice Cooper - Poison", "Alice", 180_000L))))
     }
 }

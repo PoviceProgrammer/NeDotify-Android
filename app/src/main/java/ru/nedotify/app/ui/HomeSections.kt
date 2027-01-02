@@ -31,11 +31,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -77,11 +78,18 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import ru.nedotify.app.data.HomeCollection
 import ru.nedotify.app.data.HomeCollectionKind
 import ru.nedotify.app.data.HomeDiscoveryItem
 import ru.nedotify.app.data.HomeReleaseItem
 import ru.nedotify.app.data.ReleaseType
+import ru.nedotify.app.data.TrackAvailability
 import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.BrandedSurfaceLevel
 import ru.nedotify.app.ui.style.LocalUiStyle
@@ -90,6 +98,7 @@ import ru.nedotify.app.ui.style.brandedContourColor
 import ru.nedotify.app.ui.style.brandedSurface
 import ru.nedotify.app.ui.style.controls.BrandedField
 import ru.nedotify.app.ui.style.controls.BrandedIconButton
+import ru.nedotify.app.ui.style.controls.BrandedSpinner
 import ru.nedotify.app.ui.style.controls.BrandedTextButton
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 import kotlin.math.roundToInt
@@ -104,8 +113,99 @@ internal fun homeHeaderCollapsedHeight(fontScale: Float): Dp =
     HomeHeaderCollapsedHeight + ((fontScale - 1f).coerceAtLeast(0f) * 35f).dp
 
 /**
- * Section 1: Collapsing/shrinking "Soneth" wordmark header with an opaque surface scrim
- * fading cleanly at the bottom edge so scrolling content never overlaps or bleeds through.
+ * Section 1 backdrop: translucent (~76%) blurred surface behind the pinned "Soneth" wordmark
+ * that fades in gently on scroll and feathers smoothly at its bottom edge so content shows
+ * through subtly without a hard horizontal cutoff.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+internal fun BrandedHomeHeaderBackdrop(
+    collapseFraction: () -> Float,
+    hazeState: HazeState?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MaterialTheme.colorScheme
+    val reduced = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val glassStyle = LocalGlassStyle.current
+    val expandedPx = with(density) { homeHeaderExpandedHeight(density.fontScale).toPx() }
+    val collapsedPx = with(density) { homeHeaderCollapsedHeight(density.fontScale).toPx() }
+    val softTailPx = with(density) { 16.dp.toPx() }
+    val blurRadius = if (glassStyle.tier == "ultra") 22.dp else 16.dp
+    val hazeScale = if (glassStyle.tier == "ultra") HazeInputScale.Fixed(0.75f) else HazeInputScale.Fixed(0.45f)
+    val fadeMask = remember {
+        Brush.verticalGradient(
+            0f to Color.Black,
+            0.58f to Color.Black,
+            0.84f to Color.Black.copy(alpha = 0.45f),
+            1f to Color.Transparent,
+        )
+    }
+    val scrimAlpha: () -> Float = {
+        val raw = collapseFraction()
+        if (reduced) {
+            if (raw > 0.05f) 1f else 0f
+        } else {
+            val t = (raw / 0.35f).coerceIn(0f, 1f)
+            t * t * (3f - 2f * t)
+        }
+    }
+
+    Box(
+        modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val p = if (reduced) 0f else collapseFraction().coerceIn(0f, 1f)
+                val headerHeight = expandedPx - (expandedPx - collapsedPx) * p
+                val targetHeight = (headerHeight + softTailPx).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(
+                    constraints.copy(minHeight = targetHeight, maxHeight = targetHeight),
+                )
+                layout(placeable.width, targetHeight) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+            .graphicsLayer { alpha = scrimAlpha() },
+    ) {
+        if (hazeState != null) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .hazeEffect(
+                        state = hazeState,
+                        style = HazeStyle(
+                            backgroundColor = palette.background,
+                            tint = HazeTint(palette.background.copy(alpha = 0.76f)),
+                            blurRadius = blurRadius,
+                            noiseFactor = 0f,
+                            fallbackTint = HazeTint(palette.background.copy(alpha = 0.80f)),
+                        ),
+                    ) {
+                        inputScale = hazeScale
+                        mask = fadeMask
+                    },
+            )
+        } else {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val scrim = Brush.verticalGradient(
+                            0f to palette.background.copy(alpha = 0.80f),
+                            0.58f to palette.background.copy(alpha = 0.76f),
+                            0.84f to palette.background.copy(alpha = 0.34f),
+                            1f to Color.Transparent,
+                        )
+                        onDrawBehind { drawRect(scrim) }
+                    },
+            )
+        }
+    }
+}
+
+/**
+ * Section 1: Collapsing/shrinking "Soneth" wordmark header. The translucent blurred
+ * backdrop is rendered by [BrandedHomeHeaderBackdrop] as a sibling right underneath.
  */
 @Composable
 internal fun BrandedHomeHeader(
@@ -117,7 +217,8 @@ internal fun BrandedHomeHeader(
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
     val density = LocalDensity.current
-    val expandedPx = with(density) { homeHeaderExpandedHeight(density.fontScale).toPx() }
+    val expandedHeight = homeHeaderExpandedHeight(density.fontScale)
+    val expandedPx = with(density) { expandedHeight.toPx() }
     val collapsedPx = with(density) { homeHeaderCollapsedHeight(density.fontScale).toPx() }
 
     Box(
@@ -134,23 +235,13 @@ internal fun BrandedHomeHeader(
                     placeable.placeRelative(0, 0)
                 }
             }
-            .drawWithCache {
-                val scrim = Brush.verticalGradient(
-                    0f to palette.background,
-                    0.78f to palette.background,
-                    1f to palette.background.copy(alpha = 0f),
-                )
-                onDrawBehind {
-                    drawRect(scrim, topLeft = Offset.Zero, size = Size(size.width, size.height))
-                }
-            }
+            .clipToBounds()
             // Prevent taps on the pinned header from activating cards underneath while preserving scroll.
-            .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
-            .padding(horizontal = gutter),
+            .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(horizontal = gutter),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -171,8 +262,8 @@ internal fun BrandedHomeHeader(
             )
             AnimatedVisibility(
                 visible = offline,
-                enter = if (reduced) EnterTransition.None else fadeIn(tween(200, easing = LiquidEase)) + scaleIn(tween(200, easing = LiquidEase), initialScale = 0.88f),
-                exit = if (reduced) ExitTransition.None else fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.88f),
+                enter = if (reduced) EnterTransition.None else fadeIn(BrandedMotion.dialog(false)) + scaleIn(BrandedMotion.dialog(false), initialScale = 0.88f),
+                exit = if (reduced) ExitTransition.None else fadeOut(BrandedMotion.menu(false)) + scaleOut(BrandedMotion.menu(false), targetScale = 0.88f),
             ) {
                 Box(
                     Modifier
@@ -239,8 +330,10 @@ internal fun HomeQuickAccessGrid(
                 artworkUrl = recentTrack?.coverUrl.orEmpty(),
                 testTag = "home-quick-recent",
                 onClick = {
-                    if (recentTrack != null) actions.play(recentTrack, state.continueTracks)
-                    else actions.openLibrary("all")
+                    if (recentTrack != null) {
+                        actions.playCollection?.invoke(state.continueTracks)
+                            ?: actions.play(recentTrack, state.continueTracks)
+                    } else actions.openLibrary("all")
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -279,8 +372,10 @@ internal fun HomeQuickAccessGrid(
                     artworkUrl = recentTrack?.coverUrl.orEmpty(),
                     testTag = "home-quick-recent",
                     onClick = {
-                        if (recentTrack != null) actions.play(recentTrack, state.continueTracks)
-                        else actions.openLibrary("all")
+                        if (recentTrack != null) {
+                            actions.playCollection?.invoke(state.continueTracks)
+                                ?: actions.play(recentTrack, state.continueTracks)
+                        } else actions.openLibrary("all")
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -453,65 +548,52 @@ private fun QuickActionTile(
 @Composable
 internal fun HomeForYouHeader(
     title: String,
-    subtitle: String,
     loading: Boolean,
     onRefresh: (() -> Unit)?,
     gutter: Dp,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp).heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (onRefresh != null) {
-                val reducedRefresh = LocalReduceMotion.current
-                BrandedIconButton(
-                    onClick = onRefresh,
-                    enabled = !loading,
-                    contentDescription = "Обновить «$title»",
-                ) {
-                    AnimatedContent(
-                        targetState = loading,
-                        label = "for-you-refresh",
-                        transitionSpec = {
-                            if (reducedRefresh) {
-                                (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
-                            } else {
-                                (fadeIn(tween(180, easing = LiquidEase)) + scaleIn(tween(180), initialScale = 0.8f)) togetherWith
-                                    (fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.8f))
-                            }
-                        },
-                    ) { isLoading ->
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+    Row(
+        Modifier.fillMaxWidth().padding(start = gutter, end = gutter, top = 14.dp, bottom = 2.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onRefresh != null) {
+            val reducedRefresh = LocalReduceMotion.current
+            BrandedIconButton(
+                onClick = onRefresh,
+                enabled = !loading,
+                contentDescription = "Обновить «$title»",
+            ) {
+                AnimatedContent(
+                    targetState = loading,
+                    label = "for-you-refresh",
+                    transitionSpec = {
+                        if (reducedRefresh) {
+                            (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
                         } else {
-                            AnimatedIcon(AppIcons.Refresh, null, Modifier.size(20.dp))
+                            (fadeIn(BrandedMotion.state(false)) + scaleIn(BrandedMotion.state(false), initialScale = 0.8f)) togetherWith
+                                (fadeOut(BrandedMotion.switch(false)) + scaleOut(BrandedMotion.switch(false), targetScale = 0.8f))
                         }
+                    },
+                ) { isLoading ->
+                    if (isLoading) {
+                        BrandedSpinner(
+                            size = 18.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        AnimatedIcon(AppIcons.Refresh, null, Modifier.size(20.dp))
                     }
                 }
             }
-        }
-        if (subtitle.isNotBlank()) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
         }
     }
 }
@@ -571,8 +653,12 @@ internal fun HomeForYouRow(
     ) {
         items(collections, key = { it.id }) { collection ->
             val mix = collection.mixId?.let { id -> state.dailyMixes.firstOrNull { it.id == id } }
+            val playableTracks = collection.tracks.takeUnless {
+                collection.availability == TrackAvailability.UNAVAILABLE ||
+                    collection.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+            }.orEmpty()
             val canOpen = (mix != null && actions.openMix != null) ||
-                collection.tracks.isNotEmpty() ||
+                playableTracks.isNotEmpty() ||
                 (collection.artistKey != null && actions.openArtist != null)
             EditorialCollectionCard(
                 collection = collection,
@@ -581,7 +667,10 @@ internal fun HomeForYouRow(
                 onClick = {
                     when {
                         mix != null && actions.openMix != null -> actions.openMix.invoke(mix)
-                        collection.tracks.isNotEmpty() -> actions.play(collection.tracks.first(), collection.tracks)
+                        playableTracks.isNotEmpty() -> {
+                            actions.playCollection?.invoke(playableTracks)
+                                ?: actions.play(playableTracks.first(), playableTracks)
+                        }
                         collection.artistKey != null -> actions.openArtist?.invoke(collection.artistKey)
                     }
                 },
@@ -604,9 +693,17 @@ private fun EditorialCollectionCard(
         HomeCollectionKind.TASTE_PICK -> "Для вас"
         HomeCollectionKind.THEMATIC -> "Подборка"
     }
+    val unavailable = collection.availability == TrackAvailability.UNAVAILABLE ||
+        collection.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+    val availabilityCaption = when (collection.availability) {
+        TrackAvailability.UNAVAILABLE -> "Недоступен"
+        TrackAvailability.OFFLINE_UNAVAILABLE -> "Нужен интернет"
+        else -> null
+    }
     Column(
         modifier
-            .width(214.dp)
+            .width(252.dp)
+            .alpha(if (unavailable) 0.56f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (enabled) {
@@ -628,7 +725,7 @@ private fun EditorialCollectionCard(
             aspectRatio = 16f / 10f,
             badgeText = tag,
             fallbackIcon = if (collection.kind == HomeCollectionKind.FAVORITE_ARTIST) LiquidIcons.Person else LiquidIcons.Wave,
-            showPlayCue = collection.tracks.isNotEmpty(),
+            showPlayCue = !unavailable && collection.tracks.isNotEmpty(),
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
@@ -639,7 +736,16 @@ private fun EditorialCollectionCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp),
         )
-        if (collection.subtitle.isNotBlank()) {
+        if (availabilityCaption != null) {
+            Text(
+                text = availabilityCaption,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (collection.availability == TrackAvailability.UNAVAILABLE) colors.error else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else if (collection.subtitle.isNotBlank()) {
             Text(
                 text = collection.subtitle,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
@@ -662,18 +768,9 @@ internal fun HomeDiscoveriesSection(
     gutter: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().testTag("home-discoveries-section")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
             HomeSectionHeading("Открытия")
-            Text(
-                text = "Новые исполнители и треки, которые вы ещё не слушали",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
         }
         LazyRow(
             modifier = Modifier.fillMaxWidth().testTag("home-discoveries-row"),
@@ -681,8 +778,12 @@ internal fun HomeDiscoveriesSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(discoveries, key = { it.id }) { item ->
-                val canOpen = item.track != null ||
-                    item.tracks.isNotEmpty() ||
+                val unavailable = item.availability == TrackAvailability.UNAVAILABLE ||
+                    item.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+                val discoveryTracks = remember(item.track, item.tracks) {
+                    (listOfNotNull(item.track) + item.tracks).distinctBy { it.id }
+                }
+                val canOpen = (!unavailable && discoveryTracks.isNotEmpty()) ||
                     (item.artistKey != null && actions.openArtist != null)
                 EditorialDiscoveryCard(
                     item = item,
@@ -690,11 +791,10 @@ internal fun HomeDiscoveriesSection(
                     modifier = liquidItemMotion(),
                     onClick = {
                         when {
-                            item.track != null -> {
-                                val queue = (listOf(item.track) + item.tracks).distinctBy { it.id }
-                                actions.play(item.track, queue)
+                            !unavailable && discoveryTracks.isNotEmpty() -> {
+                                actions.playCollection?.invoke(discoveryTracks)
+                                    ?: actions.play(discoveryTracks.first(), discoveryTracks)
                             }
-                            item.tracks.isNotEmpty() -> actions.play(item.tracks.first(), item.tracks)
                             item.artistKey != null -> actions.openArtist?.invoke(item.artistKey)
                         }
                     },
@@ -712,9 +812,17 @@ private fun EditorialDiscoveryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val unavailable = item.availability == TrackAvailability.UNAVAILABLE ||
+        item.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+    val availabilityCaption = when (item.availability) {
+        TrackAvailability.UNAVAILABLE -> "Недоступен"
+        TrackAvailability.OFFLINE_UNAVAILABLE -> "Нужен интернет"
+        else -> null
+    }
     Column(
         modifier
-            .width(168.dp)
+            .width(200.dp)
+            .alpha(if (unavailable) 0.56f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (enabled) {
@@ -736,7 +844,7 @@ private fun EditorialDiscoveryCard(
             aspectRatio = 5f / 4f,
             badgeText = if (item.isNewArtist) "Новый артист" else null,
             fallbackIcon = if (item.isNewArtist) LiquidIcons.Person else LiquidIcons.Music,
-            showPlayCue = item.track != null || item.tracks.isNotEmpty(),
+            showPlayCue = !unavailable && (item.track != null || item.tracks.isNotEmpty()),
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
@@ -747,7 +855,16 @@ private fun EditorialDiscoveryCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp),
         )
-        if (item.subtitle.isNotBlank()) {
+        if (availabilityCaption != null) {
+            Text(
+                text = availabilityCaption,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (item.availability == TrackAvailability.UNAVAILABLE) colors.error else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else if (item.subtitle.isNotBlank()) {
             Text(
                 text = item.subtitle,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
@@ -770,18 +887,9 @@ internal fun HomeNewReleasesSection(
     gutter: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().testTag("home-new-releases-section")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
             HomeSectionHeading("Новые релизы")
-            Text(
-                text = "Свежие релизы любимых и близких по вкусу артистов",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
         }
         LazyRow(
             modifier = Modifier.fillMaxWidth().testTag("home-new-releases-row"),
@@ -789,19 +897,24 @@ internal fun HomeNewReleasesSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(releases, key = { it.id }) { release ->
+                val unavailable = release.availability == TrackAvailability.UNAVAILABLE ||
+                    release.availability == TrackAvailability.OFFLINE_UNAVAILABLE
                 val canOpenAlbum = release.albumKey != null && actions.openAlbum != null
-                val canOpen = canOpenAlbum || release.sampleTrack != null
+                val canOpen = canOpenAlbum || (!unavailable && release.sampleTrack != null)
                 EditorialReleaseCard(
                     release = release,
                     enabled = canOpen,
-                    showPlayCue = release.sampleTrack != null && !canOpenAlbum,
+                    showPlayCue = !unavailable && release.sampleTrack != null && !canOpenAlbum,
                     modifier = liquidItemMotion(),
                     onClick = {
                         when {
                             release.albumKey != null && actions.openAlbum != null ->
                                 actions.openAlbum.invoke(release.albumKey)
-                            release.sampleTrack != null ->
-                                actions.play(release.sampleTrack, listOf(release.sampleTrack))
+                            !unavailable && release.sampleTrack != null -> {
+                                val queue = listOf(release.sampleTrack)
+                                actions.playCollection?.invoke(queue)
+                                    ?: actions.play(release.sampleTrack, queue)
+                            }
                             release.albumKey != null ->
                                 actions.openAlbum?.invoke(release.albumKey)
                         }
@@ -821,6 +934,13 @@ private fun EditorialReleaseCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val unavailable = release.availability == TrackAvailability.UNAVAILABLE ||
+        release.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+    val availabilityCaption = when (release.availability) {
+        TrackAvailability.UNAVAILABLE -> "Недоступен"
+        TrackAvailability.OFFLINE_UNAVAILABLE -> "Нужен интернет"
+        else -> null
+    }
     val typeBadge = when (release.releaseType) {
         ReleaseType.ALBUM -> "Альбом"
         ReleaseType.EP -> "EP"
@@ -829,7 +949,8 @@ private fun EditorialReleaseCard(
     }
     Column(
         modifier
-            .width(172.dp)
+            .width(204.dp)
+            .alpha(if (unavailable) 0.56f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (enabled) {
@@ -873,7 +994,16 @@ private fun EditorialReleaseCard(
             )
         }
         val dateText = release.releaseDate.trim()
-        if (dateText.isNotEmpty()) {
+        if (availabilityCaption != null) {
+            Text(
+                text = availabilityCaption,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (release.availability == TrackAvailability.UNAVAILABLE) colors.error else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        } else if (dateText.isNotEmpty()) {
             val dateColor = if (contrastInk(colors.background, colors.primary) == colors.primary) {
                 colors.primary
             } else {
@@ -934,7 +1064,7 @@ private fun EditorialRectangularArtwork(
             model?.let {
                 ImageRequest.Builder(context)
                     .data(it)
-                    .crossfade(if (reduced) 0 else 220)
+                    .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
                     .build()
             }
         }
@@ -1112,7 +1242,9 @@ private fun HomeLightPlaylistTile(
 ) {
     val colors = MaterialTheme.colorScheme
     val contour = brandedContourColor()
-    val canPlay = playlist.trackCount > 0
+    val offline = LocalOffline.current
+    val canPlay = playlist.canPlay(offline)
+    val subtitle = playlist.availabilitySubtitle(offline)
     var menuOpen by remember(playlist.id) { mutableStateOf(false) }
 
     Column(
@@ -1182,7 +1314,7 @@ private fun HomeLightPlaylistTile(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = trackCountLabel(playlist.trackCount),
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
@@ -1200,7 +1332,7 @@ private fun HomeLightPlaylistTile(
                 LiquidMenu(menuOpen, { menuOpen = false }) {
                     LiquidMenuHeader(
                         playlist.title,
-                        trackCountLabel(playlist.trackCount),
+                        subtitle,
                         artwork = playlist.coverUrl.takeIf { it.isNotBlank() },
                         icon = LiquidIcons.Library,
                     )

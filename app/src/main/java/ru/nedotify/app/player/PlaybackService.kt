@@ -52,15 +52,76 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun offlinePackageReadFailed(errorCode: Int): Boolean = errorCode in setOf(
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
     PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
     PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
     PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
 )
+
+internal fun findNextPlayableWindowIndex(
+    timeline: Timeline,
+    currentIndex: Int,
+    repeatMode: Int,
+    shuffleModeEnabled: Boolean,
+    isPlayable: (Int) -> Boolean,
+): Int? {
+    if (timeline.isEmpty || currentIndex !in 0 until timeline.windowCount) return null
+    val visited = HashSet<Int>(timeline.windowCount)
+    visited += currentIndex
+    val effectiveRepeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+    var cursor = currentIndex
+    while (true) {
+        val next = timeline.getNextWindowIndex(cursor, effectiveRepeatMode, shuffleModeEnabled)
+        if (next == C.INDEX_UNSET || !visited.add(next)) return null
+        if (isPlayable(next)) return next
+        cursor = next
+    }
+}
 
 private fun shouldRetryRemoteSource(errorCode: Int): Boolean =
     errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
         errorCode in PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED..PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+
+internal fun shouldInvalidateStreamOnPlaybackStatus(status: Int?): Boolean =
+    status in setOf(401, 403, 410)
+
+internal fun shouldRetryPlaybackError(
+    error: Throwable,
+    errorCode: Int,
+    retryCount: Int,
+    playWhenReady: Boolean,
+    offline: Boolean,
+    searchLocalOnly: Boolean,
+): Boolean = retryCount == 0 &&
+    playWhenReady &&
+    !offline &&
+    !searchLocalOnly &&
+    shouldRetryRemoteSource(errorCode) &&
+    classifyAvailabilityFailure(error, offline = false) != TrackAvailability.UNAVAILABLE
+
+internal fun resolvePlaybackUnavailableReason(
+    error: Throwable,
+    isLocal: Boolean,
+    existingReason: String? = null,
+): String {
+    val specific = mediaSessionError(error)?.takeIf(String::isNotBlank)
+        ?: generateSequence<Throwable>(error) { it.cause }.take(12)
+            .filterIsInstance<DeterministicAudioDefect>()
+            .firstOrNull()?.message?.trim()?.take(240)?.takeIf(String::isNotBlank)
+    if (specific != null) return specific
+    existingReason?.trim()?.take(240)?.takeIf(String::isNotBlank)?.let { return it }
+    return if (isLocal) "Файл не найден на устройстве" else "Трек недоступен"
+}
+
+internal fun finishSkippedPlaybackRetry(
+    clearSuppression: () -> Unit,
+    recordSkipped: () -> Unit,
+) {
+    clearSuppression()
+    recordSkipped()
+}
 
 private class PlaybackSourceRetry(val failedSource: String?) {
     val pending = AtomicBoolean(true)
@@ -102,6 +163,7 @@ class PlaybackService:MediaSessionService() {
         }
     }}
     private var retryCount=0
+    private var consecutiveUnavailableSkips = 0
     private var replacementAfterFailure: MediaItem? = null
     private val resolvedOrigins=LruCache<MediaItem,String>(128)
     private val resolvedUrls=LruCache<MediaItem,String>(128)
@@ -195,6 +257,8 @@ class PlaybackService:MediaSessionService() {
         var nextPool = 0L
         var consecutiveFillFailures = 0
         var consecutiveRemoteErrors = 0
+        var consecutivePlaybackFailures = 0
+        var playbackErrorHalted = false
         var pausedRefillAttempts = 0
         var statusMessage: String? = null
         var networkFallback = false
@@ -343,7 +407,15 @@ class PlaybackService:MediaSessionService() {
             onSleepTrackEnd = PlaybackSleepTimer::trackEnded
             // A user action supersedes the running restore/autoplay/refresh requests.
             // It never cancels a queue selection: the queue the user asked for survives.
-            onUserInteraction={interactionVersion++;restore?.cancel();recovery?.cancel();retryCount=0;replacementAfterFailure=null;decks.suppressPlaybackError(false)}
+            onUserInteraction={
+                interactionVersion++;restore?.cancel();recovery?.cancel();retryCount=0;replacementAfterFailure=null;decks.suppressPlaybackError(false)
+                if (isControllerRequest) {
+                    waveRun?.let { run ->
+                        run.consecutivePlaybackFailures = 0
+                        run.playbackErrorHalted = false
+                    }
+                }
+            }
             // The environment changed or another controller paused: a play that is
             // already queued must not resume, but the pending selection is untouched.
             onPlaybackInterrupted={explicitPause->
@@ -361,6 +433,7 @@ class PlaybackService:MediaSessionService() {
             }
             onQueueSet={id,index,startPosition->
                 restoreCompleted=true;setQueueRecovery(false);autoplayRetryAt=0L
+                consecutiveUnavailableSkips = 0
                 explicitQueueBoundaryId=id;explicitQueueBoundaryIndex=index
                 historySeek=null
                 selectedRepeatId=null
@@ -372,6 +445,7 @@ class PlaybackService:MediaSessionService() {
             onSeekCommand={index,command->
                 historySeek=null
                 if(isControllerRequest) {
+                    consecutiveUnavailableSkips = 0
                     if(index==player.currentMediaItemIndex)history.invalidateEarlySkip()
                     else if(index in 0 until player.mediaItemCount) {
                         val next=command==Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM || command==Player.COMMAND_SEEK_TO_NEXT
@@ -436,7 +510,14 @@ class PlaybackService:MediaSessionService() {
                 scope.launch { yield(); showWaveItem(player.currentMediaItem) }
                 scheduleWave()
             }
-            onStandbyError = { item ->
+            onStandbyError = { item, error ->
+                val offlineAsset = item.localConfiguration?.tag as? OfflineAsset
+                if (offlineAsset != null && offlinePackageReadFailed(error.errorCode)) {
+                    val reason = "Не удалось прочитать скачанный трек. Загрузите его повторно"
+                    scope.launch {
+                        app.downloads.invalidateCorruptedOfflineCopy(offlineAsset.id, offlineAsset.generation, reason)
+                    }
+                }
                 val run = waveRun
                 if (run != null && item.waveRecording() != null && item.mediaId != player.currentMediaItem?.mediaId) {
                     run.failed += item.mediaId
@@ -552,6 +633,8 @@ class PlaybackService:MediaSessionService() {
                                     if (retry) {
                                         run.consecutiveFillFailures = 0
                                         run.consecutiveRemoteErrors = 0
+                                        run.consecutivePlaybackFailures = 0
+                                        run.playbackErrorHalted = false
                                         run.pausedRefillAttempts = 0
                                         run.nextAttempt = 0L
                                         run.networkFallback = false
@@ -659,6 +742,7 @@ class PlaybackService:MediaSessionService() {
                             // does not, so the pending selection is guarded by its own version.
                             interactionVersion++;selectionVersion++
                             waveStarting?.cancel(); stopWave()
+                            consecutiveUnavailableSkips = 0
                             restore?.cancel();recovery?.cancel();pendingSet?.cancel();retryCount=0;decks.cancelTransition(false)
                             pendingResumption=null
                             val generation=decision.startGeneration
@@ -775,6 +859,8 @@ class PlaybackService:MediaSessionService() {
                     it.revision++
                     if (playWhenReady) {
                         it.pausedRefillAttempts = 0
+                        it.consecutivePlaybackFailures = 0
+                        it.playbackErrorHalted = false
                         if (it.consecutiveFillFailures > 0 && waveAheadCount() == 0) {
                             it.nextAttempt = 0L
                         }
@@ -810,8 +896,19 @@ class PlaybackService:MediaSessionService() {
                     "buffered" to player.bufferedPosition,"pwr" to player.playWhenReady,
                     "id" to player.currentMediaItem?.mediaId)
                 if(state==Player.STATE_READY){
+                    consecutiveUnavailableSkips = 0
                     app.playbackStartIntent.clearYouTubeFallback()
+                    player.currentMediaItem?.let { readyItem ->
+                        val id = readyItem.mediaId
+                        if (id.isNotBlank() && !id.startsWith("hitmos:")) {
+                            val isLocal = readyItem.localConfiguration?.tag !is OfflineAsset &&
+                                readyItem.localConfiguration?.uri?.scheme in setOf("content", "file")
+                            repository.availability.recordPlaybackOutcome(id, TrackAvailability.AVAILABLE, isLocal = isLocal)
+                        }
+                    }
                     waveRun?.let {
+                        it.consecutivePlaybackFailures = 0
+                        it.playbackErrorHalted = false
                         if (player.currentMediaItem?.localConfiguration?.tag is WaveAudio) {
                             it.consecutiveRemoteErrors = 0
                         }
@@ -832,14 +929,21 @@ class PlaybackService:MediaSessionService() {
                     "retry" to retryCount,"route" to PlaybackDiagnostics.route())
                 originIsland.onPlaybackError()
                 val item=player.currentMediaItem
-                if (item != null && mediaResponseStatus(error) in setOf(403, 410)) {
+                if (item != null && shouldInvalidateStreamOnPlaybackStatus(mediaResponseStatus(error))) {
                     resolvedUrls.remove(item)?.let { url ->
                         scope.launch { repository.invalidatePlaybackStream(item.mediaId, url) }
                     }
                 }
                 val failedSource = item?.let(resolvedOrigins::get)
                 val waveItem = item?.takeIf { it.waveRecording() != null && waveRun != null && decks.playWhenReady }
-                val canRetry = retryCount == 0 && player.playWhenReady && shouldRetryRemoteSource(error.errorCode)
+                val canRetry = shouldRetryPlaybackError(
+                    error = error,
+                    errorCode = error.errorCode,
+                    retryCount = retryCount,
+                    playWhenReady = player.playWhenReady,
+                    offline = offlineMode.value,
+                    searchLocalOnly = item?.searchLocalOnly() == true,
+                )
                 val retryWave = shouldRetryWavePlaybackError(
                     isWaveAudio = waveItem?.localConfiguration?.tag is WaveAudio,
                     failedSource = failedSource,
@@ -848,19 +952,27 @@ class PlaybackService:MediaSessionService() {
                     offline = offlineMode.value,
                     retryableCode = shouldRetryRemoteSource(error.errorCode),
                 )
-                if (waveItem != null && (!canRetry || !retryWave)) {
-                    failWaveItem(waveItem)
-                    return
-                }
                 val offline=item?.localConfiguration?.tag as? OfflineAsset
                 if(offline!=null) {
                     if(offlinePackageReadFailed(error.errorCode)) {
                         val reason="Не удалось прочитать скачанный трек. Загрузите его повторно"
-                        session.sendError(SessionError(SessionError.ERROR_IO,reason))
                         scope.launch {
                             app.downloads.invalidateCorruptedOfflineCopy(offline.id, offline.generation, reason)
                         }
-                    } else reportPlaybackError(error)
+                        if (waveItem != null) {
+                            failWaveItem(waveItem, error)
+                        } else {
+                            session.sendError(SessionError(SessionError.ERROR_IO,reason))
+                        }
+                    } else if (waveItem != null) {
+                        failWaveItem(waveItem, error)
+                    } else {
+                        reportPlaybackError(error)
+                    }
+                    return
+                }
+                if (waveItem != null && (!canRetry || !retryWave)) {
+                    failWaveItem(waveItem, error)
                     return
                 }
                 val id=item?.mediaId
@@ -872,7 +984,7 @@ class PlaybackService:MediaSessionService() {
                 // A self-healing error must not be shown: the automatic recovery runs
                 // first and reports the failure only when it does not help.
                 if(item==null || id==null || !canRetry) {
-                    reportPlaybackError(error);return
+                    handleTerminalPlaybackError(error, item, id, waveItem, offline);return
                 }
                 retryCount++
                 decks.suppressPlaybackError(true)
@@ -901,14 +1013,19 @@ class PlaybackService:MediaSessionService() {
                             // Preparing clears the old error. A replacement can fail
                             // before READY, so its error must already be observable.
                             decks.suppressPlaybackError(false)
-                        } else PlaybackDiagnostics.record("retry.skipped","id" to id,
-                            "current" to player.currentMediaItem?.mediaId,"pwr" to player.playWhenReady,
-                            "index" to player.currentMediaItemIndex,"destroyed" to destroyed)
+                        } else finishSkippedPlaybackRetry(
+                            clearSuppression = { decks.suppressPlaybackError(false) },
+                            recordSkipped = {
+                                PlaybackDiagnostics.record("retry.skipped","id" to id,
+                                    "current" to player.currentMediaItem?.mediaId,"pwr" to player.playWhenReady,
+                                    "index" to player.currentMediaItemIndex,"destroyed" to destroyed)
+                            },
+                        )
                     } catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception) {
                         // The recovery did not help: the failure is reported like any
                         // other playback error.
-                        if (waveItem != null) failWaveItem(waveItem) else reportPlaybackError(error)
+                        if (waveItem != null) failWaveItem(waveItem, error) else handleTerminalPlaybackError(error, item, id, waveItem, offline)
                     }
                 }
             }
@@ -1014,6 +1131,8 @@ class PlaybackService:MediaSessionService() {
                             run.nextAttempt = 0
                             run.consecutiveFillFailures = 0
                             run.consecutiveRemoteErrors = 0
+                            run.consecutivePlaybackFailures = 0
+                            run.playbackErrorHalted = false
                             run.pausedRefillAttempts = 0
                             run.statusMessage = null
                         }
@@ -1076,6 +1195,8 @@ class PlaybackService:MediaSessionService() {
                     run.nextAttempt = 0L
                     run.consecutiveFillFailures = 0
                     run.consecutiveRemoteErrors = 0
+                    run.consecutivePlaybackFailures = 0
+                    run.playbackErrorHalted = false
                     run.pausedRefillAttempts = 0
                     run.statusMessage = null
                     run.fillWork?.cancel()
@@ -1178,6 +1299,8 @@ class PlaybackService:MediaSessionService() {
         run.nextPool = 0L
         run.nextAttempt = 0L
         run.consecutiveFillFailures = 0
+        run.consecutivePlaybackFailures = 0
+        run.playbackErrorHalted = false
         run.pausedRefillAttempts = 0
         run.statusMessage = null
         run.fillWork?.cancel()
@@ -1272,6 +1395,7 @@ class PlaybackService:MediaSessionService() {
 
     private suspend fun startWave(generation: Long, settings: WaveSettings = currentWaveSettings): SessionResult {
         if (!app.playbackStartIntent.permits(generation)) return SessionResult(SessionResult.RESULT_SUCCESS)
+        consecutiveUnavailableSkips = 0
         waveStarting?.cancel()
         waveStarting = currentCoroutineContext()[Job]
         publishSessionExtras()
@@ -1609,7 +1733,13 @@ class PlaybackService:MediaSessionService() {
         requireModeMatch: Boolean = false,
     ): List<MediaItem> {
         if (count <= 0) return emptyList()
-        val baseEligible = run.pool.filterNot { it.track.id in run.failed || DeletedTracks.isDeleted(it.track.id) }
+        val baseEligible = run.pool.filterNot { candidate ->
+            val hasOffline = run.poolItems[candidate.track.id]?.localConfiguration?.tag is OfflineAsset ||
+                candidate.route?.source == "offline"
+            candidate.track.id in run.failed ||
+                DeletedTracks.isDeleted(candidate.track.id) ||
+                (!hasOffline && repository.availability.isKnownUnavailable(candidate.track.id))
+        }
         val eligible = when {
             requireUnheard -> baseEligible.filterNot { it.familiar }
             requireModeMatch -> baseEligible.filter { candidate ->
@@ -1634,7 +1764,12 @@ class PlaybackService:MediaSessionService() {
     }
 
     private suspend fun prepareWaveItems(run: WaveRun, candidates: List<WaveCandidate>): List<MediaItem> {
-        val tracks = repository.persistAutoplayQueue(candidates.map(WaveCandidate::track))
+        val tracks = repository.persistAutoplayQueue(
+            candidates.filterNot { candidate ->
+                candidate.route?.source !in setOf("offline", "local", "cache") &&
+                    repository.availability.isKnownUnavailable(candidate.track.id)
+            }.map(WaveCandidate::track),
+        )
         val byId = candidates.associateBy { it.track.id }
         val settings = run.settings
         return mediaItems(tracks).mapNotNull { item ->
@@ -1695,10 +1830,42 @@ class PlaybackService:MediaSessionService() {
         publishSessionExtras()
     }
 
-    private fun failWaveItem(item: MediaItem) {
+    private fun failWaveItem(item: MediaItem, error: Throwable? = null) {
         val run = waveRun ?: return
-        decks.suppressPlaybackError(true)
         run.failed += item.mediaId
+        run.consecutivePlaybackFailures++
+        if (error != null && !offlineMode.value && !run.networkFallback &&
+            !item.searchLocalOnly() && !item.mediaId.startsWith("hitmos:") &&
+            classifyAvailabilityFailure(error, offline = false) == TrackAvailability.UNAVAILABLE
+        ) {
+            val existingReason = repository.availability.currentStatus(item.mediaId)
+                ?.takeIf { it.status == TrackAvailability.UNAVAILABLE }?.reason
+            val reason = resolvePlaybackUnavailableReason(error, isLocal = false, existingReason = existingReason)
+            repository.availability.recordPlaybackOutcome(item.mediaId, TrackAvailability.UNAVAILABLE, reason)
+        }
+        if (shouldStopWaveAfterPlaybackFailures(run.consecutivePlaybackFailures)) {
+            run.waitingAfterFailure = false
+            run.resumeOnRetrySuccess = false
+            run.fillWork?.cancel()
+            run.renewWork?.cancel()
+            val message = (error as? PlaybackException)?.let(::mediaSessionError)
+                ?: error?.message?.takeIf(String::isNotBlank)
+                ?: "Не удалось воспроизвести треки в «Моей волне»"
+            run.statusMessage = message
+            decks.cancelTransition()
+            decks.pause()
+            player.stop()
+            decks.suppressPlaybackError(false)
+            run.playbackErrorHalted = true
+            publishSessionExtras()
+            if (error is PlaybackException) {
+                reportPlaybackError(error)
+            } else {
+                session.sendError(SessionError(SessionError.ERROR_IO, message))
+            }
+            return
+        }
+        decks.suppressPlaybackError(true)
         if (item.localConfiguration?.tag is WaveAudio) {
             run.failedRemote += item.mediaId
             run.consecutiveRemoteErrors++
@@ -1734,6 +1901,11 @@ class PlaybackService:MediaSessionService() {
     }
 
     private fun advanceWave(run: WaveRun) {
+        if (run.playbackErrorHalted) {
+            updatePolling()
+            publishSessionExtras()
+            return
+        }
         if (run.reactionPending && run.reactionWork?.isActive != true && !decks.isTransitioning) scheduleWaveReaction(run)
         val elapsed = SystemClock.elapsedRealtime()
         if (elapsed >= run.nextPool && run.poolWork?.isActive != true && run.reactionWork?.isActive != true) {
@@ -2027,6 +2199,8 @@ class PlaybackService:MediaSessionService() {
                     run.nextAttempt = 0L
                     run.consecutiveFillFailures = 0
                     run.consecutiveRemoteErrors = 0
+                    run.consecutivePlaybackFailures = 0
+                    run.playbackErrorHalted = false
                     run.pausedRefillAttempts = 0
                     run.statusMessage = null
                     run.failed.removeAll(run.failedRemote); run.failedRemote.clear()
@@ -2071,15 +2245,22 @@ class PlaybackService:MediaSessionService() {
                         val order=DualDeckPlayer.shuffleTraversal(player)
                         replacements.forEach {player.replaceMediaItem(it.index,it.item)}
                         player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,0L))
-                        if(replacements.any {it.index==index}) {
+                        val currentAfter = player.currentMediaItem
+                        val unplayableOffline = offline && currentAfter?.localConfiguration?.tag !is OfflineAsset &&
+                            currentAfter?.localConfiguration?.uri?.scheme !in listOf("content","file")
+                        if (unplayableOffline) {
+                            decks.pause()
+                            player.stop()
+                        } else if(replacements.any {it.index==index}) {
                             player.seekTo(index,position)
                             if(wasPrepared || intent)player.prepare()
                             player.playWhenReady=intent
                         }
+                    } else {
+                        val current=player.currentMediaItem
+                        if(offline && current?.localConfiguration?.tag !is OfflineAsset &&
+                            current?.localConfiguration?.uri?.scheme !in listOf("content","file"))decks.pause()
                     }
-                    val current=player.currentMediaItem
-                    if(offline && current?.localConfiguration?.tag !is OfflineAsset &&
-                        current?.localConfiguration?.uri?.scheme !in listOf("content","file"))decks.pause()
                 })
             if(applied)return
             delay(50)
@@ -2183,10 +2364,10 @@ class PlaybackService:MediaSessionService() {
         val status = deriveWaveStatus(
             waveActive = run != null,
             starting = waveStarting?.isActive == true,
-            replenishing = run != null && (run.fillWork?.isActive == true || run.reactionWork?.isActive == true || !run.initialized),
+            replenishing = run != null && !run.playbackErrorHalted && (run.fillWork?.isActive == true || run.reactionWork?.isActive == true || !run.initialized),
             playWhenReady = ::decks.isInitialized && decks.playWhenReady,
-            aheadCount = ahead,
-            consecutiveFailures = run?.consecutiveFillFailures ?: 0,
+            aheadCount = if (run?.playbackErrorHalted == true) 0 else ahead,
+            consecutiveFailures = if (run?.playbackErrorHalted == true) maxOf(run.consecutiveFillFailures, 1) else (run?.consecutiveFillFailures ?: 0),
             offline = offline,
             hasPoolCandidates = run?.pool?.any { it.track.id !in run.failed && it.recordingId !in run.blocked } == true,
             hasErrorMessage = !run?.statusMessage.isNullOrBlank(),
@@ -2250,6 +2431,56 @@ class PlaybackService:MediaSessionService() {
         job.start()
         return future
     }
+    private fun handleTerminalPlaybackError(
+        error: PlaybackException,
+        item: MediaItem?,
+        id: String?,
+        waveItem: MediaItem?,
+        offline: OfflineAsset?,
+    ) {
+        if (id != null && waveItem == null && offline == null) {
+            val skipGlobalRecord = item?.searchLocalOnly() == true || id.startsWith("hitmos:")
+            val unavailable = !skipGlobalRecord &&
+                classifyAvailabilityFailure(error, offlineMode.value) == TrackAvailability.UNAVAILABLE
+            if (unavailable) {
+                val isLocal = item?.localConfiguration?.uri?.scheme in setOf("content", "file")
+                val existingReason = repository.availability.currentStatus(id)
+                    ?.takeIf { it.status == TrackAvailability.UNAVAILABLE }?.reason
+                val reason = resolvePlaybackUnavailableReason(error, isLocal = isLocal, existingReason = existingReason)
+                repository.availability.recordPlaybackOutcome(id, TrackAvailability.UNAVAILABLE, reason, isLocal = isLocal)
+                if (player.playWhenReady && player.mediaItemCount > 1 && consecutiveUnavailableSkips < 3) {
+                    val nextIndex = nextPlayableQueueIndex(player.currentMediaItemIndex)
+                    if (nextIndex != null) {
+                        consecutiveUnavailableSkips++
+                        app.uiEvents.postMessage("Трек недоступен — переходим к следующему")
+                        player.seekToDefaultPosition(nextIndex)
+                        player.prepare()
+                        player.play()
+                        return
+                    }
+                }
+            }
+        }
+        reportPlaybackError(error)
+    }
+
+    private fun nextPlayableQueueIndex(currentIndex: Int): Int? {
+        val offline = offlineMode.value
+        return findNextPlayableWindowIndex(
+            timeline = player.currentTimeline,
+            currentIndex = currentIndex,
+            repeatMode = player.repeatMode,
+            shuffleModeEnabled = player.shuffleModeEnabled,
+        ) { idx ->
+            if (idx !in 0 until player.mediaItemCount) return@findNextPlayableWindowIndex false
+            val candidate = player.getMediaItemAt(idx)
+            if (candidate.localConfiguration?.tag is OfflineAsset) return@findNextPlayableWindowIndex true
+            val isLocalUri = candidate.localConfiguration?.uri?.scheme in setOf("content", "file")
+            if (offline && !isLocalUri) return@findNextPlayableWindowIndex false
+            !repository.availability.isKnownUnavailable(candidate.mediaId)
+        }
+    }
+
     /** The failure is reported only when no automatic recovery can hide it. */
     private fun reportPlaybackError(error:PlaybackException) {
         decks.suppressPlaybackError(false)

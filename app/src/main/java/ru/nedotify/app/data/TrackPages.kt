@@ -11,7 +11,7 @@ private val soundCloudTrackPath = Regex("/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+")
 private val soundCloudReservedPaths = setOf("/tracks", "/search", "/discover", "/settings")
 
 internal fun canonicalTrackPage(track: Track): String = when (track.source) {
-    "deezer", "spotify", "lmusic" -> extraTrackPage(track.source, track.sourceId, track.sourceUrl)
+    "deezer", "spotify", "itunes", "lmusic" -> extraTrackPage(track.source, track.sourceId, track.sourceUrl)
     "youtube" -> if (youtubeVideoIdPattern.matches(track.sourceId)) "https://music.youtube.com/watch?v=${track.sourceId}" else ""
     "yandex" -> if (yandexTrackIdPattern.matches(track.sourceId)) "https://music.yandex.ru/track/${track.sourceId}" else ""
     "vk" -> if (vkAudioIdPattern.matches(track.sourceId)) "https://vk.com/audio${track.sourceId}" else ""

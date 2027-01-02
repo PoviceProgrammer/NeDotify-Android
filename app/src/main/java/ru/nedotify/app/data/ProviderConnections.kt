@@ -67,6 +67,8 @@ class ProviderConnections(
     private val spotifyRefresh=SingleFlight<Access>()
     /** One re-validation at a time per credential. */
     private val yandexRevalidation=SingleFlight<YandexVerdict>()
+    /** One Spotify re-validation at a time per access token. */
+    private val spotifyRevalidation=SingleFlight<YandexVerdict>()
     /** One exchange at a time per callback: a repeated delivery spends the code once. */
     private val spotifyExchange=SingleFlight<Unit>()
     private val _status=MutableStateFlow(ProviderConnectionStatus())
@@ -368,12 +370,12 @@ class ProviderConnections(
         }
         val client=lock.withLock {clientId}
         val body=FormBody.Builder().add("client_id",client).add("grant_type","refresh_token").add("refresh_token",current.refresh).build()
-        val response=try {ProviderPayload.json(network,Request.Builder().url(endpoints.spotifyToken).post(body).build())}
+        val response=try {network.oauthJson(Request.Builder().url(endpoints.spotifyToken).post(body).build())}
         catch(error:SourceFailure){
             // A rejected refresh token means the login is over: `invalid_grant`
             // (400) is the normal answer of Spotify for an expired refresh token,
             // and the message must name the credential.
-            val lost=error.httpCode==400||error.httpCode==401
+            val lost=error.httpCode==401 || (error.httpCode==400 && (error as? OAuthFailure)?.oauthError=="invalid_grant")
             if(lost)dropSpotify(current.access,generation)
             throw providerFailure("spotify",error,lost=lost)
         }
@@ -473,8 +475,32 @@ class ProviderConnections(
             val result=ProviderPayload.json(network,request.header("Authorization","Bearer ${refreshed.value}").build(),limit)
             checkAccess("spotify",refreshed);return result
         } catch(retry:SourceFailure) {
-            if(retry.httpCode==401)dropSpotify(refreshed.value,refreshed.generation)
+            if(retry.httpCode==401) {
+                val verdict=revalidateSpotify(refreshed.value)
+                if(verdict==YandexVerdict.DEAD) {
+                    dropSpotify(refreshed.value,refreshed.generation)
+                    throw providerFailure("spotify",retry,lost=true)
+                }
+                throw ProviderRequestRejectedFailure("Spotify отклонил запрос. Повторите попытку или подключите сервис заново",401)
+            }
             throw providerFailure("spotify",retry)
+        }
+    }
+    private suspend fun revalidateSpotify(accessToken:String):YandexVerdict=spotifyRevalidation.run(SecretKeyRef(accessToken),scope) {
+        try {
+            val url=apiUrl(endpoints.spotifyApi,"me")
+            ProviderPayload.json(network,Request.Builder().url(url).header("Authorization","Bearer $accessToken").build())
+            YandexVerdict.ALIVE
+        } catch(error:SourceFailure) {
+            when(error.httpCode) {
+                401->YandexVerdict.DEAD
+                403->YandexVerdict.RESTRICTED
+                else->YandexVerdict.UNKNOWN
+            }
+        } catch(cancelled:CancellationException) {
+            throw cancelled
+        } catch(_:Exception) {
+            YandexVerdict.UNKNOWN
         }
     }
     /**
@@ -542,6 +568,9 @@ class ProviderConnections(
     /** The failure of a provider call, with the service it belongs to named. */
     private fun providerFailure(provider:String,error:SourceFailure,credential:YandexCredentialAction?=null,lost:Boolean=false):SourceFailure {
         val message=providerAuthMessage(provider,error.httpCode,credential,lost)?:return error
+        if(provider=="yandex" && error.httpCode==401 && credential==YandexCredentialAction.KEEP) {
+            return ProviderRequestRejectedFailure(message,error.httpCode)
+        }
         return SourceFailure(message,error.httpCode)
     }
     private fun dropPending(state:String) {

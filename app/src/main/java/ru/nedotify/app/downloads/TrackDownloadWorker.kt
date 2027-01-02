@@ -30,8 +30,10 @@ import ru.nedotify.app.data.OfflineDownload
 import ru.nedotify.app.data.ResolvedStream
 import ru.nedotify.app.data.SourceFailure
 import ru.nedotify.app.data.SourceConnectionFailure
+import ru.nedotify.app.data.TrackAvailability
 import ru.nedotify.app.data.YouTubeGuestAudioUnavailable
 import ru.nedotify.app.data.artworkModel
+import ru.nedotify.app.data.classifyAvailabilityFailure
 import ru.nedotify.app.data.mediaStatusMessage
 import java.io.File
 import java.io.IOException
@@ -64,21 +66,26 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         if (isSlotWorker) return runSlotWorker()
         val trackId = inputData.getString("trackId") ?: return Result.failure()
         val generation = id.toString()
-        val outcome = downloads.trackLocks.withLock(trackId) {
-            val job = currentCoroutineContext().job
-            downloads.registerActiveTrackJob(trackId, generation, job)
-            try {
-                executeTrack(trackId, generation, slotMode = false, initialForeground = false)
-            } finally {
-                downloads.clearActiveTrackJob(trackId, generation, job)
+        val foregroundSession = createForegroundSession()
+        val outcome = try {
+            downloads.trackLocks.withLock(trackId) {
+                val job = currentCoroutineContext().job
+                downloads.registerActiveTrackJob(trackId, generation, job)
+                try {
+                    executeTrack(trackId, generation, slotMode = false, foregroundSession = foregroundSession)
+                } finally {
+                    downloads.clearActiveTrackJob(trackId, generation, job)
+                }
             }
+        } finally {
+            foregroundSession.clear()
         }
         outcome.postAction?.invoke()
         return outcome.result
     }
 
     private suspend fun runSlotWorker(): Result {
-        var foreground = false
+        val foregroundSession = createForegroundSession()
         downloads.registerSlotWorker(slotIndex, id)
         try {
             while (currentCoroutineContext().isActive) {
@@ -116,8 +123,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                                     trackId = trackId,
                                     generation = claimGen,
                                     slotMode = true,
-                                    initialForeground = foreground,
-                                    onForegroundUpdated = { foreground = it },
+                                    foregroundSession = foregroundSession,
                                 )
                             } finally {
                                 downloads.clearActiveTrackJob(trackId, claimGen, job)
@@ -131,6 +137,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
             }
         } finally {
             withContext(NonCancellable) {
+                foregroundSession.clear()
                 downloads.unregisterSlotWorker(slotIndex, id)
             }
         }
@@ -141,8 +148,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
         trackId: String,
         generation: String,
         slotMode: Boolean,
-        initialForeground: Boolean,
-        onForegroundUpdated: (Boolean) -> Unit = {},
+        foregroundSession: DownloadForegroundSession,
     ): TrackExecutionOutcome {
         val record = dao.download(trackId)
         if (record?.generation != generation || record.state !in setOf("queued", "preparing", "downloading")) {
@@ -164,7 +170,6 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
             checkUnmeteredOrThrow()
             startBytes = withContext(Dispatchers.IO) { downloads.storage.bytes(trackId) }
             val quality = app.repository.audioSettings.settings.first().quality
-            var foreground = initialForeground
             suspend fun transferAsset(url: String, mime: String, hlsManifest: HlsPackage?) {
                 val storage=withContext(Dispatchers.IO){downloads.storage}
                 val hls = hlsManifest != null
@@ -190,10 +195,9 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                         var lastNotification=0L
                         for((bytes,total,percent) in updates) {
                             dao.downloadProgress(trackId,generation,bytes,total,percent)
-                            if(foreground && SystemClock.elapsedRealtime()-lastNotification>2000) {
-                                foreground=tryDownloadForeground {setForeground(notification(track.title,percent))}
-                                onForegroundUpdated(foreground)
-                                lastNotification=SystemClock.elapsedRealtime()
+                            if (foregroundSession.active && SystemClock.elapsedRealtime() - lastNotification > 2000) {
+                                foregroundSession.updateProgress(track.title, percent)
+                                lastNotification = SystemClock.elapsedRealtime()
                             }
                         }
                     }
@@ -270,11 +274,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     writer.join()
                 }
                 currentCoroutineContext().ensureActive()
-                val keep = HashSet(observed.keys)
-                if (hlsManifest != null) {
-                    keep += downloadCacheKey(trackId, url)
-                    keep.addAll(hlsManifest.resources.map { downloadCacheKey(trackId, it.url) })
-                }
+                val keep = canonicalPackageKeys(trackId, url, hlsManifest)
                 val size=withContext(Dispatchers.IO){storage.prune(trackId,keep);storage.bytes(trackId)}
                 dao.downloadProgress(trackId, generation, size, maxOf(size, declared), 99f)
                 val verdict=if(hlsManifest!=null) {
@@ -308,17 +308,33 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     throw CancellationException("Replaced")
             }
             var transferMadeProgress = false
+            val lastHlsPackages = mutableMapOf<String, HlsPackage>()
             suspend fun transfer(stream: ResolvedStream) {
                 transferMadeProgress = false
                 val originSource = stream.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
                     ?: throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
                 val mime = stream.mimeType.orEmpty()
                 if (!mime.equals("application/x-mpegURL", true)) {
+                    val key = downloadCacheKey(trackId, stream.url)
+                    var bytesBefore = withContext(Dispatchers.IO) { downloads.storage.cachedBytes(key) }
                     try {
-                        transferAsset(stream.url, mime, null)
+                        runWithSingleProgressiveRestart(
+                            prepareRestart = {
+                                withContext(Dispatchers.IO) { downloads.storage.removeProgressive(trackId, stream.url) }
+                                bytesBefore = 0L
+                                dao.resetDownloadProgress(trackId, generation)
+                                if (dao.downloadState(trackId, generation, "preparing") == 0) {
+                                    throw CancellationException("Replaced")
+                                }
+                                checkUnmeteredOrThrow()
+                            },
+                            attempt = {
+                                transferAsset(stream.url, mime, null)
+                            },
+                        )
                     } catch (error: Exception) {
                         transferMadeProgress = withContext(Dispatchers.IO) {
-                            downloads.storage.cachedBytes(downloadCacheKey(trackId, stream.url)) > 0
+                            downloads.storage.cachedBytes(key) > bytesBefore
                         }
                         throw error
                     }
@@ -341,13 +357,19 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                         if (error is DeterministicAudioDefect || error.httpCode != null || error is SourceConnectionFailure) throw error
                         throw InvalidDownloadedAudio(error.message.orEmpty()).also { it.initCause(error) }
                     }
+                    lastHlsPackages[stream.url] = pack
+                    val mediaBytesBefore = withContext(Dispatchers.IO) { storage.mediaBytes(trackId, pack) }
                     try {
+                        audioDurationDefect(track.durationMs, pack.durationUs / 1_000L)?.let { defect ->
+                            throw DeterministicAudioDefect(defect)
+                        }
                         transferAsset(pack.url, mime, pack)
                         return
                     } catch (error: Exception) {
-                        // The manifest, init block, and keys are not audio progress. Only cached media segment ranges can be resumed.
-                        transferMadeProgress = withContext(Dispatchers.IO) { storage.mediaBytes(trackId, pack) > 0 }
-                        if (!transferMadeProgress) {
+                        // The manifest, init block, and keys are not audio progress. Only newly cached media segment ranges count.
+                        val mediaBytesAfter = withContext(Dispatchers.IO) { storage.mediaBytes(trackId, pack) }
+                        transferMadeProgress = mediaBytesAfter > mediaBytesBefore
+                        if (mediaBytesAfter == 0L) {
                             withContext(Dispatchers.IO) { storage.removeHlsPackageResources(trackId, pack) }
                         }
                         val status = mediaResponseStatus(error)
@@ -357,6 +379,10 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                                     canTrySameRecordingFormat(error, transferMadeProgress, downloads.isNetworkConnected()))
                         )
                         if (!canSwitchVariant) throw error
+                        if (mediaBytesAfter > 0L) {
+                            withContext(Dispatchers.IO) { storage.removeHlsPackageResources(trackId, pack) }
+                            dao.resetDownloadProgress(trackId, generation)
+                        }
                         if (status == null && !canTryAnotherDownloadCandidate(error, transferMadeProgress)) {
                             hlsIoVariantSwitches++
                         }
@@ -366,9 +392,8 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     }
                 }
             }
-            downloadGate(downloads.slots,{
-                foreground=tryDownloadForeground {setForeground(notification(track.title))}
-                onForegroundUpdated(foreground)
+            downloadGate(downloads.slots, {
+                foregroundSession.ensureStarted(track.title)
             }) {
                 if(dao.downloadState(trackId,generation,"preparing")==0)throw CancellationException("Replaced")
                 app.repository.downloadWithCandidates(
@@ -376,12 +401,21 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     canTryNext = { canTryAnotherDownloadCandidate(it, transferMadeProgress) },
                     quality = quality,
                     hasTransferProgress = { transferMadeProgress },
-                    beforeTransfer = { checkUnmeteredOrThrow() },
+                    beforeTransfer = {
+                        transferMadeProgress = false
+                        checkUnmeteredOrThrow()
+                    },
                     cleanupFailedFormat = { failed ->
-                        if (!failed.mimeType.equals("application/x-mpegURL", true)) {
+                        if (failed.mimeType.equals("application/x-mpegURL", true)) {
+                            val pack = lastHlsPackages.remove(failed.url)
+                            withContext(Dispatchers.IO) {
+                                if (pack != null) downloads.storage.removeHlsPackageResources(trackId, pack)
+                                else downloads.storage.remove(trackId)
+                            }
+                        } else {
                             withContext(Dispatchers.IO) { downloads.storage.removeProgressive(trackId, failed.url) }
-                            dao.resetDownloadProgress(trackId, generation)
                         }
+                        dao.resetDownloadProgress(trackId, generation)
                     },
                 ) { stream ->
                     checkUnmeteredOrThrow()
@@ -393,6 +427,7 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                 downloads.retryLedger.clear(trackId)
                 downloads.transientDownloads.clear(trackId)
             }
+            app.repository.availability.recordPlaybackOutcome(trackId, TrackAvailability.AVAILABLE)
             cacheTrackArtwork(track.coverUrl, { app.repository.preferences.appearance.first().offline })
             return TrackExecutionOutcome(
                 result = Result.success(),
@@ -488,12 +523,13 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
                     withContext(Dispatchers.IO) { runCatching { downloads.storage.remove(trackId) } }
                     dao.resetDownloadProgress(trackId, generation)
                 }
+                val finalMessage = message
                 withContext(Dispatchers.IO) { downloads.retryLedger.clear(trackId) }
-                dao.downloadState(trackId,generation,"failed",message)
-                notifyDownloadFailed(trackId, track.title, message)
+                dao.downloadState(trackId, generation, "failed", finalMessage)
+                notifyDownloadFailed(trackId, track.title, finalMessage)
                 return TrackExecutionOutcome(
                     result = Result.failure(),
-                    postAction = { downloads.clearPendingAudioExportOnFailure(trackId, track.title, message) },
+                    postAction = { downloads.clearPendingAudioExportOnFailure(trackId, track.title, finalMessage) },
                 )
             }
         }
@@ -541,15 +577,55 @@ class TrackDownloadWorker(context:Context,params:WorkerParameters):CoroutineWork
             // Permission can be revoked at runtime.
         }
     }
-    private fun notification(title:String,percent:Float=-1f):ForegroundInfo {
-        val channel=DOWNLOAD_CHANNEL
-        val open=PendingIntent.getActivity(applicationContext,0,Intent(applicationContext,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification=NotificationCompat.Builder(applicationContext,channel).setSmallIcon(R.drawable.ic_nedotify)
-            .setContentTitle("Скачивание музыки").setContentText(title).setContentIntent(open)
-            .setProgress(100,percent.coerceIn(0f,100f).toInt(),percent<0).setOngoing(true).setOnlyAlertOnce(true).build()
-        val notificationId = if (isSlotWorker) 200 + slotIndex else (id.hashCode() and 0x3fffffff) + 100
-        return ForegroundInfo(notificationId,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    private val progressNotificationId: Int
+        get() = if (isSlotWorker) 200 + slotIndex else (id.hashCode() and 0x3fffffff) + 100
+
+    private fun createForegroundSession(): DownloadForegroundSession = DownloadForegroundSession(
+        startForeground = { title, percent -> setForeground(notification(title, percent)) },
+        notifyProgress = ::updateProgressNotification,
+        cancelNotification = ::cancelProgressNotification,
+    )
+
+    private fun updateProgressNotification(title: String, percent: Float) {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java) ?: return
+        if (!manager.areNotificationsEnabled()) return
+        try {
+            manager.notify(progressNotificationId, buildProgressNotification(title, percent))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!foregroundStartRestricted(error)) {
+                android.util.Log.w("NeDotify", "Could not update download progress notification", error)
+            }
+        }
     }
+
+    private fun cancelProgressNotification() {
+        runCatching {
+            applicationContext.getSystemService(NotificationManager::class.java)?.cancel(progressNotificationId)
+        }
+    }
+
+    private fun buildProgressNotification(title: String, percent: Float = -1f): Notification {
+        val open = PendingIntent.getActivity(
+            applicationContext,
+            0,
+            Intent(applicationContext, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(applicationContext, DOWNLOAD_CHANNEL)
+            .setSmallIcon(R.drawable.ic_nedotify)
+            .setContentTitle("Скачивание музыки")
+            .setContentText(title)
+            .setContentIntent(open)
+            .setProgress(100, percent.coerceIn(0f, 100f).toInt(), percent < 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun notification(title: String, percent: Float = -1f): ForegroundInfo =
+        ForegroundInfo(progressNotificationId, buildProgressNotification(title, percent), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     companion object {
         internal const val KEY_SLOT_WORKER = "slotWorker"
         internal const val KEY_SLOT_INDEX = "slotIndex"
@@ -642,6 +718,74 @@ internal fun canTrySameRecordingFormat(
 internal fun shouldDeferForMeteredNetwork(wifiOnly: Boolean, isMetered: Boolean): Boolean =
     wifiOnly && isMetered
 
+/**
+ * Coordinates a single `setForeground()` promotion per worker slot and routes subsequent
+ * progress refreshes through `NotificationManager.notify()`, clearing the progress
+ * notification when the worker exits.
+ */
+internal class DownloadForegroundSession(
+    private val startForeground: suspend (title: String, percent: Float) -> Unit,
+    private val notifyProgress: (title: String, percent: Float) -> Unit,
+    private val cancelNotification: () -> Unit,
+) {
+    var attempted: Boolean = false
+        private set
+    var active: Boolean = false
+        private set
+
+    suspend fun ensureStarted(title: String, percent: Float = -1f): Boolean {
+        if (!attempted) {
+            attempted = true
+            active = tryDownloadForeground { startForeground(title, percent) }
+            return active
+        }
+        if (active) {
+            notifyProgress(title, percent)
+        }
+        return active
+    }
+
+    fun updateProgress(title: String, percent: Float) {
+        if (active) {
+            notifyProgress(title, percent)
+        }
+    }
+
+    fun clear() {
+        if (attempted || active) {
+            active = false
+            cancelNotification()
+        }
+    }
+}
+
+/**
+ * Executes a progressive transfer and performs at most one immediate clean restart from byte 0
+ * when the origin triggers [ProgressiveRestartRequiredException] (e.g. `200 OK` or `416` on a
+ * `Range` resume, changed validator, or changed content length), without burning `ioAttempts`.
+ */
+internal suspend fun runWithSingleProgressiveRestart(
+    prepareRestart: suspend () -> Unit,
+    attempt: suspend () -> Unit,
+) {
+    var restarted = false
+    while (true) {
+        try {
+            attempt()
+            return
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!restarted && isProgressiveRestartRequired(error)) {
+                restarted = true
+                prepareRestart()
+                continue
+            }
+            throw error
+        }
+    }
+}
+
 /** A normal WorkManager JobService retains its execution budget when Android refuses FGS. */
 internal suspend fun tryDownloadForeground(start:suspend ()->Unit):Boolean = try {start();true}
 catch(cancelled:CancellationException) {throw cancelled}
@@ -703,14 +847,23 @@ fun failureText(error:Exception,status:Int?):String {
         status==429->"Источник ограничил частоту запросов. Повторите позже"
         status!=null && status in 500..599->"Источник временно недоступен. Повторите позже"
         error is java.io.FileNotFoundException->"Не удалось сохранить музыку. Проверьте свободное место"
+        isProgressiveRestartRequired(error)->"Источник изменил файл. Повторите загрузку"
         error is IOException->"Соединение прервано. Загрузку можно продолжить"
         else->"Не удалось скачать трек. Повторите попытку"
     }
 }
 
-internal fun foregroundStartRestricted(error:Throwable):Boolean =
-    generateSequence(error) {it.cause}.take(12).any {
-        it.javaClass.simpleName in setOf("ForegroundServiceStartNotAllowedException",
-            "ForegroundServiceTypeNotAllowedException", "StartForegroundCalledOnStoppedServiceException") ||
-            (it is IllegalStateException && it.message.orEmpty().contains("foreground",ignoreCase=true))
+internal fun foregroundStartRestricted(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(12).any { cause ->
+        cause is SecurityException ||
+            generateSequence<Class<*>>(cause.javaClass) { it.superclass }.any { cls ->
+                cls.simpleName in setOf(
+                    "ForegroundServiceStartNotAllowedException",
+                    "ForegroundServiceTypeNotAllowedException",
+                    "StartForegroundCalledOnStoppedServiceException",
+                    "ForegroundServiceDidNotStartInTimeException",
+                    "RemoteServiceException",
+                )
+            } ||
+            (cause is IllegalStateException && cause.message.orEmpty().contains("foreground", ignoreCase = true))
     }

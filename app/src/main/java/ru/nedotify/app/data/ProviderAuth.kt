@@ -79,6 +79,13 @@ enum class YandexVerdict {
 enum class YandexCredentialAction { KEEP, DROP }
 
 /**
+ * A single provider request was rejected with 401, while the account credential
+ * itself was NOT proven dead (e.g. re-validation returned ALIVE/RESTRICTED/UNKNOWN).
+ * Keeps [httpCode] == 401 for caller inspection without pausing bulk catalog imports.
+ */
+internal class ProviderRequestRejectedFailure(message: String, httpCode: Int? = null) : SourceFailure(message, httpCode)
+
+/**
  * The decision after a Yandex 401.
  *
  * A 401 from one endpoint is not a proof that the credential died: the request

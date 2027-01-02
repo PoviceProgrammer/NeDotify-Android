@@ -23,13 +23,28 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val playlistCovers=repository.dao.playlistCovers().map {rows->rows.associate {it.playlistId to it.coverUrl}}
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),emptyMap())
+    val availabilityStates: StateFlow<Map<String, TrackAvailabilityRecord>> = repository.availability.statuses
+    val playlistAvailabilitySummaries: StateFlow<Map<String, PlaylistAvailabilitySummaryRow>> =
+        repository.dao.observePlaylistAvailabilitySummaries()
+            .map { rows -> rows.associateBy(PlaylistAvailabilitySummaryRow::playlistId) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val selectedPlaylistId=savedState.getStateFlow("playlist","")
     val libraryFilter=savedState.getStateFlow("library_filter","playlists")
     val sort=savedState.getStateFlow("library_sort","recent")
     val discovery=DiscoveryController(repository,viewModelScope)
     val playlistSelection=selectedPlaylistId.flatMapLatest {id->
         if (id.isBlank()) flowOf(PlaylistSelection(id))
-        else repository.dao.observePlaylist(id).map { PlaylistSelection(id, it) }
+        else combine(
+            repository.dao.observePlaylist(id),
+            repository.dao.observePlaylistAvailability(id),
+        ) { tracks, rows ->
+            val availability = rows.mapNotNull { row ->
+                TrackAvailability.fromWire(row.availability)
+                    ?.takeIf { it == TrackAvailability.AVAILABLE || it == TrackAvailability.UNAVAILABLE }
+                    ?.let { row.trackId to it }
+            }.toMap()
+            PlaylistSelection(id, tracks, availability)
+        }
     }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),PlaylistSelection(""))
     init {
         savedState.get<String>("smart_playlist")?.takeIf {it.isNotBlank()}?.let(discovery::openSmart)
@@ -57,8 +72,40 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     fun openPlaylist(id:String) {savedState["playlist"]=id;setLibraryFilter("playlist")}
     fun playPlaylist(id: String) = task {
         val items = repository.dao.playlistTracks(id)
-        if (items.isEmpty()) events.postMessage("В плейлисте пока нет треков")
-        else app.playbackConnection.playCollection(items)
+        if (items.isEmpty()) {
+            events.postMessage("В плейлисте пока нет треков")
+            return@task
+        }
+        val playable = repository.filterAvailableTracks(items)
+        if (playable.isEmpty()) events.postMessage("В плейлисте нет доступных треков")
+        else app.playbackConnection.playCollection(playable)
+    }
+    fun probePlaylistAvailability(playlistId: String, tracks: List<Track>, force: Boolean = false): Job? {
+        if (playlistId.isBlank() || tracks.isEmpty()) return null
+        return repository.availability.probeTracks("playlist:$playlistId", tracks, playlistId = playlistId, force = force)
+    }
+    fun probeAlbumAvailability(page: AlbumPage, force: Boolean = false): Job? {
+        if (page.trackAvailability.isNotEmpty()) {
+            repository.availability.seedProviderStatuses(page.trackAvailability, "Недоступен в источнике")
+        }
+        return repository.availability.probeTracks("album:${page.album.key}", page.tracks, force = force)
+    }
+    fun probeTrackList(scopeKey: String, tracks: List<Track>, force: Boolean = false): Job? {
+        if (scopeKey.isBlank() || tracks.isEmpty()) return null
+        return repository.availability.probeTracks(scopeKey, tracks, force = force)
+    }
+    fun cancelAvailabilityScope(scopeKey: String, job: Job? = null) {
+        repository.availability.cancelScope(scopeKey, job)
+    }
+    fun recheckTrackAvailability(track: Track, playlistId: String? = null) {
+        repository.availability.recheckTrack(track, playlistId = playlistId)
+    }
+    fun verifyLocalLibraryFiles(tracks: List<Track>) {
+        repository.availability.verifyLocalTracks("library-local", tracks)
+    }
+    fun reportUnavailableTrack(track: Track, reason: String?) {
+        val msg = reason?.takeIf(String::isNotBlank) ?: "Трек недоступен: ${track.title}"
+        events.postMessage(msg)
     }
     fun renamePlaylist(id:String,name:String)=task {
         if(name.isBlank())throw SourceFailure("Введите название плейлиста")
@@ -67,4 +114,8 @@ class LibraryViewModel(application:Application,savedState:SavedStateHandle):Feat
     fun deletePlaylist(id:String)=task {repository.dao.deletePlaylist(id);if(savedState.get<String>("playlist")==id)savedState["playlist"]=""}
 }
 
-data class PlaylistSelection(val id:String,val tracks:List<Track>?=null)
+data class PlaylistSelection(
+    val id: String,
+    val tracks: List<Track>? = null,
+    val availability: Map<String, TrackAvailability> = emptyMap(),
+)

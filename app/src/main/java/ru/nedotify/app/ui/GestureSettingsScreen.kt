@@ -2,9 +2,10 @@ package ru.nedotify.app.ui
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -154,8 +155,8 @@ private fun GestureChoice(slot: GestureSlot, selected: GestureAction, onSelect: 
                         targetState = selected,
                         modifier = Modifier.weight(1f, fill = false),
                         transitionSpec = {
-                            if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                            else fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                            if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                            else fadeIn(BrandedMotion.menu(false)) togetherWith fadeOut(BrandedMotion.press(false))
                         },
                         label = "gesture-caption",
                     ) { action ->

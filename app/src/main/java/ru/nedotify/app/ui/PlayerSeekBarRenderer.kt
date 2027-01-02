@@ -1,15 +1,12 @@
 package ru.nedotify.app.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -31,6 +28,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -42,6 +40,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 import ru.nedotify.app.data.PlayerSeekBarStyle
+import ru.nedotify.app.ui.style.BrandedMotion
 
 private const val TWO_PI = (2.0 * PI).toFloat()
 private const val SEEKBAR_CYCLE_MILLIS = 12_000
@@ -83,6 +82,45 @@ internal class SeekBarPathPool {
     val primary: Path = Path()
     val secondary: Path = Path()
     val tertiary: Path = Path()
+
+    private val shimmerBrushes = arrayOfNulls<Brush>(3)
+    private val shimmerColors = Array(3) { Color.Unspecified }
+    private val shimmerTopAlphas = FloatArray(3) { Float.NaN }
+    private val shimmerTopYs = FloatArray(3) { Float.NaN }
+    private val shimmerBaselineYs = FloatArray(3) { Float.NaN }
+
+    fun shimmerBrush(
+        slot: Int,
+        fillColor: Color,
+        topAlpha: Float,
+        topY: Float,
+        baselineY: Float,
+    ): Brush {
+        val cached = shimmerBrushes[slot]
+        if (
+            cached != null &&
+            shimmerColors[slot] == fillColor &&
+            shimmerTopAlphas[slot] == topAlpha &&
+            shimmerTopYs[slot] == topY &&
+            shimmerBaselineYs[slot] == baselineY
+        ) {
+            return cached
+        }
+        return Brush.verticalGradient(
+            colors = listOf(
+                fillColor.copy(alpha = topAlpha),
+                fillColor.copy(alpha = topAlpha * 0.18f),
+            ),
+            startY = topY,
+            endY = baselineY,
+        ).also {
+            shimmerBrushes[slot] = it
+            shimmerColors[slot] = fillColor
+            shimmerTopAlphas[slot] = topAlpha
+            shimmerTopYs[slot] = topY
+            shimmerBaselineYs[slot] = baselineY
+        }
+    }
 }
 
 /**
@@ -108,7 +146,8 @@ internal fun rememberSeekBarAnimationClock(
     val reduced = LocalReduceMotion.current
     val powerSave = LocalPowerSave.current
     val started = rememberLifecycleStarted()
-    if (!active || !started || reduced || powerSave) {
+    val visible = LocalChromeContentVisible.current
+    if (!active || !started || !visible || reduced || powerSave) {
         return remember { mutableFloatStateOf(0f) }
     }
     val transition = rememberInfiniteTransition(label = label)
@@ -144,30 +183,8 @@ internal object DefaultPlayerSeekBarRenderer : PlayerSeekBarRenderer {
         val paths = remember { SeekBarPathPool() }
 
         // Elastic spring response when the user grabs & scrubs the seek bar.
-        val scrubSpring = remember(spec.style, reduced) {
-            if (reduced) {
-                snap<Float>()
-            } else {
-                when (spec.style) {
-                    PlayerSeekBarStyle.THIN -> spring(
-                        dampingRatio = 0.48f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    )
-                    PlayerSeekBarStyle.CLASSIC -> spring(
-                        dampingRatio = 0.60f,
-                        stiffness = 420f,
-                    )
-                    PlayerSeekBarStyle.SMOOTH,
-                    PlayerSeekBarStyle.LIVE_WAVE -> spring(
-                        dampingRatio = 0.56f,
-                        stiffness = 380f,
-                    )
-                    else -> spring(
-                        dampingRatio = 0.64f,
-                        stiffness = 400f,
-                    )
-                }
-            }
+        val scrubSpring = remember(reduced) {
+            if (reduced) snap<Float>() else BrandedMotion.damped()
         }
         val scrubFactor = animateFloatAsState(
             targetValue = if (spec.scrubbing) 1f else 0f,
@@ -178,7 +195,7 @@ internal object DefaultPlayerSeekBarRenderer : PlayerSeekBarRenderer {
         // Smooth Play <-> Pause energy transition (e.g. WAVY flattens cleanly on pause).
         val playEnergy = animateFloatAsState(
             targetValue = if (spec.playing) 1f else 0f,
-            animationSpec = if (reduced) snap() else tween(durationMillis = 480, easing = FastOutSlowInEasing),
+            animationSpec = BrandedMotion.palette(reduced),
             label = "seekbar-play-energy",
         )
 
@@ -580,6 +597,7 @@ private fun DrawScope.drawAnimatedShimmerAura(
     val steps = 36
 
     fun fillLayer(
+        slot: Int,
         path: Path,
         freq1: Float,
         phase1: Float,
@@ -588,32 +606,28 @@ private fun DrawScope.drawAnimatedShimmerAura(
         heightScale: Float,
         topAlpha: Float,
     ) {
-        path.rewind()
-        path.moveTo(startX, baselineY)
         val layerH = maxHeight * heightScale
+        if (layerH <= 0.001f) return
+        path.rewind()
+        path.moveTo(startX, 1f)
         for (i in 0..steps) {
             val t = i.toFloat() / steps
             val x = startX + span * t
             val envelope = sin(t * PI.toFloat()).coerceIn(0f, 1f)
             val lobe = (0.54f + 0.46f * sin(t * freq1 * PI.toFloat() - phase1)) *
                 (0.64f + 0.36f * sin(t * freq2 * PI.toFloat() + phase2))
-            val y = baselineY - layerH * envelope * lobe.coerceAtLeast(0f)
-            path.lineTo(x, y)
+            path.lineTo(x, 1f - envelope * lobe.coerceAtLeast(0f))
         }
-        path.lineTo(endX, baselineY)
+        path.lineTo(endX, 1f)
         path.close()
-        val topY = (baselineY - layerH).coerceAtLeast(0f)
-        drawPath(
-            path = path,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    fillColor.copy(alpha = topAlpha),
-                    fillColor.copy(alpha = topAlpha * 0.18f),
-                ),
-                startY = topY,
-                endY = baselineY,
-            ),
-        )
+        val topY = baselineY - layerH
+        val brush = paths.shimmerBrush(slot, fillColor, topAlpha, topY = 0f, baselineY = 1f)
+        withTransform({
+            translate(left = 0f, top = topY)
+            scale(scaleX = 1f, scaleY = layerH, pivot = Offset.Zero)
+        }) {
+            drawPath(path = path, brush = brush)
+        }
     }
 
     val p1 = cycle * 6f * TWO_PI
@@ -621,9 +635,9 @@ private fun DrawScope.drawAnimatedShimmerAura(
     val p3 = cycle * 4f * TWO_PI
     val alphaBoost = 0.72f + 0.28f * energy
 
-    fillLayer(paths.primary, 2.2f, p1, 1.3f, p3 * 0.5f + 0.8f, 1.0f, 0.24f * alphaBoost)
-    fillLayer(paths.secondary, 3.0f, p2 + 1.2f, 1.8f, -p1 * 0.5f + 0.4f, 0.78f, 0.28f * alphaBoost)
-    fillLayer(paths.tertiary, 3.8f, -p3 + 2.1f, 2.2f, p2 * 0.5f, 0.52f, 0.22f * alphaBoost)
+    fillLayer(0, paths.primary, 2.2f, p1, 1.3f, p3 * 0.5f + 0.8f, 1.0f, 0.24f * alphaBoost)
+    fillLayer(1, paths.secondary, 3.0f, p2 + 1.2f, 1.8f, -p1 * 0.5f + 0.4f, 0.78f, 0.28f * alphaBoost)
+    fillLayer(2, paths.tertiary, 3.8f, -p3 + 2.1f, 2.2f, p2 * 0.5f, 0.52f, 0.22f * alphaBoost)
 }
 
 private fun DrawScope.drawWaveformSeekBar(

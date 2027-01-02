@@ -47,7 +47,12 @@ object MediaHttp {
         )
         return media.newBuilder().apply {
             interceptors().add(0, Interceptor { chain ->
-                if (MediaUrlPolicy.sourceFor(chain.request().url) == "youtube") ranges.intercept(chain)
+                val url = chain.request().url
+                val isYouTubeProgressive = MediaUrlPolicy.sourceFor(url) == "youtube" &&
+                    !url.host.equals("manifest.googlevideo.com", ignoreCase = true) &&
+                    !url.encodedPath.endsWith(".m3u8", ignoreCase = true) &&
+                    !url.encodedPath.contains("/api/manifest/", ignoreCase = true)
+                if (isYouTubeProgressive) ranges.intercept(chain)
                 else chain.proceed(chain.request())
             })
         }.build()
@@ -91,6 +96,7 @@ data class MediaSourceTag(
     val userAgent: String? = null,
     val referer: String? = null,
     val stripReferer: Boolean = false,
+    val isRedirectHop: Boolean = false,
 )
 
 internal class MediaAccessFailure(status: Int) :
@@ -109,7 +115,12 @@ class MediaPolicyInterceptor(private val policy: MediaHostPolicy) : Interceptor 
         val request = chain.request()
         val tag = request.tag(MediaSourceTag::class.java)
         val source = tag?.source ?: policy.sourceFor(request.url)
-        if (source == null || !policy.accepts(source, request.url)) {
+        val accepted = source != null && if (tag?.isRedirectHop == true) {
+            policy.acceptsRedirect(source, request.url)
+        } else {
+            policy.accepts(source, request.url)
+        }
+        if (source == null || !accepted) {
             policy.onRefusedHost(request.url.host)
             throw SourceFailure("Источник вернул неподдерживаемый адрес аудио")
         }
@@ -167,12 +178,12 @@ class MediaRedirectInterceptor(private val policy: MediaHostPolicy,
             val target = request.url.resolve(location)
             response.close()
             if (hops > maxRedirects) throw SourceFailure("Источник перенаправляет запрос слишком часто")
-            if (target == null || !policy.accepts(origin, target)) {
+            if (target == null || !policy.acceptsRedirect(origin, target)) {
                 policy.onRefusedHost(target?.host.orEmpty())
                 throw SourceFailure("Источник перенаправил запрос на неподдерживаемый адрес")
             }
             request = redirectRequest(request, target, response.code)
-            response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, activeTag).build())
+            response = chain.proceed(request.newBuilder().tag(MediaSourceTag::class.java, activeTag.copy(isRedirectHop = true)).build())
         }
         return response
     }

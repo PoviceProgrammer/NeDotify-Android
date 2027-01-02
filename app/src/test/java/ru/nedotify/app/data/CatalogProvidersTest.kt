@@ -1,6 +1,8 @@
 package ru.nedotify.app.data
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -12,6 +14,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import ru.nedotify.app.ui.CatalogBrowserState
+import ru.nedotify.app.ui.importableCatalogTracks
+import ru.nedotify.app.ui.isCatalogTrackBlocked
 
 class CatalogProvidersTest {
     private val spotify="""{"id":"1234567890123456789012","name":"Север","type":"track","duration_ms":210000,"artists":[{"name":"Артист"}],"album":{"name":"Альбом","images":[{"url":"https://i.scdn.co/image/cover"}]},"preview_url":"https://cdn/preview"}"""
@@ -161,14 +166,24 @@ class CatalogProvidersTest {
             val liked = connections.yandex.likedTracks()
             assertEquals(listOf("202"), liked.map { it.id })
 
-            // 3. Genuine missing ID from API (neither embedded unsupported nor present in POST result) still throws.
+            // 3. Missing ID in successful POST /tracks succeeds with omittedCount instead of crashing; broken POST without result still throws.
             server.enqueue(MockResponse().setBody(likedRoot.toString()))
             val incompleteDetails = JSONObject().put("result", JSONArray()
                 .put(JSONObject().put("id", 202).put("title", "Liked Song").put("durationMs", 190000)
                     .put("artists", JSONArray().put(JSONObject().put("name", "Artist C")))))
             server.enqueue(MockResponse().setBody(incompleteDetails.toString()))
 
-            assertThrows(SourceFailure::class.java) { runBlocking { connections.yandex.likedTracks() } }
+            val likedWithOmitted = connections.yandex.likedTracksCollection()
+            assertEquals(listOf("202"), likedWithOmitted.items.map { it.id })
+            assertEquals(1, likedWithOmitted.omittedCount)
+
+            server.enqueue(MockResponse().setBody(likedRoot.toString()))
+            server.enqueue(MockResponse().setBody("""{"error":"broken"}"""))
+            assertThrows(SourceFailure::class.java) { runBlocking { connections.yandex.likedTracksCollection() } }
+
+            server.enqueue(MockResponse().setBody(likedRoot.toString()))
+            server.enqueue(MockResponse().setBody("""{"result":["not-an-object"]}"""))
+            assertThrows(SourceFailure::class.java) { runBlocking { connections.yandex.likedTracksCollection() } }
         }
     }
 
@@ -278,5 +293,197 @@ class CatalogProvidersTest {
 
         val stream = connections.yandex.resolveVariant(plan.variants[1], plan.expectedDurationMs) { 180_000L }
         assertTrue(stream.url.contains("/info192.mp3"))
+    }
+
+    @Test fun `A-11 yandex deleted stubs and omitted playlist ids are skipped with preview warning`() = runBlocking {
+        assertTrue(CatalogParsers.isUnsupportedYandexEntity(JSONObject("""{"id":"105","available":false,"error":"not-found"}""")))
+        assertTrue(CatalogParsers.isUnsupportedYandexEntity(JSONObject("""{"id":"106","available":false}""")))
+        assertTrue(CatalogParsers.isUnsupportedYandexEntity(JSONObject("""{"id":"107","title":"","artists":[]}""")))
+        assertFalse(CatalogParsers.isUnsupportedYandexEntity(JSONObject("""{"id":"108","title":"Playable Via Fallback","available":false,"artists":[{"name":"Artist"}]}""")))
+
+        MockWebServer().use { server ->
+            server.start()
+            val store = object : ProviderSecretStore {
+                private val values = mutableMapOf("yandex_token" to YandexCredential("ya-secret", "123", "User").json())
+                override fun read(key: String) = values[key]
+                override fun write(key: String, value: String) { values[key] = value }
+                override fun remove(key: String) { values.remove(key) }
+            }
+            val endpoints = ProviderEndpoints(
+                server.url("/spotify/"), server.url("/token"), server.url("/authorize"), server.url("/yandex/"),
+            )
+            val connections = ProviderConnections(store, OkHttpClient(), endpoints)
+
+            val playlistBody = JSONObject().put("result", JSONObject()
+                .put("title", "Mix")
+                .put("trackCount", 4)
+                .put("tracks", JSONArray()
+                    .put(JSONObject().put("id", "101").put("track", JSONObject()
+                        .put("id", 101).put("title", "Song One").put("durationMs", 180000)
+                        .put("artists", JSONArray().put(JSONObject().put("name", "Artist A")))))
+                    .put(JSONObject().put("id", "105").put("track", JSONObject()
+                        .put("id", "105").put("available", false).put("error", "not-found")))
+                    .put(JSONObject().put("id", "106"))
+                    .put(JSONObject().put("id", "107"))
+                ))
+            val batchBody = JSONObject().put("result", JSONArray()
+                .put(JSONObject().put("id", 106).put("title", "Song Two").put("durationMs", 190000)
+                    .put("artists", JSONArray().put(JSONObject().put("name", "Artist B")))))
+
+            server.enqueue(MockResponse().setBody(playlistBody.toString()))
+            server.enqueue(MockResponse().setBody(batchBody.toString()))
+
+            val collection = connections.yandex.playlistTracksCollection("123:55")
+            assertEquals(listOf("101", "106"), collection.items.map { it.id })
+            assertEquals(1, collection.omittedCount)
+            server.takeRequest()
+            val postBody = server.takeRequest().body.readUtf8()
+            assertFalse("Deleted embedded stub must not be re-fetched", postBody.contains("105"))
+
+            server.enqueue(MockResponse().setBody(playlistBody.toString()))
+            server.enqueue(MockResponse().setBody(batchBody.toString()))
+            val preview = connections.yandex.playlistLinkPreview("users/123/playlists/55") {}
+            assertEquals(listOf("101", "106"), preview.tracks.map { it.id })
+            assertTrue(preview.warning.orEmpty().contains("удалена или недоступна"))
+        }
+    }
+
+    @Test fun `A-21 yandex resolveVariant follows trusted redirect without oauth and blocks untrusted host`() = runBlocking {
+        val seenRequests = mutableListOf<okhttp3.Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            seenRequests += request
+            when (request.url.host) {
+                "storage.mds.yandex.net" -> {
+                    val location = if (request.url.encodedPath == "/good") {
+                        "https://s1.storage.yandex.net/resolved-info"
+                    } else {
+                        "https://evil.test/steal"
+                    }
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                        .header("Location", location)
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                }
+                "s1.storage.yandex.net" -> {
+                    val xml = "<download-info><host>s1.storage.yandex.net</host><path>/track.mp3</path><ts>123</ts><s>salt</s></download-info>"
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(xml.toResponseBody("application/xml".toMediaType()))
+                        .build()
+                }
+                else -> error("Untrusted host must never be contacted: ${request.url}")
+            }
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val connections = ProviderConnections(store, client)
+
+        val stream = connections.yandex.resolveVariant(
+            YandexDownloadVariant("https://storage.mds.yandex.net/good", 320),
+            180_000L,
+        ) { 180_000L }
+        assertTrue(stream.url.startsWith("https://s1.storage.yandex.net/get-mp3/"))
+        assertEquals(listOf("storage.mds.yandex.net", "s1.storage.yandex.net"), seenRequests.map { it.url.host })
+        assertTrue(seenRequests.all { it.header("Authorization") == null })
+
+        seenRequests.clear()
+        assertThrows(SourceFailure::class.java) {
+            runBlocking {
+                connections.yandex.resolveVariant(
+                    YandexDownloadVariant("https://storage.mds.yandex.net/evil", 320),
+                    180_000L,
+                ) { 180_000L }
+            }
+        }
+        assertEquals(listOf("storage.mds.yandex.net"), seenRequests.map { it.url.host })
+    }
+
+    @Test fun `A-12 spotifyTrack keeps is_playable false non-local tracks while rejecting local and non-tracks`() {
+        val unplayable = JSONObject(spotify).put("is_playable", false)
+        val parsed = CatalogParsers.spotifyTrack(unplayable)
+        assertNotNull(parsed)
+        assertEquals("1234567890123456789012", parsed!!.id)
+        assertEquals("Север", parsed.title)
+
+        assertNull(CatalogParsers.spotifyTrack(JSONObject(spotify).put("is_local", true).put("is_playable", false)))
+        assertNull(CatalogParsers.spotifyTrack(JSONObject(spotify).put("type", "episode").put("is_playable", false)))
+    }
+
+    @Test fun `A-21 catalog browser blocking aligns with cross-provider fallback and importable tracks`() {
+        val availableYandex = CatalogTrack("yandex", "1", "Available", listOf("Artist"))
+        val fallbackYandex = CatalogTrack("yandex", "2", "Fallback", listOf("Artist"), availability = TrackAvailability.UNAVAILABLE)
+        val confirmedDeadYandex = CatalogTrack("yandex", "3", "Dead", listOf("Artist"), availability = TrackAvailability.UNAVAILABLE)
+        val yandexState = CatalogBrowserState(
+            provider = "yandex",
+            tracks = listOf(availableYandex, fallbackYandex, confirmedDeadYandex),
+            trackAvailability = mapOf(confirmedDeadYandex.key to TrackAvailability.UNAVAILABLE),
+        )
+        assertFalse(isCatalogTrackBlocked(yandexState, availableYandex))
+        assertFalse(isCatalogTrackBlocked(yandexState, fallbackYandex))
+        assertTrue(isCatalogTrackBlocked(yandexState, confirmedDeadYandex))
+        assertEquals(listOf(availableYandex, fallbackYandex), importableCatalogTracks(yandexState))
+
+        val noFallbackUnavailable = CatalogTrack("hitmos", "9", "External", listOf("Artist"), availability = TrackAvailability.UNAVAILABLE)
+        val noFallbackState = CatalogBrowserState(provider = "hitmos", tracks = listOf(noFallbackUnavailable))
+        assertTrue(isCatalogTrackBlocked(noFallbackState, noFallbackUnavailable))
+        assertTrue(importableCatalogTracks(noFallbackState).isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun `A-11 catalog import skips ProviderRequestRejectedFailure and normalizes yandex-public key`() = runTest {
+        assertEquals("yandex:42", catalogAvailabilityTrackId(CatalogTrack("yandex-public", "42", "Song", listOf("Artist"))))
+        assertEquals("yandex:42", catalogAvailabilityTrackId(CatalogTrack("yandex", "42", "Song", listOf("Artist"))))
+        assertEquals("vk:-1_2", catalogAvailabilityTrackId(CatalogTrack("vk", "-1_2", "Song", listOf("Artist"))))
+        assertNull(catalogAvailabilityTrackId(CatalogTrack("spotify", "1".repeat(22), "Song", listOf("Artist"))))
+
+        val journal = object : CatalogImportJournal {
+            var saved: CatalogImportCheckpoint? = null
+            override fun read() = saved
+            override fun write(checkpoint: CatalogImportCheckpoint) { saved = checkpoint }
+            override fun clear() { saved = null }
+        }
+        val committed = mutableListOf<String>()
+        val items = listOf(
+            CatalogTrack("yandex", "10", "Rejected", listOf("Artist")),
+            CatalogTrack("yandex", "11", "Accepted", listOf("Artist")),
+        )
+        val controller = CatalogImportController(
+            scope = backgroundScope,
+            journal = journal,
+            resolve = { item ->
+                if (item.id == "10") throw ProviderRequestRejectedFailure("Яндекс Музыка отклонила запрос", 401)
+                Track("yandex:${item.id}", item.title, item.artist, source = "yandex", sourceId = item.id)
+            },
+            commit = { _, track -> committed += track.id },
+        )
+        controller.start("yandex", "Mix", items)
+        runCurrent()
+        assertFalse(controller.state.value.paused)
+        assertNull(controller.state.value.error)
+        assertEquals(1, controller.state.value.completed)
+        assertEquals(1, controller.state.value.unavailable)
+        assertEquals(listOf("yandex:11"), committed)
+
+        // Plain SourceFailure(401) (DROP) still pauses the import.
+        val dropJournal = object : CatalogImportJournal {
+            var saved: CatalogImportCheckpoint? = null
+            override fun read() = saved
+            override fun write(checkpoint: CatalogImportCheckpoint) { saved = checkpoint }
+            override fun clear() { saved = null }
+        }
+        val dropController = CatalogImportController(
+            scope = backgroundScope,
+            journal = dropJournal,
+            resolve = { throw SourceFailure("Токен Яндекс Музыки отклонён", 401) },
+            commit = { _, _ -> fail("No commit expected on DROP 401") },
+        )
+        dropController.start("yandex", "Mix", items)
+        runCurrent()
+        assertTrue(dropController.state.value.paused)
+        assertEquals(401, dropController.state.value.errorCode)
+        assertEquals(0, dropController.state.value.unavailable)
     }
 }

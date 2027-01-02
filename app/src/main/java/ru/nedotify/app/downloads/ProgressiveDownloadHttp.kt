@@ -10,6 +10,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.Buffer
 import okio.Source
+import okio.Timeout
 import okio.buffer
 import ru.nedotify.app.data.SourceFailure
 import java.io.EOFException
@@ -23,6 +24,18 @@ import java.util.concurrent.ExecutionException
 internal const val OFFLINE_VALIDATOR = "nedotify.offline.validator.v2"
 internal const val OFFLINE_RESTART_REQUIRED = "nedotify.offline.restartRequired"
 
+/**
+ * Raised when a ranged resume or continuation detects that the origin ignored `Range`,
+ * returned `416`, changed representation/length, or omitted a required validator.
+ * Callers may clear the partial progressive cache and perform a single clean restart from byte 0.
+ */
+internal class ProgressiveRestartRequiredException(
+    message: String = "Источник изменил файл. Загрузка начнётся заново",
+) : IOException(message)
+
+internal fun isProgressiveRestartRequired(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(12).any { it is ProgressiveRestartRequiredException }
+
 private val byteRange = Regex("""bytes=(\d+)-(\d*)""")
 private val contentRange = Regex("""bytes (\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
 private val exhaustedRange = Regex("""bytes \*/(\d+)""", RegexOption.IGNORE_CASE)
@@ -35,6 +48,7 @@ internal class ProgressiveDownloadHttp(
     private val rangeChunkBytes: Long? = null,
     private val requireResumeValidator: Boolean = true,
     private val acceptRedirectUrl: (HttpUrl) -> Boolean = { ru.nedotify.app.data.MediaUrlPolicy.acceptsAnySource(it.toString()) },
+    private val expectedContentLength: () -> Long? = { null },
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -53,7 +67,11 @@ internal class ProgressiveDownloadHttp(
             }
 
             val range = readRange(response, start, requestEnd)
-            if (start > 0) checkValidator(response.headers, saved, requireSaved = requireResumeValidator)
+            if (start > 0) {
+                val savedTotal = expectedContentLength()?.takeIf { it > 0L }
+                if (savedTotal != null && range.total != null && range.total != savedTotal) changed()
+                checkValidator(response.headers, saved, requireSaved = requireResumeValidator)
+            }
             val current = saved ?: responseValidator(response.headers)
             if (start == 0L) saveValidator(current)
             val last = range.total?.let { minOf(end ?: Long.MAX_VALUE, it - 1) } ?: end
@@ -96,7 +114,13 @@ internal class ProgressiveDownloadHttp(
         val type = checkNotNull(first.body).contentType()
         val combinedLength = lastKnown?.let { it - range.first + 1 } ?: -1L
         val sessionEtag = first.header("ETag")?.trim()
-        val continuationBase = if (first.request.url != request.url && acceptRedirectUrl(first.request.url)) {
+        val origin = request.tag(ru.nedotify.app.data.MediaSourceTag::class.java)?.source
+            ?: ru.nedotify.app.data.MediaUrlPolicy.sourceFor(request.url)
+        val canUseRedirectedContinuation = first.request.url != request.url && (
+            acceptRedirectUrl(first.request.url) ||
+                (origin != null && ru.nedotify.app.data.MediaUrlPolicy.acceptsRedirect(origin, first.request.url))
+            )
+        val continuationBase = if (canUseRedirectedContinuation) {
             first.request
         } else {
             request
@@ -184,7 +208,13 @@ internal class ProgressiveDownloadHttp(
                         nextResponse.header("Content-Range")?.let(exhaustedRange::matchEntire)?.groupValues?.get(1)
                             ?.toLongOrNull() == currentPosition
                     ) {
-                        checkValidator(nextResponse.headers, saved, requireSaved = saved != null, sessionEtag = sessionEtag)
+                        checkValidator(
+                            nextResponse.headers,
+                            saved,
+                            requireSaved = saved != null,
+                            sessionEtag = sessionEtag,
+                            requirePresent = false,
+                        )
                         synchronized(lock) { done = true }
                         nextResponse.close()
                         return false
@@ -216,7 +246,9 @@ internal class ProgressiveDownloadHttp(
                 }
             }
 
-            override fun timeout() = checkNotNull(first.body).source().timeout()
+            override fun timeout(): Timeout = synchronized(lock) {
+                if (closed) Timeout.NONE else checkNotNull(response.body).source().timeout()
+            }
             override fun close() {
                 val callToCancel: Call?
                 val responseToClose: Response
@@ -270,7 +302,14 @@ internal class ProgressiveDownloadHttp(
     private fun checkContentTypeAudio(response: Response) {
         val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
         if (contentType != null && (contentType.startsWith("text/") || contentType in setOf(
-                "application/json", "application/xml", "application/xhtml+xml", "application/javascript"
+                "application/json",
+                "application/xml",
+                "application/xhtml+xml",
+                "application/javascript",
+                "application/vnd.apple.mpegurl",
+                "application/x-mpegurl",
+                "audio/mpegurl",
+                "audio/x-mpegurl",
             ))
         ) {
             throw DeterministicAudioDefect("Источник вернул некорректный тип ответа вместо аудио")
@@ -282,6 +321,7 @@ internal class ProgressiveDownloadHttp(
         saved: String?,
         requireSaved: Boolean = true,
         sessionEtag: String? = null,
+        requirePresent: Boolean = requireSaved,
     ) {
         if (saved == null) {
             if (requireSaved) changed()
@@ -292,12 +332,12 @@ internal class ProgressiveDownloadHttp(
             return
         }
         val current = headers[if (saved.startsWith('"')) "ETag" else "Last-Modified"]?.trim()
-        if (current != null && current != saved) changed()
+        if ((requirePresent && current == null) || (current != null && current != saved)) changed()
     }
 
     private fun changed(): Nothing {
         requireRestart()
-        throw IOException("Источник изменил файл. Загрузка начнётся заново")
+        throw ProgressiveRestartRequiredException()
     }
 }
 

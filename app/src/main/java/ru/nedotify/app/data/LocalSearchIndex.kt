@@ -518,6 +518,8 @@ internal class LocalSearchIndex {
 
 internal enum class LocalAvailability { FILE, DOWNLOAD, UNAVAILABLE }
 
+internal enum class LocalCheckMode { BASIC, STRICT_SEARCH }
+
 /**
  * Bounds repeated SAF/cache reads while typing. The entry and download
  * generation are part of the key, so a rewritten URI or package is checked
@@ -539,14 +541,19 @@ internal class LocalAvailabilityCache(
         val bytes: Long,
         val mimeType: String,
         val durationMs: Long,
+        val mode: LocalCheckMode,
     )
     private data class Cached(val result: LocalAvailability, val checkedAt: Long)
     private val results = LinkedHashMap<Key, Cached>(16, 0.75f, true)
     private var revision = 0L
 
-    suspend fun check(entry: SearchLibraryEntry, verify: suspend () -> LocalAvailability): LocalAvailability {
+    suspend fun check(
+        entry: SearchLibraryEntry,
+        mode: LocalCheckMode = LocalCheckMode.STRICT_SEARCH,
+        verify: suspend () -> LocalAvailability,
+    ): LocalAvailability {
         val key = Key(entry.track.id, entry.localUri, entry.downloadGeneration, entry.downloadedBytes,
-            entry.mimeType, entry.durationMs)
+            entry.mimeType, entry.durationMs, mode)
         val token = synchronized(results) {
             val cached = results[key]
             if (cached != null && now() - cached.checkedAt < ttlMs) return cached.result
@@ -562,6 +569,25 @@ internal class LocalAvailabilityCache(
             }
         }
         return result
+    }
+
+    suspend fun checkTrack(
+        track: Track,
+        force: Boolean = false,
+        verify: suspend () -> LocalAvailability,
+    ): LocalAvailability {
+        if (force) invalidate(track.id)
+        return check(
+            SearchLibraryEntry(
+                track = SearchTrack(track.id, track.title, track.artist, track.album, track.source, track.coverUrl),
+                localUri = track.localUri,
+                mimeType = track.mimeType,
+                durationMs = track.durationMs,
+                downloadedBytes = 0L,
+            ),
+            mode = LocalCheckMode.BASIC,
+            verify = verify,
+        )
     }
 
     fun invalidate(id: String) = synchronized(results) {

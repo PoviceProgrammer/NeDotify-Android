@@ -140,4 +140,32 @@ class LocalSearchIndexTest {
             LocalAvailability.UNAVAILABLE
         })
     }
+
+    @Test fun availabilityCacheSeparatesBasicAndStrictSearchModesAndSupportsForceRecheck() = runBlocking {
+        var clock = 0L
+        val cache = LocalAvailabilityCache(now = { clock })
+        val track = Track("yandex:1", "Song", "Artist", source = "yandex", localUri = "content://yandex/1")
+        val row = SearchLibraryEntry(
+            SearchTrack(track.id, track.title, track.artist, track.album, track.source, track.coverUrl),
+            localUri = track.localUri,
+            mimeType = track.mimeType,
+            durationMs = track.durationMs,
+            downloadedBytes = 0L,
+        )
+        var basicCalls = 0
+        var strictCalls = 0
+        assertEquals(LocalAvailability.FILE, cache.checkTrack(track) { basicCalls++; LocalAvailability.FILE })
+        // Strict search must NOT reuse BASIC checkTrack result even when downloadedBytes == 0
+        assertEquals(LocalAvailability.UNAVAILABLE, cache.check(row) { strictCalls++; LocalAvailability.UNAVAILABLE })
+        assertEquals(1, basicCalls)
+        assertEquals(1, strictCalls)
+
+        // Cached within TTL without force
+        assertEquals(LocalAvailability.FILE, cache.checkTrack(track) { basicCalls++; LocalAvailability.UNAVAILABLE })
+        assertEquals(1, basicCalls)
+
+        // force = true bypasses 30s TTL cache
+        assertEquals(LocalAvailability.UNAVAILABLE, cache.checkTrack(track, force = true) { basicCalls++; LocalAvailability.UNAVAILABLE })
+        assertEquals(2, basicCalls)
+    }
 }

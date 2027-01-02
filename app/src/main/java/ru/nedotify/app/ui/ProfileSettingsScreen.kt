@@ -1,5 +1,10 @@
 package ru.nedotify.app.ui
 
+import android.content.ClipData
+import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +13,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,23 +22,33 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ru.nedotify.app.CrashReport
 import ru.nedotify.app.R
 import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.LyricsLanguage
 import ru.nedotify.app.data.LyricsTranslationSettings
 import ru.nedotify.app.data.detail
 import ru.nedotify.app.data.message
+import ru.nedotify.app.player.PlaybackDiagnostics
 import ru.nedotify.app.ui.state.ConnectionsViewModel
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
@@ -41,6 +58,7 @@ import ru.nedotify.app.ui.state.SearchViewModel
 import ru.nedotify.app.ui.state.SettingsViewModel
 import ru.nedotify.app.ui.state.TransfersViewModel
 import ru.nedotify.app.ui.style.controls.BrandedTextButton
+import ru.nedotify.app.ui.style.controls.LocalTopNotifications
 
 @Composable
 internal fun ProfileSettingsScreen(
@@ -158,6 +176,11 @@ internal fun ProfileSettingsScreen(
                 val appearance by settings.appearance.collectAsStateWithLifecycle()
                 val resets by settings.pendingResets.collectAsStateWithLifecycle()
                 val translation by settings.lyricsTranslationSettings.collectAsStateWithLifecycle()
+                val context = LocalContext.current
+                val clipboard = LocalClipboard.current
+                val notifications = LocalTopNotifications.current
+                val scope = rememberCoroutineScope()
+                var copyingLogs by remember { mutableStateOf(false) }
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     ProfilePanel {
                         Box(Modifier.padding(horizontal = 12.dp)) {
@@ -168,6 +191,41 @@ internal fun ProfileSettingsScreen(
                             ProfileDivider()
                             ProfileRow("Пройти преднастройку заново", LiquidIcons.Settings, onClick = onReopenWelcome)
                         }
+                        ProfileDivider()
+                        ProfileRow(
+                            title = if (copyingLogs) "Сбор логов…" else "Скопировать логи",
+                            icon = Icons.Outlined.Description,
+                            hint = "Диагностика, последний сбой и журнал процесса",
+                            endIcon = Icons.Outlined.ContentCopy,
+                            modifier = Modifier.testTag("copy-logs-row"),
+                            onClick = {
+                                if (!copyingLogs) {
+                                    copyingLogs = true
+                                    val appContext = context.applicationContext
+                                    scope.launch {
+                                        try {
+                                            val text = withContext(Dispatchers.IO) { collectAppLogs(appContext) }
+                                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("NeDotify logs", text)))
+                                            if (notifications != null) {
+                                                notifications.queue.showSnackbar("Логи скопированы")
+                                            } else {
+                                                Toast.makeText(appContext, "Логи скопированы", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                            if (notifications != null) {
+                                                notifications.queue.showSnackbar("Не удалось скопировать логи")
+                                            } else {
+                                                Toast.makeText(appContext, "Не удалось скопировать логи", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } finally {
+                                            copyingLogs = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
                     }
                     LyricsTranslationSettingsSection(
                         settings = translation,
@@ -341,5 +399,38 @@ private fun LyricsLanguagePickerRow(
                 }
             }
         }
+    }
+}
+
+private fun collectAppLogs(context: Context): String {
+    val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    val version = pkgInfo?.let { "${it.versionName} (${it.longVersionCode})" } ?: "unknown"
+    val crashTrace = CrashReport.trace ?: CrashReport.readPersisted(context)
+    val playbackDump = PlaybackDiagnostics.dump()
+    val logcat = runCatching {
+        val process = ProcessBuilder(
+            "logcat", "-d", "-t", "300", "-v", "threadtime", "--pid=${Process.myPid()}",
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        process.waitFor()
+        output.trim()
+    }.getOrDefault("")
+
+    return buildString {
+        appendLine("=== NeDotify Logs ===")
+        appendLine("Package: ${context.packageName}")
+        appendLine("Version: $version")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("PID: ${Process.myPid()}")
+        appendLine()
+        appendLine("=== Last Crash ===")
+        appendLine(crashTrace?.takeIf { it.isNotBlank() } ?: "(none)")
+        appendLine()
+        appendLine("=== Playback Diagnostics ===")
+        appendLine(playbackDump.takeIf { it.isNotBlank() } ?: "(empty or disabled)")
+        appendLine()
+        appendLine("=== Process Logcat (last 300 lines) ===")
+        appendLine(logcat.takeIf { it.isNotBlank() } ?: "(unavailable)")
     }
 }

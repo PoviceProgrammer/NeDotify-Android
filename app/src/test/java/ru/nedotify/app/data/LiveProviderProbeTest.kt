@@ -155,4 +155,85 @@ class LiveProviderProbeTest {
                 (!result.optBoolean("hls") || result.optBoolean("firstChunkReadable"))
         }) {"No provider returned readable media; see build/reports/provider-probe.json"}
     }
+
+    @Test fun liveScreenshotTrackRecovery() = runBlocking {
+        assumeTrue(System.getProperty("nedotify.live.probes") == "true" && System.getenv("NEDOTIFY_LIVE_PROBES") == "1")
+        val network = MusicNetwork()
+        val youtube = InnerTubeClient(network)
+        val soundCloud = SoundCloudClient(network)
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val extra = ExtraTrackSources(network, ProviderConnections(store, network.http))
+
+        // 1) Ryan Mcdermid SoundCloud lq track (standard quality + confirmWaveAudio)
+        val ryan = Track("soundcloud:1374224023", "Break The Rules (Hardstyle)", "Ryan Mcdermid 🔱",
+            durationMs = 124_782L, source = "soundcloud", sourceId = "1374224023")
+        val ryanStream = soundCloud.resolve(ryan, quality = "standard")
+        val ryanConfirmed = network.confirmWaveAudio(ryanStream, "soundcloud")
+        println("LIVE ryan: url=${ryanStream.url.take(90)} confirmed=$ryanConfirmed")
+        check(ryanConfirmed) { "Ryan Mcdermid SoundCloud stream failed confirmWaveAudio" }
+
+        // 2) Simulated YouTube LOGIN_REQUIRED (VPN bot-gate) fallback coordinator
+        val vpnFallbackCoordinator = StreamResolutionCoordinator(
+            isOffline = { false },
+            currentQuality = { "high" },
+            yandexScope = { "yandex:guest:0" },
+            soundCloudNeedsClientId = { soundCloud.needsClientId() },
+            searchTracks = { source, query ->
+                when (source) {
+                    "youtube" -> youtube.search(query)
+                    "soundcloud" -> soundCloud.search(query)
+                    else -> extra.search(source, query)
+                }
+            },
+            resolveDirect = { track, source, quality ->
+                when (source) {
+                    "youtube" -> throw YouTubeGuestAudioUnavailable()
+                    "soundcloud" -> soundCloud.resolve(track, quality)
+                    "lmusic" -> extra.resolveLMusic(track.sourceId, track.durationMs)
+                    else -> throw SourceFailure("Unsupported $source")
+                }
+            },
+            resolveSoundCloudRenditions = { t, q -> soundCloud.renditions(t, q, preferHls = q == "high") },
+            resolveSoundCloudRendition = { soundCloud.resolve(it) },
+            providerMappings = { emptyList() },
+            putProviderMapping = {},
+            deleteProviderMapping = { _, _, _ -> },
+            freshStream = { null },
+            invalidateStream = {},
+        )
+
+        // 2a) Screenshot 2 YouTube track -> LMusic fallback
+        val nemigaYt = Track("youtube:abtIF-KugVo", "Весь этот мир", "NEMIGA, Дорогой Дневник",
+            durationMs = 146_000L, source = "youtube", sourceId = "abtIF-KugVo")
+        val nemigaYtFallback = vpnFallbackCoordinator.resolveRemote(nemigaYt, rememberFallback = false)
+        val nemigaYtConfirmed = network.confirmWaveAudio(nemigaYtFallback, "lmusic")
+        println("LIVE nemiga(yt->lmusic): url=${nemigaYtFallback.url} confirmed=$nemigaYtConfirmed")
+        check(nemigaYtFallback.url.contains("lmusic.kz/api/stream/") && nemigaYtConfirmed)
+
+        // 2b) Screenshot 2 Deezer track -> LMusic fallback
+        val nemigaDz = Track("deezer:4192763552", "Весь этот мир", "NEMIGA",
+            durationMs = 145_000L, source = "deezer", sourceId = "4192763552")
+        val nemigaDzFallback = vpnFallbackCoordinator.resolveRemote(nemigaDz, rememberFallback = false)
+        val nemigaDzConfirmed = network.confirmWaveAudio(nemigaDzFallback, "lmusic")
+        println("LIVE nemiga(deezer->lmusic): url=${nemigaDzFallback.url} confirmed=$nemigaDzConfirmed")
+        check(nemigaDzFallback.url.contains("lmusic.kz/api/stream/") && nemigaDzConfirmed)
+
+        // 2c) Screenshot 1 Deezer track -> SoundCloud fallback (SICK CVNT - ... / AVAILABLE ON SPOTIFY)
+        val sickDz = Track("deezer:1831942287", "BREAK THE RULES HARDSTYLE", "SICK LEGEND",
+            durationMs = 151_000L, source = "deezer", sourceId = "1831942287")
+        val sickDzFallback = vpnFallbackCoordinator.resolveRemote(sickDz, rememberFallback = false)
+        val sickDzConfirmed = network.confirmWaveAudio(sickDzFallback, "soundcloud")
+        println("LIVE sick(deezer->soundcloud): url=${sickDzFallback.url.take(90)} confirmed=$sickDzConfirmed")
+        check(sickDzConfirmed)
+
+        // 3) Direct YouTube resolution on clean IP for both screenshot tracks
+        val yt1 = youtube.resolve(nemigaYt)
+        val yt1Confirmed = network.confirmWaveAudio(yt1, "youtube")
+        println("LIVE youtube(nemiga): client=${yt1.clientName} confirmed=$yt1Confirmed")
+        check(yt1Confirmed)
+    }
 }

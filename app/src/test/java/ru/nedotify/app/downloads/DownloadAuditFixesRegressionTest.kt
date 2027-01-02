@@ -588,17 +588,17 @@ class DownloadAuditFixesRegressionTest {
     }
 
     @Test
-    fun `single rendition soundcloud IOException rethrows without cross recording search or deleting provider mapping`() = runBlocking {
+    fun `single rendition soundcloud IOException skips soundcloud search and mapping delete while allowing provider fallback`() = runBlocking {
         val track = Track("spotify:sp42", "Sky High", "Elektronomia", durationMs = 180_000L, source = "spotify", sourceId = "sp42")
         val mapping = ProviderMapping(track.id, "soundcloud", "42", track.title, track.artist, track.album, track.durationMs)
         val hlsRendition = SoundCloudRendition("https://api.soundcloud.com/hls", "application/x-mpegURL", "hls")
         val hlsUrl = "https://playback.media-streaming.soundcloud.cloud/index.m3u8"
-        val searchCalls = AtomicInteger(0)
+        val searchedSources = mutableListOf<String>()
         val deletedMappings = mutableListOf<Triple<String, String, String>>()
         val transferAttempts = mutableListOf<String>()
         val ioFailure = IOException("Connection reset by peer")
         val coordinator = makeCoordinator(
-            searchTracks = { _, _ -> searchCalls.incrementAndGet(); emptyList() },
+            searchTracks = { source, _ -> searchedSources += source; emptyList() },
             resolveSoundCloudRenditions = { _, _ -> listOf(hlsRendition) },
             resolveSoundCloudRendition = { ResolvedStream(hlsUrl, "application/x-mpegURL", fixedNowMs + 600_000L) },
             providerMappings = { listOf(mapping) },
@@ -620,7 +620,8 @@ class DownloadAuditFixesRegressionTest {
 
         assertSame(ioFailure, thrown)
         assertEquals(listOf(hlsUrl), transferAttempts)
-        assertEquals(0, searchCalls.get())
+        assertFalse("Must not search soundcloud again on CDN IO failure", "soundcloud" in searchedSources)
+        assertTrue("Must attempt fallback provider youtube on non-last provider CDN IO ([D-11])", "youtube" in searchedSources)
         assertTrue(deletedMappings.isEmpty())
     }
 

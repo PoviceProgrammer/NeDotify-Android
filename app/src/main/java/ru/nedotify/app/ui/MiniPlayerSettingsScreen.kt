@@ -8,7 +8,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,8 +49,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,7 +87,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.nedotify.app.data.MiniPlayerBackground
@@ -103,9 +102,10 @@ import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
-internal const val MINI_PLAYER_CARD_TRANSITION_MS = DesignTokens.Motion.normal
+internal const val MINI_PLAYER_CARD_TRANSITION_MS = DesignTokens.MotionBranded.screen
 internal const val MINI_PLAYER_SCRIM_FADE_MS = 250
 internal const val MINI_PLAYER_SCRIM_TARGET_ALPHA = 0.45f
+// Kept temporarily for MiniPlayerConfigTest.kt:465; sheet dismissal starts immediately with no delay.
 internal const val MINI_PLAYER_SHEET_DISMISS_DELAY_MS = 150L
 internal const val MINI_PLAYER_CARD_PRESS_SCALE = 0.975f
 
@@ -276,14 +276,18 @@ internal fun MiniPlayerSettingsContent(
                         )
                     }
 
-                    MiniPlayerStyleGrid(
-                        config = config,
-                        previewState = previewState,
-                        onSelectStyle = { style ->
-                            if (style != config.style) tapHaptic()
-                            onSelectStyle(style)
-                        },
-                    )
+                    CompositionLocalProvider(
+                        LocalChromeContentVisible provides (LocalChromeContentVisible.current && activeSheet == null),
+                    ) {
+                        MiniPlayerStyleGrid(
+                            config = config,
+                            previewState = previewState,
+                            onSelectStyle = { style ->
+                                if (style != config.style) tapHaptic()
+                                onSelectStyle(style)
+                            },
+                        )
+                    }
                 }
             }
 
@@ -513,6 +517,20 @@ internal fun MiniPlayerStyleGrid(
 ) {
     val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
     val uniformCardHeight = (176f + (fontScale - 1f) * 28f).dp
+    val gridVisible = LocalChromeContentVisible.current
+    val gridPreviewState = remember(previewState, gridVisible) {
+        if (gridVisible) {
+            previewState
+        } else {
+            val frozenProgress = Snapshot.withoutReadObservation { previewState.progressProvider() }
+            MiniPlayerPreviewState(
+                track = previewState.track,
+                atmosphere = previewState.atmosphere,
+                progressProvider = { frozenProgress },
+                blurredImageBitmap = previewState.blurredImageBitmap,
+            )
+        }
+    }
 
     val rows = listOf(
         MiniPlayerStyle.CAPSULE to MiniPlayerStyle.STANDARD,
@@ -537,7 +555,7 @@ internal fun MiniPlayerStyleGrid(
                     style = leftStyle,
                     selected = config.style == leftStyle,
                     config = config,
-                    previewState = previewState,
+                    previewState = gridPreviewState,
                     onClick = { onSelectStyle(leftStyle) },
                     modifier = Modifier
                         .weight(1f)
@@ -547,7 +565,7 @@ internal fun MiniPlayerStyleGrid(
                     style = rightStyle,
                     selected = config.style == rightStyle,
                     config = config,
-                    previewState = previewState,
+                    previewState = gridPreviewState,
                     onClick = { onSelectStyle(rightStyle) },
                     modifier = Modifier
                         .weight(1f)
@@ -593,13 +611,13 @@ private fun MiniPlayerStyleCard(
     val borderWidth by animateDpAsState(targetBorderWidth, dpSpec, label = "style-card-stroke-${style.storageKey}")
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressScale by rememberCardPressScale(interactionSource, reduced)
+    val pressScale = rememberCardPressScale(interactionSource, reduced)
 
     Box(
         modifier = modifier
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = pressScale.value
+                scaleY = pressScale.value
             }
             .clip(shape)
             .background(containerBg)
@@ -675,7 +693,7 @@ internal fun rememberCardPressScale(
         animationSpec = when {
             reducedMotion -> snap()
             pressed -> BrandedMotion.press(false)
-            else -> spring(dampingRatio = 0.72f, stiffness = 460f)
+            else -> BrandedMotion.select()
         },
         label = "mini-player-card-press-scale",
     )
@@ -987,27 +1005,12 @@ private fun <T> MiniPlayerSheetHost(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     var pendingDismissJob by remember { mutableStateOf<Job?>(null) }
     var closing by remember { mutableStateOf(false) }
-    var scrimVisible by remember { mutableStateOf(reduced) }
 
-    LaunchedEffect(Unit) {
-        scrimVisible = true
-    }
-
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (scrimVisible) MINI_PLAYER_SCRIM_TARGET_ALPHA else 0f,
-        animationSpec = if (reduced) snap() else tween(MINI_PLAYER_SCRIM_FADE_MS, easing = LiquidEase),
-        label = "mini-player-sheet-scrim-alpha",
-    )
-
-    fun dismissSmoothly(delayMs: Long = 0L) {
+    fun dismissSmoothly() {
         if (closing) return
         closing = true
         pendingDismissJob?.cancel()
         pendingDismissJob = scope.launch {
-            if (delayMs > 0L && !reduced) {
-                delay(delayMs)
-            }
-            scrimVisible = false
             try {
                 sheetState.hide()
             } finally {
@@ -1022,13 +1025,12 @@ private fun <T> MiniPlayerSheetHost(
         onDismissRequest = {
             pendingDismissJob?.cancel()
             closing = true
-            scrimVisible = false
             latestOnDismiss()
         },
         sheetState = sheetState,
         containerColor = sheetContainerColor,
         contentColor = colors.onSurface,
-        scrimColor = Color.Black.copy(alpha = scrimAlpha),
+        scrimColor = Color.Black.copy(alpha = MINI_PLAYER_SCRIM_TARGET_ALPHA),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(
@@ -1117,7 +1119,7 @@ private fun <T> MiniPlayerSheetHost(
                             if (closing) return@MiniPlayerSheetOptionCard
                             if (option.value != selected) onValueChanged()
                             onSelect(option.value)
-                            dismissSmoothly(delayMs = MINI_PLAYER_SHEET_DISMISS_DELAY_MS)
+                            dismissSmoothly()
                         },
                         modifier = Modifier.testTag("$sheetTag-option-${option.tagSuffix}"),
                     )
@@ -1171,14 +1173,14 @@ private fun <T> MiniPlayerSheetOptionCard(
     val descriptionColor by animateColorAsState(targetDescriptionColor, colorSpec, label = "sheet-option-desc-${option.tagSuffix}")
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressScale by rememberCardPressScale(interactionSource, reduced)
+    val pressScale = rememberCardPressScale(interactionSource, reduced)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = pressScale.value
+                scaleY = pressScale.value
             }
             .clip(cardShape)
             .background(cardBg)

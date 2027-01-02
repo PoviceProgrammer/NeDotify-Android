@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,12 +28,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.graphicsLayer
@@ -71,12 +78,13 @@ import ru.nedotify.app.data.MiniPlayerStyle
 import ru.nedotify.app.data.GestureSlot
 import ru.nedotify.app.data.artworkModel
 import ru.nedotify.app.ui.state.PlaybackConnection
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private val MiniControlSize = 48.dp
-private const val MiniArtworkFadeMs = 260
+private const val MiniArtworkFadeMs = BrandedMotion.CoverCrossfade
 
 /** Artwork and transport don't observe playback position ticks. */
 @Composable
@@ -174,25 +182,81 @@ private fun MiniPlayerLayout(
                 .coerceIn(0.0, 1.0).toFloat()
         } else 0f
     }
-    // Collapse shifts the row inside the measured height: the inner reduction is added back here,
-    // so when the row fits the reduced card the bar height and LocalChromeInsets stay constant.
-    val reserveHeight = if (compact == null) Modifier else Modifier.layout { measurable, constraints ->
-        val child = measurable.measure(constraints)
-        val reduction = (collapsibleHeight.toPx() * compact.value.coerceIn(0f, 1f)).roundToInt()
-        layout(child.width, child.height + reduction) { child.placeRelative(0, reduction) }
+    // Keep the outer chrome height and Row/ChromeGlass measurement stable while visually collapsing from the top edge.
+    val collapseClipPath = remember { Path() }
+    val cornerShape = shape as? CornerBasedShape
+    val collapseBorderColor = if (config.background == MiniPlayerBackground.DEFAULT) {
+        scheme.onSurface.copy(alpha = if (isDark) .11f else .09f)
+    } else {
+        palette.borderColor
     }
-    Box(modifier.fillMaxWidth().then(reserveHeight), contentAlignment = Alignment.TopCenter) {
+    fun Modifier.collapseTopInset(borderColor: Color, borderWidth: Dp): Modifier =
+        if (compact == null || cornerShape == null) {
+            this
+        } else {
+            drawWithContent {
+                val inset = (collapsibleHeight.toPx() * compact.value.coerceIn(0f, 1f))
+                    .coerceIn(0f, (size.height - 1f).coerceAtLeast(0f))
+                if (inset <= 0.5f) {
+                    drawContent()
+                    return@drawWithContent
+                }
+                val h = size.height - inset
+                val maxR = (minOf(size.width, h) / 2f).coerceAtLeast(0f)
+                val tl = cornerShape.topStart.toPx(size, this).coerceAtMost(maxR)
+                val tr = cornerShape.topEnd.toPx(size, this).coerceAtMost(maxR)
+                val br = cornerShape.bottomEnd.toPx(size, this).coerceAtMost(maxR)
+                val bl = cornerShape.bottomStart.toPx(size, this).coerceAtMost(maxR)
+                collapseClipPath.rewind()
+                collapseClipPath.addRoundRect(
+                    RoundRect(
+                        left = 0f,
+                        top = inset,
+                        right = size.width,
+                        bottom = size.height,
+                        topLeftCornerRadius = CornerRadius(tl, tl),
+                        topRightCornerRadius = CornerRadius(tr, tr),
+                        bottomRightCornerRadius = CornerRadius(br, br),
+                        bottomLeftCornerRadius = CornerRadius(bl, bl),
+                    ),
+                )
+                clipPath(collapseClipPath) {
+                    this@drawWithContent.drawContent()
+                }
+                val strokePx = borderWidth.toPx()
+                val halfStroke = strokePx / 2f
+                val borderMaxR = ((minOf(size.width, h) - strokePx) / 2f).coerceAtLeast(0f)
+                collapseClipPath.rewind()
+                collapseClipPath.addRoundRect(
+                    RoundRect(
+                        left = halfStroke,
+                        top = inset + halfStroke,
+                        right = size.width - halfStroke,
+                        bottom = size.height - halfStroke,
+                        topLeftCornerRadius = CornerRadius((tl - halfStroke).coerceIn(0f, borderMaxR)),
+                        topRightCornerRadius = CornerRadius((tr - halfStroke).coerceIn(0f, borderMaxR)),
+                        bottomRightCornerRadius = CornerRadius((br - halfStroke).coerceIn(0f, borderMaxR)),
+                        bottomLeftCornerRadius = CornerRadius((bl - halfStroke).coerceIn(0f, borderMaxR)),
+                    ),
+                )
+                drawPath(collapseClipPath, borderColor, style = Stroke(strokePx))
+            }
+        }
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Box(Modifier.fillMaxWidth(if (config.style == MiniPlayerStyle.MINIMAL) 0.86f else 1f)
             .testTag("liquid-mini-player")) {
             if (deck) {
                 Box(Modifier.matchParentSize().padding(start = metrics.deckInset2, end = metrics.deckInset2,
-                    top = metrics.deckStep2).background(palette.deckLayer2Color, shape)
+                    top = metrics.deckStep2).collapseTopInset(palette.borderColor, metrics.borderWidth)
+                    .background(palette.deckLayer2Color, shape)
                     .border(metrics.borderWidth, palette.borderColor, shape).testTag("liquid-mini-deck-back"))
                 Box(Modifier.matchParentSize().padding(start = metrics.deckInset1, end = metrics.deckInset1,
                     top = metrics.deckStep1, bottom = metrics.deckStep2 - metrics.deckStep1)
+                    .collapseTopInset(palette.borderColor, metrics.borderWidth)
                     .background(palette.deckLayer1Color, shape).border(metrics.borderWidth, palette.borderColor, shape))
             }
             Box(Modifier.fillMaxWidth().padding(bottom = if (deck) metrics.deckStep2 else 0.dp)
+                .collapseTopInset(collapseBorderColor, 1.dp)
                 .clip(shape).then(swipe.modifier).miniPlayerSeek(now.duration, displayPosition, seek, onSeek,
                     stripHeightDp = if (swipe.available) seekStrip else 0)) {
                 MiniPlayerSurface(config.background, shape, palette, isDark, atmosphere, artworkPainter,
@@ -202,12 +266,9 @@ private fun MiniPlayerLayout(
                         { accent.value.copy(alpha = palette.progressFillAlpha) }, progressFraction)
                 }
                 Row(
-                    Modifier.fillMaxWidth().graphicsLayer { translationX = swipe.offset.value * .65f }.layout { measurable, constraints ->
-                        val reduction = (collapsibleHeight.toPx() * (compact?.value ?: 0f).coerceIn(0f, 1f)).roundToInt()
-                        val minHeight = (cardHeight.roundToPx() - reduction)
-                            .coerceIn(constraints.minHeight, constraints.maxHeight)
-                        val child = measurable.measure(constraints.copy(minHeight = minHeight))
-                        layout(child.width, child.height) { child.placeRelative(0, 0) }
+                    Modifier.fillMaxWidth().heightIn(min = cardHeight).graphicsLayer {
+                        translationX = swipe.offset.value * .65f
+                        translationY = if (compact == null) 0f else collapsibleHeight.toPx() * compact.value.coerceIn(0f, 1f) * .5f
                     }.padding(start = if (coverVisible) metrics.startPadding else metrics.startPaddingNoCover, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -236,7 +297,7 @@ private fun MiniPlayerLayout(
                                         MiniCover(cover, artworkPainter, Modifier.fillMaxSize())
                                     }
                                     if (ring) {
-                                        CoverProgressRing(radius, metrics.ringStrokeWidth, 1f, palette.progressColor,
+                                        CoverProgressRing(radius, metrics.ringStrokeWidth, { 1f }, palette.progressColor,
                                             palette.progressTrackColor, progressFraction,
                                             Modifier.matchParentSize().testTag("liquid-mini-progress-ring"))
                                     }
@@ -306,9 +367,14 @@ private fun MiniPlayerSurface(
         ChromeGlass(0.dp, modifier, shape = shape) {}
     } else {
         val artPalette = atmosphere?.playerPalette
-        val blurred = remember(atmosphere) { atmosphere?.blurred?.asImageBitmap() }
+        val coverBlurOpaque = background == MiniPlayerBackground.COVER_BLUR &&
+            (atmosphere?.blurred != null || artworkPainter != null)
+        val blurred = rememberSoftBlurredBitmap(
+            atmosphere?.blurred,
+            extraRadius = if (background == MiniPlayerBackground.COVER_BLUR) 4 else 0,
+        )
         Box(modifier.border(1.dp, palette.borderColor, shape)) {
-            if (glassOn) ChromeGlass(0.dp, Modifier.matchParentSize(), shape = shape) {}
+            if (glassOn && !coverBlurOpaque) ChromeGlass(0.dp, Modifier.matchParentSize(), shape = shape) {}
             MiniPlayerBackgroundLayer(
                 background = background,
                 defaultSurfaceColor = scheme.surface,
@@ -321,7 +387,9 @@ private fun MiniPlayerSurface(
                 isDark = isDark,
                 reducedMotion = LocalReduceMotion.current,
                 powerSave = LocalPowerSave.current,
-                modifier = Modifier.matchParentSize().alpha(if (glassOn) 1f - glassStyle.opacity * 0.003f else 1f),
+                modifier = Modifier.matchParentSize().alpha(
+                    if (glassOn && !coverBlurOpaque) 1f - glassStyle.opacity * 0.003f else 1f,
+                ),
             )
         }
     }

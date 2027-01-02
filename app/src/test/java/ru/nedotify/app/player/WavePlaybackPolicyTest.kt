@@ -1,6 +1,9 @@
 package ru.nedotify.app.player
 
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -395,5 +398,83 @@ class WavePlaybackPolicyTest {
         assertTrue(negativeGenreTrace.contains(" · жанр −0.15"))
         assertFalse(negativeGenreTrace.contains("переход"))
         assertFalse(negativeGenreTrace.contains("усталость"))
+    }
+
+    @Test
+    fun waveConsecutivePlaybackFailureLimitStopsInfiniteSkipLoop() {
+        assertFalse(shouldStopWaveAfterPlaybackFailures(0))
+        assertFalse(shouldStopWaveAfterPlaybackFailures(WAVE_MAX_CONSECUTIVE_PLAYBACK_FAILURES - 1))
+        assertTrue(shouldStopWaveAfterPlaybackFailures(WAVE_MAX_CONSECUTIVE_PLAYBACK_FAILURES))
+        assertTrue(shouldStopWaveAfterPlaybackFailures(WAVE_MAX_CONSECUTIVE_PLAYBACK_FAILURES + 2))
+    }
+
+    @Test
+    fun offlinePackageReadFailedCoversUnspecifiedIoAndDecodingFailures() {
+        assertTrue(offlinePackageReadFailed(PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+        assertTrue(offlinePackageReadFailed(PlaybackException.ERROR_CODE_DECODING_FAILED))
+        assertTrue(offlinePackageReadFailed(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND))
+        assertTrue(offlinePackageReadFailed(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED))
+        assertFalse(offlinePackageReadFailed(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+    }
+
+    @Test
+    fun findNextPlayableWindowIndexRespectsShuffleRepeatAllCycleGuardAndRepeatOne() {
+        val shuffleOrder = listOf(2, 0, 3, 1)
+        val timeline = object : Timeline() {
+            override fun getWindowCount(): Int = 4
+            override fun getPeriodCount(): Int = 4
+            override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window = window
+            override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period = period
+            override fun getIndexOfPeriod(uid: Any): Int = C.INDEX_UNSET
+            override fun getUidOfPeriod(periodIndex: Int): Any = periodIndex
+            override fun getNextWindowIndex(windowIndex: Int, repeatMode: Int, shuffleModeEnabled: Boolean): Int {
+                if (repeatMode == Player.REPEAT_MODE_ONE) return windowIndex
+                if (shuffleModeEnabled) {
+                    val pos = shuffleOrder.indexOf(windowIndex)
+                    if (pos < 0) return C.INDEX_UNSET
+                    return if (pos + 1 < shuffleOrder.size) shuffleOrder[pos + 1]
+                    else if (repeatMode == Player.REPEAT_MODE_ALL) shuffleOrder.first()
+                    else C.INDEX_UNSET
+                }
+                return if (windowIndex + 1 < windowCount) windowIndex + 1
+                else if (repeatMode == Player.REPEAT_MODE_ALL) 0
+                else C.INDEX_UNSET
+            }
+        }
+
+        // Repeat-All wraps from last index (3) -> skips unavailable 0 -> selects 1
+        assertEquals(
+            1,
+            findNextPlayableWindowIndex(timeline, currentIndex = 3, repeatMode = Player.REPEAT_MODE_ALL, shuffleModeEnabled = false) {
+                it != 0
+            },
+        )
+        // Repeat-All cycle guard: all unavailable -> returns null instead of looping forever
+        assertNull(
+            findNextPlayableWindowIndex(timeline, currentIndex = 2, repeatMode = Player.REPEAT_MODE_ALL, shuffleModeEnabled = false) {
+                false
+            },
+        )
+        // Shuffle: at numeric last index (3), next in shuffle order [2, 0, 3, 1] is 1!
+        assertEquals(
+            1,
+            findNextPlayableWindowIndex(timeline, currentIndex = 3, repeatMode = Player.REPEAT_MODE_OFF, shuffleModeEnabled = true) {
+                true
+            },
+        )
+        // Shuffle: from 2, skips unavailable 0 -> lands on 3
+        assertEquals(
+            3,
+            findNextPlayableWindowIndex(timeline, currentIndex = 2, repeatMode = Player.REPEAT_MODE_OFF, shuffleModeEnabled = true) {
+                it != 0
+            },
+        )
+        // Repeat-One does not loop onto broken currentIndex; advances to next playable window
+        assertEquals(
+            2,
+            findNextPlayableWindowIndex(timeline, currentIndex = 1, repeatMode = Player.REPEAT_MODE_ONE, shuffleModeEnabled = false) {
+                it == 2
+            },
+        )
     }
 }

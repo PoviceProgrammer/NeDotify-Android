@@ -35,6 +35,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import ru.nedotify.app.data.Track
 import ru.nedotify.app.ui.style.BrandedSurfaceLevel
 import ru.nedotify.app.ui.style.brandedContourColor
@@ -97,13 +99,19 @@ internal fun BrandedHomeContent(
     val playlists = state.quickPlaylists
     val hasForYou = state.forYouCollections.isNotEmpty() || state.recommendations.isNotEmpty() || state.dailyMixes.isNotEmpty()
     val forYouTitle = if (state.forYouCollections.isNotEmpty()) "Для тебя" else state.recommendationTitle
+    val glassStyle = LocalGlassStyle.current
+    val headerBlurEnabled = LocalGlass.current && glassStyle.enabled && glassStyle.tier != "none" && !LocalPowerSave.current
+    val headerHaze = remember { HazeState() }
 
     BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
         val contentWidth = (maxWidth - gutter * 2).coerceAtLeast(0.dp)
         val columns = if (contentWidth < 272.dp || density.fontScale >= 1.45f) 1 else 2
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize().testTag("branded-home"),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (headerBlurEnabled) Modifier.hazeSource(headerHaze) else Modifier)
+                .testTag("branded-home"),
             state = listState,
             contentPadding = PaddingValues(
                 top = expandedHeaderHeight,
@@ -155,7 +163,6 @@ internal fun BrandedHomeContent(
                         Box(liquidItemMotion()) {
                             HomeForYouHeader(
                                 title = forYouTitle,
-                                subtitle = resolvedForYouSubtitle(state),
                                 loading = state.recommendationLoading || state.backgroundRefreshing,
                                 onRefresh = actions.refreshRecommendations,
                                 gutter = gutter,
@@ -265,6 +272,12 @@ internal fun BrandedHomeContent(
             }
         }
 
+        // Section 1: Translucent blurred backdrop behind the collapsing "Soneth" header with a soft bottom edge.
+        BrandedHomeHeaderBackdrop(
+            collapseFraction = { collapseOffsetPx.floatValue / collapseRangePx },
+            hazeState = if (headerBlurEnabled) headerHaze else null,
+            modifier = Modifier.align(Alignment.TopStart),
+        )
         // Section 1: Collapsing/shrinking "Soneth" wordmark header pinned at the top.
         BrandedHomeHeader(
             gutter = gutter,
@@ -272,16 +285,6 @@ internal fun BrandedHomeContent(
             modifier = Modifier.align(Alignment.TopStart),
             offline = state.offline,
         )
-    }
-}
-
-private fun resolvedForYouSubtitle(state: LiquidHomeState): String {
-    if (state.recommendationDescription.isNotBlank()) return state.recommendationDescription
-    return when {
-        state.offline -> "Доступные офлайн-треки из вашей коллекции"
-        state.isColdStart && state.hasPersonalizationData -> "Стартовая подборка по выбранным исполнителям"
-        state.isColdStart -> "Стартовая подборка — слушайте треки для персональной настройки"
-        else -> ""
     }
 }
 

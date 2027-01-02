@@ -676,13 +676,13 @@ internal fun AppearanceRadioSheet(
                         label = "radio-icon-tint-${option.id}",
                     )
                     val interaction = remember { MutableInteractionSource() }
-                    val pressScale by rememberCardPressScale(interaction, reduced)
+                    val pressScale = rememberCardPressScale(interaction, reduced)
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
+                                scaleX = pressScale.value
+                                scaleY = pressScale.value
                             }
                             .clip(rowShape)
                             .background(rowBackground)
@@ -862,17 +862,17 @@ private fun ModePreviewTile(
     val reduced = LocalReduceMotion.current
     val ringColor by animateColorAsState(
         targetValue = if (selected) hostColors.primary else hostColors.outlineVariant.copy(alpha = 0.65f),
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "mode-ring",
     )
     val cardBackground by animateColorAsState(
         targetValue = if (selected) hostColors.primary.copy(alpha = 0.04f).compositeOver(hostColors.surface) else hostColors.surface,
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "mode-bg",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) hostColors.onSurface else hostColors.onSurfaceVariant,
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "mode-label",
     )
     val ringWidth by animateDpAsState(
@@ -1201,17 +1201,17 @@ private fun AccentSwatchTile(
     val reduced = LocalReduceMotion.current
     val ringColor by animateColorAsState(
         targetValue = if (selected) hostColors.primary else hostColors.outlineVariant.copy(alpha = 0.65f),
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "swatch-ring",
     )
     val chipBg by animateColorAsState(
         targetValue = if (selected) hostColors.primary.copy(alpha = 0.09f).compositeOver(hostColors.surface) else hostColors.surface,
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "swatch-bg",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) hostColors.onSurface else hostColors.onSurfaceVariant,
-        animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+        animationSpec = BrandedMotion.state(reduced),
         label = "swatch-label",
     )
     val ringWidth by animateDpAsState(
@@ -1507,12 +1507,12 @@ private fun TabStyleSegmentedPill(
                 activeSegment == inlineTabStyleOptions[index + 1].id
             val bg by animateColorAsState(
                 targetValue = if (selected) colors.surface else Color.Transparent,
-                animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+                animationSpec = BrandedMotion.state(reduced),
                 label = "tab-seg-bg-${option.id}",
             )
             val textColor by animateColorAsState(
                 targetValue = if (selected) colors.onSurface else colors.onSurfaceVariant,
-                animationSpec = if (reduced) snap() else tween(DesignTokens.Motion.fast, easing = LiquidEase),
+                animationSpec = BrandedMotion.state(reduced),
                 label = "tab-seg-fg-${option.id}",
             )
             val elevation by animateDpAsState(
@@ -1550,21 +1550,20 @@ private fun TabStyleSegmentedPill(
             }
             if (index < inlineTabStyleOptions.lastIndex) {
                 val dividerVisible = !selected && !nextSelected
-                val dividerWidth by animateDpAsState(
-                    targetValue = if (dividerVisible) 1.dp else 0.dp,
-                    animationSpec = BrandedMotion.state(reduced),
-                    label = "tab-seg-divider-w-${option.id}",
-                )
-                val dividerAlpha by animateFloatAsState(
+                val dividerAlpha = animateFloatAsState(
                     targetValue = if (dividerVisible) 1f else 0f,
                     animationSpec = BrandedMotion.state(reduced),
                     label = "tab-seg-divider-a-${option.id}",
                 )
                 Box(
                     Modifier
-                        .width(dividerWidth)
+                        .width(1.dp)
                         .height(12.dp)
-                        .graphicsLayer { alpha = dividerAlpha }
+                        .graphicsLayer {
+                            val a = dividerAlpha.value
+                            alpha = a
+                            scaleX = a
+                        }
                         .background(colors.outlineVariant.copy(alpha = 0.7f)),
                 )
             }

@@ -88,7 +88,14 @@ class NeDotifyApp:Application(),coil3.SingletonImageLoader.Factory {
         val database=Room.databaseBuilder(this,LibraryDatabase::class.java,"nedotify-android.db")
             .addMigrations(LibraryDatabase.MIGRATION_1_2,LibraryDatabase.MIGRATION_2_3,LibraryDatabase.MIGRATION_3_4,
                 LibraryDatabase.MIGRATION_4_5,LibraryDatabase.MIGRATION_5_6,LibraryDatabase.MIGRATION_6_7,
-                LibraryDatabase.MIGRATION_7_8, LibraryDatabase.MIGRATION_8_9, LibraryDatabase.MIGRATION_9_10).build()
-        LibraryRepository(this,database.library(),Preferences(this),MusicNetwork())
+                LibraryDatabase.MIGRATION_7_8, LibraryDatabase.MIGRATION_8_9, LibraryDatabase.MIGRATION_9_10,
+                LibraryDatabase.MIGRATION_10_11).build()
+        LibraryRepository(
+            this,
+            database.library(),
+            Preferences(this),
+            MusicNetwork(),
+            isDownloadPackageIntact = { record -> downloads.storage.isCompletePackageIntact(record) },
+        )
     }
 }

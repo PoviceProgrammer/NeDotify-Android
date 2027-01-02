@@ -314,6 +314,7 @@ internal class SearchRequestController(
                     hits = stable,
                     error = current.state.error.takeIf { rows.isEmpty() },
                     excludedBestArtistKeys = excludedArtists,
+                    artistVerdicts = verdicts,
                 ),
             )
         }

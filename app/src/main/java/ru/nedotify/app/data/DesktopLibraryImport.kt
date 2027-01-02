@@ -88,7 +88,7 @@ class DesktopLibraryImport(private val context: Context) {
             }
             val trackColumns = DesktopColumns.FULL.tracks.toList()
             val playlistColumns = listOf("id", "name", "created_at", "is_smart", "smart_rules_json")
-            val linkColumns = listOf("playlist_id", "track_id", "position")
+            val linkColumns = listOf("playlist_id", "track_id", "position", "availability")
             val historyColumns = listOf("id", "track_id", "played_at", "duration_listened", "listening_measured", "completed")
             val smartColumns = listOf("id", "name", "rule_json", "created_at")
             val columns = DesktopColumns(

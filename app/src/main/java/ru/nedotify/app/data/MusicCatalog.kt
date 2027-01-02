@@ -56,6 +56,9 @@ data class CatalogAlbum(
     val year: Int? = null,
     val trackCount: Int? = null,
     val type: ReleaseType? = null,
+    val availableTrackCount: Int? = null,
+    val unavailableTrackCount: Int = 0,
+    val availability: TrackAvailability? = null,
 ) : CatalogHit {
     val artistLabel: String get() = artists.joinToString(", ") { it.name }
 }
@@ -67,6 +70,8 @@ data class ArtistPage(
     val banners: List<String> = emptyList(),
     val audience: String = "",
     val explicitTracks: Set<String> = emptySet(),
+    val trackAvailability: Map<String, TrackAvailability> = emptyMap(),
+    val albumAvailability: Map<CatalogKey, TrackAvailability> = emptyMap(),
 )
 
 private val artistContactLine = Regex(
@@ -76,4 +81,8 @@ private val artistContactLine = Regex(
 internal fun artistBio(raw: String): String = raw.take(12_000).lineSequence()
     .filterNot { artistContactLine.matches(it.trim()) }.joinToString("\n").trim()
 
-data class AlbumPage(val album: CatalogAlbum, val tracks: List<Track>)
+data class AlbumPage(
+    val album: CatalogAlbum,
+    val tracks: List<Track>,
+    val trackAvailability: Map<String, TrackAvailability> = emptyMap(),
+)

@@ -144,7 +144,7 @@ internal fun navigationDirection(from: AppNavigationState, to: AppNavigationStat
     if (from.selectedTab != to.selectedTab) return to.selectedTab.compareTo(from.selectedTab)
     val previous = from.stacks[from.selectedTab].orEmpty()
     val next = to.stacks[to.selectedTab].orEmpty()
-    return if (next.size < previous.size || to.current in previous.dropLast(1)) -1 else 1
+    return if (next.size < previous.size) -1 else 1
 }
 
 private fun String.isCompactArgument(limit:Int):Boolean = length<=limit && none {it.isISOControl()} &&

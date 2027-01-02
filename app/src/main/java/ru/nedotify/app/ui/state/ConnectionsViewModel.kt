@@ -24,6 +24,7 @@ internal data class PlaylistLinkState(
     val requestId: String? = null,
     val playlistTitle: String = "",
     val fileName: String? = null,
+    val previewAvailability: Map<String, TrackAvailability> = emptyMap(),
 )
 
 internal data class PlaylistReplacementState(
@@ -73,6 +74,13 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     private var playlistLinkCheckGeneration = 0L
     internal val transferPlaylists = repository.dao.playlists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val completedDownloadIds: StateFlow<Set<String>> = repository.dao.downloads()
+        .map { rows ->
+            rows.mapNotNullTo(HashSet()) { row ->
+                row.download.trackId.takeIf { row.download.state == "complete" }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     private val _transferOptions = MutableStateFlow(PlaylistTransferOptions(
         target = PlaylistTransferTarget.entries.firstOrNull { it.name == savedState.get<String>("transfer_target") }
             ?: PlaylistTransferTarget.NewPlaylist,
@@ -117,7 +125,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         if (current.submitted || current.submitting) return
         playlistLinkCheck?.cancel()
         savedState["playlist_preview_requested"] = false
-        _playlistLink.value = current.copy(preview = null, checking = false, extracted = 0, error = null)
+        _playlistLink.value = current.copy(preview = null, checking = false, extracted = 0, error = null, previewAvailability = emptyMap())
     }
 
     internal fun selectPlaylistPlatform(platform: PlaylistPlatform) {
@@ -196,6 +204,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                     PlaylistTextAndFileParser.readDocument(app, uri, current.playlistTitle)
                 }
                 ensureActive()
+                val completed = completedDownloadIdsFor(preview.tracks)
                 _playlistLink.value = current.copy(
                     platform = PlaylistPlatform.VK,
                     preview = preview,
@@ -203,6 +212,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                     extracted = preview.tracks.size,
                     playlistTitle = current.playlistTitle.ifBlank { preview.title },
                     fileName = fileName,
+                    previewAvailability = catalogAvailabilityFor(preview.tracks, preview.trackAvailability, completed),
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -232,6 +242,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                 error = null,
                 playlistTitle = effectiveTitle,
                 fileName = null,
+                previewAvailability = catalogAvailabilityFor(preview.tracks, preview.trackAvailability),
             )
         } catch (error: SourceFailure) {
             _playlistLink.value = current.copy(error = error.message)
@@ -256,8 +267,14 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                     }
                 } ?: throw SourceFailure("Источник не успел ответить. Повторите проверку.")
                 ensureActive()
+                val completed = completedDownloadIdsFor(preview.tracks)
                 savedState["playlist_preview_requested"] = true
-                _playlistLink.value = current.copy(preview = preview, error = null, extracted = preview.tracks.size)
+                _playlistLink.value = current.copy(
+                    preview = preview,
+                    error = null,
+                    extracted = preview.tracks.size,
+                    previewAvailability = catalogAvailabilityFor(preview.tracks, preview.trackAvailability, completed),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -436,7 +453,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         events.requestedRoute.value="settings"
         task {requireOnline();repository.providers.handleSpotifyRedirect(uri);message.value="Spotify подключён"}
     }
-    fun saveYandexToken(token:String)=task {requireOnline();repository.providers.saveYandexToken(token);message.value="Яндекс Музыка подключена"}
+    fun saveYandexToken(token:String)=task {requireOnline();repository.saveYandexToken(token);message.value="Яндекс Музыка подключена"}
     fun logoutProvider(provider:String)=task {
         if(catalogImports.state.value.provider==provider)catalogImports.pause()
         if(_catalog.value.provider==provider)dismissCatalog()
@@ -468,6 +485,7 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
             query = current.link,
             tracks = preview.tracks,
             hasSearched = true,
+            trackAvailability = catalogAvailabilityFor(preview.tracks, preview.trackAvailability),
         )
         applyCatalogImportState(catalogImports.state.value)
     }
@@ -498,12 +516,15 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                         }
                         is VkCollectionResult.Tracks -> {
                             ensureActive()
+                            val completed = completedDownloadIdsFor(result.preview.tracks)
+                            ensureActive()
                             if (_catalog.value.provider == "vk") {
                                 _catalog.value = _catalog.value.copy(
                                     busy = false,
                                     title = result.preview.title,
                                     tracks = result.preview.tracks,
                                     error = result.preview.warning,
+                                    trackAvailability = catalogAvailabilityFor(result.preview.tracks, result.preview.trackAvailability, completed),
                                 )
                             }
                         }
@@ -575,11 +596,20 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
                 requireOnline()
                 val result=fetch(provider)
                 ensureActive()
-                if(_catalog.value.provider==provider)_catalog.value=_catalog.value.copy(
-                    busy=false,
-                    tracks=result.items,
-                    progress=if(result.truncated)"Показаны первые ${result.items.size} треков" else "",
-                )
+                val completed = completedDownloadIdsFor(result.items)
+                ensureActive()
+                if(_catalog.value.provider==provider) {
+                    val notices = buildList {
+                        if (result.truncated) add("Показаны первые ${result.items.size} треков")
+                        if (result.omittedCount > 0) add("Пропущено недоступных или удалённых треков: ${result.omittedCount}")
+                    }
+                    _catalog.value=_catalog.value.copy(
+                        busy=false,
+                        tracks=result.items,
+                        progress=notices.joinToString(" · "),
+                        trackAvailability = catalogAvailabilityFor(result.items, completedIds = completed),
+                    )
+                }
             }
             catch(error:CancellationException){throw error}
             catch(error:Exception){ensureActive();if(_catalog.value.provider==provider)_catalog.value=_catalog.value.copy(busy=false,error=error.message?:"Не удалось открыть треки")}
@@ -609,17 +639,37 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
         catalogPlayback=true
         app.playbackConnection.selectCatalog(this,
             load={sourceDeadline(20_000,"Источник не ответил. Повторите поиск"){playableCatalogTrack(item)}},
-            onFailure={error->updateCatalog(generation){it.copy(error=error.message?:"Аудио для этой записи не найдено")}},
+            onFailure={error->
+                val knownKey = if (item.provider == "yandex-public") "yandex:${item.id}" else item.key
+                val hasCompletedDownload = item.key in completedDownloadIds.value || knownKey in completedDownloadIds.value
+                val isUnavailable = !hasCompletedDownload &&
+                    classifyAvailabilityFailure(error, offline = false) == TrackAvailability.UNAVAILABLE
+                if (isUnavailable) {
+                    repository.availability.recordPlaybackOutcome(
+                        item.key,
+                        TrackAvailability.UNAVAILABLE,
+                        error.message.orEmpty().ifBlank { "Недоступен в источнике" },
+                    )
+                }
+                updateCatalog(generation){
+                    it.copy(
+                        error = error.message ?: "Аудио для этой записи не найдено",
+                        trackAvailability = if (isUnavailable) it.trackAvailability + (item.key to TrackAvailability.UNAVAILABLE) else it.trackAvailability,
+                    )
+                }
+            },
             onComplete={catalogPlayback=false;updateCatalog(generation){it.copy(busy=false,progress="")}})
     }
     fun importCatalog() {
         val state=_catalog.value
         if(!PlaylistPlatform.collectionImportEnabled(state.provider) || state.importing || state.busy || state.tracks.isEmpty())return
+        val importable = importableCatalogTracks(state)
+        if(importable.isEmpty())return
         if(catalogImports.state.value.let {it.importing || it.paused}) {
             _catalog.value=state.copy(error="Сначала продолжите или завершите текущий импорт в настройках")
             return
         }
-        catalogImports.start(state.provider,state.title,state.tracks)
+        catalogImports.start(state.provider,state.title,importable)
     }
     fun pauseCatalogImport() {catalogImports.pause()}
     fun resumeCatalogImport() {catalogImports.resume()}
@@ -630,8 +680,62 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
             progress=if(state.importing || state.paused)"${state.title}: добавлено ${state.completed}; недоступно ${state.unavailable}; всего ${state.total}" else "",
             error=state.error)
     }
+    private suspend fun completedDownloadIdsFor(items: List<CatalogTrack>): Set<String> {
+        if (items.isEmpty()) return emptySet()
+        val ids = buildList(items.size * 2) {
+            for (item in items) {
+                add(item.key)
+                if (item.provider == "yandex-public") add("yandex:${item.id}")
+            }
+        }.distinct()
+        return withContext(Dispatchers.IO) {
+            ids.chunked(900).flatMap { repository.dao.completedDownloads(it) }
+                .mapTo(HashSet()) { it.trackId }
+        }
+    }
+    private fun catalogAvailabilityFor(
+        items: List<CatalogTrack>,
+        providerMap: Map<String, TrackAvailability> = emptyMap(),
+        completedIds: Set<String> = completedDownloadIds.value,
+    ): Map<String, TrackAvailability> = resolveCatalogAvailability(
+        items = items,
+        providerMap = providerMap,
+        known = repository.availability.statuses.value,
+        completedDownloadIds = completedIds,
+    )
     private fun updateCatalog(generation:Long,change:(CatalogBrowserState)->CatalogBrowserState) {
         if(generation==catalogGeneration)_catalog.value=change(_catalog.value)
     }
     override fun onCleared() {credentialDraft.value="";app.playbackConnection.cancelCatalog(this);super.onCleared()}
+}
+
+internal fun resolveCatalogAvailability(
+    items: List<CatalogTrack>,
+    providerMap: Map<String, TrackAvailability> = emptyMap(),
+    known: Map<String, TrackAvailabilityRecord> = emptyMap(),
+    completedDownloadIds: Set<String> = emptySet(),
+    now: Long = System.currentTimeMillis(),
+): Map<String, TrackAvailability> {
+    val result = LinkedHashMap<String, TrackAvailability>(items.size)
+    for (item in items) {
+        val knownKey = if (item.provider == "yandex-public") "yandex:${item.id}" else item.key
+        if (item.key in completedDownloadIds || knownKey in completedDownloadIds) {
+            result[item.key] = TrackAvailability.AVAILABLE
+            continue
+        }
+        val hasFallback = DownloadAndPlaybackPolicy.fallbackSources(
+            item.provider,
+            DownloadAndPlaybackPolicy.Scenario.CONNECTIONS,
+            item.id,
+        ).isNotEmpty()
+        val metadataStatus = item.availability?.takeUnless { hasFallback && it == TrackAvailability.UNAVAILABLE }
+        val knownRecord = known[item.key] ?: known[knownKey]
+        val knownStatus = knownRecord
+            ?.takeIf { isAvailabilityRecordFresh(it, now) }
+            ?.status
+            ?.takeIf { it == TrackAvailability.AVAILABLE || it == TrackAvailability.UNAVAILABLE }
+        val resolved = providerMap[item.key] ?: metadataStatus ?: knownStatus
+        if (resolved != null) result[item.key] = resolved
+    }
+    return result
 }

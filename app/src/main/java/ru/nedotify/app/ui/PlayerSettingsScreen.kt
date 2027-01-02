@@ -521,15 +521,15 @@ private fun PlayerSettingsOptionCard(
     )
 
     val interactionSource = remember { MutableInteractionSource() }
-    val pressScale by rememberCardPressScale(interactionSource, reduced)
+    val pressScale = rememberCardPressScale(interactionSource, reduced)
 
     Box(
         modifier = modifier
             .width(PLAYER_OPTION_WIDTH)
             .height(PLAYER_OPTION_HEIGHT)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = pressScale.value
+                scaleY = pressScale.value
             }
             .clip(shape)
             .background(containerColor)
@@ -603,7 +603,7 @@ private fun PlayerSettingsSeekCard(
     }
     val rowBorder = colors.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.62f)
     val interactionSource = remember { MutableInteractionSource() }
-    val pressScale by rememberCardPressScale(interactionSource, reduced)
+    val pressScale = rememberCardPressScale(interactionSource, reduced)
 
     PlayerSettingsCard(
         title = "Ползунок",
@@ -615,8 +615,8 @@ private fun PlayerSettingsSeekCard(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    scaleX = pressScale.value
+                    scaleY = pressScale.value
                 }
                 .clip(rowShape)
                 .background(rowBg)

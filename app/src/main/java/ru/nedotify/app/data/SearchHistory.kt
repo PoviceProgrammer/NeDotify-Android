@@ -205,7 +205,11 @@ data class SearchHistoryEntry(
             return SearchHistoryEntry(SearchHistoryKind.QUERY, title = clean, lastUsedAt = now)
         }
 
-        fun fromTrack(track: Track, now: Long = System.currentTimeMillis()): SearchHistoryEntry =
+        fun fromTrack(
+            track: Track,
+            now: Long = System.currentTimeMillis(),
+            externalOnly: Boolean = track.source == "hitmos",
+        ): SearchHistoryEntry =
             SearchHistoryEntry(
                 kind = SearchHistoryKind.TRACK,
                 source = track.source,
@@ -219,6 +223,7 @@ data class SearchHistoryEntry(
                 sourceUrl = track.sourceUrl,
                 localUri = track.localUri,
                 mimeType = track.mimeType,
+                externalOnly = externalOnly || track.source == "hitmos",
                 lastUsedAt = now,
             ).sanitizedEntry()
 

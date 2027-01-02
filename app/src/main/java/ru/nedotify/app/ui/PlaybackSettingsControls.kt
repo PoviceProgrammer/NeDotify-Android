@@ -1,8 +1,9 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -86,8 +87,8 @@ internal fun PlaybackSettingsControls(
                     AnimatedContent(
                         targetState = roundedSeconds,
                         transitionSpec = {
-                            if (reduced) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                            else fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                            if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                            else fadeIn(BrandedMotion.switch(false)) togetherWith fadeOut(BrandedMotion.press(false))
                         },
                         label = "crossfade-seconds-label",
                     ) { value ->

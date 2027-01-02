@@ -1,6 +1,5 @@
 package ru.nedotify.app.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -11,8 +10,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ internal fun ChromeGlass(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val anim = LocalAnimatedPalette.current
     val backdrop = LocalChromeBackdrop.current
     val style = LocalGlassStyle.current
     val glassOn = LocalGlass.current && style.enabled
@@ -71,7 +73,19 @@ internal fun ChromeGlass(
     val borderWidth = if (branded) 1.dp else Dp.Hairline
     Box(modifier.clip(shape).border(borderWidth, rim, shape)) {
         if (!blurEnabled) {
-            Box(Modifier.matchParentSize().background(fallback))
+            Box(Modifier.matchParentSize().drawBehind {
+                val color = if (glassOn) {
+                    val base = when {
+                        branded && dark -> if (anim != null) lerp(anim.background.value, anim.surface.value, 0.5f) else neutral
+                        branded -> anim?.surface?.value ?: neutral
+                        else -> neutral
+                    }
+                    base.copy(alpha = translucencyAlpha.coerceAtLeast(0.32f))
+                } else {
+                    anim?.surface?.value ?: colors.surface
+                }
+                drawRect(color)
+            })
         } else {
             // Both surfaces read one source. Only their bounded background layers are filtered.
             Box(Modifier.matchParentSize().hazeEffect(backdrop!!.state, HazeStyle(

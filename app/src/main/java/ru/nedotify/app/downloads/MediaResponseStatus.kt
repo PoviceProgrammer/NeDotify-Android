@@ -30,6 +30,10 @@ internal fun isMediaAccessFailure(error: Throwable): Boolean =
 // A scheduled retry must survive process death and a WorkManager restart.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun mediaRetryAfter(error: Throwable, status: Int?): String? {
+    val vkChallenge = generateSequence(error) { it.cause }.take(12)
+        .filterIsInstance<ru.nedotify.app.data.VkChallengeFailure>()
+        .firstOrNull()
+    if (vkChallenge != null) return vkChallenge.retryAfter
     if (status !in setOf(429, 503)) return null
     return generateSequence(error) { it.cause }.take(12).firstNotNullOfOrNull { cause ->
         when (cause) {
@@ -62,7 +66,9 @@ internal fun downloadRetryNotBefore(error: Throwable, status: Int?, now: Long): 
 }
 
 internal fun mediaOriginRequestsDelay(error: Throwable, status: Int? = mediaResponseStatus(error)): Boolean =
-    status == 429 || (status == 503 && mediaRetryAfter(error, status) != null)
+    status == 429 ||
+        (status == 503 && mediaRetryAfter(error, status) != null) ||
+        generateSequence(error) { it.cause }.take(12).any { it is ru.nedotify.app.data.VkChallengeFailure }
 
 internal fun retryAfterTime(value: String, now: Long): Long? {
     val trimmed = value.trim()

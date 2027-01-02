@@ -1,13 +1,22 @@
 package ru.nedotify.app.downloads
 
+import okhttp3.Call
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.*
 import org.junit.Test
 import ru.nedotify.app.data.SourceFailure
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class ProgressiveDownloadHttpTest {
     private var validator: String? = null
@@ -38,8 +47,8 @@ class ProgressiveDownloadHttpTest {
 
     @Test fun `short responses are continued without restarting the cached prefix`() = MockWebServer().use { server ->
         validator = "\"original\""
-        server.enqueue(partial("bytes 2-3/6", "cd"))
-        server.enqueue(partial("bytes 4-5/6", "ef"))
+        server.enqueue(partial("bytes 2-3/6", "cd").setHeader("ETag", "\"original\""))
+        server.enqueue(partial("bytes 4-5/6", "ef").setHeader("ETag", "\"original\""))
         assertEquals("cdef", read(server, "bytes=2-"))
         assertEquals("bytes=2-", server.takeRequest().getHeader("Range"))
         val next = server.takeRequest()
@@ -50,8 +59,8 @@ class ProgressiveDownloadHttpTest {
 
     @Test fun `unknown complete length can be established by a matching range end`() = MockWebServer().use { server ->
         validator = "\"original\""
-        server.enqueue(partial("bytes 2-3/*", "cd"))
-        server.enqueue(partial("bytes 4-5/*", "ef"))
+        server.enqueue(partial("bytes 2-3/*", "cd").setHeader("ETag", "\"original\""))
+        server.enqueue(partial("bytes 4-5/*", "ef").setHeader("ETag", "\"original\""))
         server.enqueue(MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */6"))
         assertEquals("cdef", read(server, "bytes=2-"))
         assertEquals(listOf("bytes=2-", "bytes=4-", "bytes=6-"), List(3) { server.takeRequest().getHeader("Range") })
@@ -60,16 +69,16 @@ class ProgressiveDownloadHttpTest {
 
     @Test fun `a changed representation midway through a ranged response cannot be joined`() = MockWebServer().use { server ->
         validator = "\"original\""
-        server.enqueue(partial("bytes 2-3/6", "cd"))
+        server.enqueue(partial("bytes 2-3/6", "cd").setHeader("ETag", "\"original\""))
         server.enqueue(partial("bytes 4-5/6", "uv").setHeader("ETag", "\"other\""))
-        assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+        assertThrows(ProgressiveRestartRequiredException::class.java) { read(server, "bytes=2-") }
         assertTrue(restart)
     }
 
     @Test fun `full replacement never becomes the suffix of the old bytes`() = MockWebServer().use { server ->
         validator = "\"original\""
         server.enqueue(MockResponse().setHeader("ETag", "\"replacement\"").setBody("wxyz"))
-        assertThrows(IOException::class.java) { read(server, "bytes=2-") }
+        assertThrows(ProgressiveRestartRequiredException::class.java) { read(server, "bytes=2-") }
         assertEquals("\"original\"", server.takeRequest().getHeader("If-Range"))
         assertEquals("\"original\"", validator)
         assertTrue(restart)
@@ -198,6 +207,162 @@ class ProgressiveDownloadHttpTest {
             assertEquals("/cdn/final-audio", server.takeRequest().path)
             assertEquals("/cdn/final-audio", server.takeRequest().path)
         }
+
+    @Test fun `d05 resume rejects changed range total when expected content length is known`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        var savedLength: Long? = 10L
+        val checkingClient = OkHttpClient.Builder()
+            .addInterceptor(
+                ProgressiveDownloadHttp(
+                    validator = { validator },
+                    saveValidator = { validator = it },
+                    requireRestart = { restart = true },
+                    continuations = OkHttpClient(),
+                    expectedContentLength = { savedLength },
+                ),
+            ).build()
+        server.enqueue(partial("bytes 2-9/12", "cdefghij").setHeader("ETag", "\"original\""))
+        val request = Request.Builder().url(server.url("/audio")).header("Range", "bytes=2-").build()
+        assertThrows(ProgressiveRestartRequiredException::class.java) {
+            checkingClient.newCall(request).execute().use { it.body!!.string() }
+        }
+        assertTrue(restart)
+
+        // Matching total succeeds cleanly.
+        restart = false
+        savedLength = 6L
+        server.enqueue(partial("bytes 2-5/6", "cdef").setHeader("ETag", "\"original\""))
+        checkingClient.newCall(request).execute().use {
+            assertEquals("cdef", it.body!!.string())
+        }
+        assertFalse(restart)
+    }
+
+    @Test fun `d05 resume rejects 206 omitting required validator when saved validator exists`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(partial("bytes 2-5/6", "cdef")) // Missing ETag header
+        assertThrows(ProgressiveRestartRequiredException::class.java) { read(server, "bytes=2-") }
+        assertTrue(restart)
+
+        // Continuation chunk in joinRanges also rejects omitted ETag when saved validator exists.
+        restart = false
+        server.enqueue(partial("bytes 2-3/6", "cd").setHeader("ETag", "\"original\""))
+        server.enqueue(partial("bytes 4-5/6", "ef")) // Missing ETag on continuation
+        assertThrows(ProgressiveRestartRequiredException::class.java) { read(server, "bytes=2-") }
+        assertTrue(restart)
+    }
+
+    @Test fun `d05 416 on range resume throws ProgressiveRestartRequiredException`() = MockWebServer().use { server ->
+        validator = "\"original\""
+        server.enqueue(MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */2"))
+        assertThrows(ProgressiveRestartRequiredException::class.java) { read(server, "bytes=4-") }
+        assertTrue(restart)
+    }
+
+    @Test fun `d05 joinRanges delegates timeout to active continuation response after advance`() {
+        val firstTimeout = Timeout().timeout(11, TimeUnit.SECONDS)
+        val secondTimeout = Timeout().timeout(22, TimeUnit.SECONDS)
+        var firstClosed = false
+        var secondClosed = false
+
+        fun fakePartialResponse(
+            request: Request,
+            rangeHeader: String,
+            payload: String,
+            timeout: Timeout,
+            onClose: () -> Unit,
+        ): Response {
+            val data = Buffer().writeUtf8(payload)
+            val customSource = object : Source {
+                private var isClosed = false
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (isClosed) throw IllegalStateException("Read from closed source")
+                    return data.read(sink, byteCount)
+                }
+
+                override fun timeout(): Timeout {
+                    if (isClosed) throw IllegalStateException("timeout() called on closed source")
+                    return timeout
+                }
+
+                override fun close() {
+                    isClosed = true
+                    onClose()
+                }
+            }.buffer()
+            val body = object : ResponseBody() {
+                override fun contentType() = null
+                override fun contentLength() = payload.length.toLong()
+                override fun source() = customSource
+            }
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(206)
+                .message("Partial Content")
+                .header("Content-Range", rangeHeader)
+                .header("ETag", "\"v1\"")
+                .body(body)
+                .build()
+        }
+
+        val continuationFactory = Call.Factory { req ->
+            object : Call {
+                private var canceled = false
+                override fun request(): Request = req
+                override fun execute(): Response =
+                    fakePartialResponse(req, "bytes 3-5/6", "def", secondTimeout) { secondClosed = true }
+
+                override fun enqueue(responseCallback: okhttp3.Callback) {
+                    responseCallback.onResponse(this, execute())
+                }
+
+                override fun cancel() {
+                    canceled = true
+                }
+
+                override fun isExecuted(): Boolean = true
+                override fun isCanceled(): Boolean = canceled
+                override fun timeout(): Timeout = Timeout.NONE
+                override fun clone(): Call = this
+            }
+        }
+
+        val testClient = OkHttpClient.Builder()
+            .addInterceptor(
+                ProgressiveDownloadHttp(
+                    validator = { "\"v1\"" },
+                    saveValidator = {},
+                    requireRestart = { restart = true },
+                    continuations = continuationFactory,
+                    rangeChunkBytes = 3L,
+                ),
+            )
+            .addInterceptor { chain ->
+                fakePartialResponse(chain.request(), "bytes 0-2/6", "abc", firstTimeout) { firstClosed = true }
+            }
+            .build()
+
+        val req = Request.Builder().url("https://example.invalid/audio.mp3").build()
+        testClient.newCall(req).execute().use { response ->
+            val source = checkNotNull(response.body).source()
+            assertSame("Before advance, timeout must delegate to first response", firstTimeout, source.timeout())
+
+            val part1 = ByteArray(3)
+            source.readFully(part1)
+            assertEquals("abc", String(part1))
+
+            // Reading the 4th byte triggers advance(), closing first.body and switching to continuation response.
+            val fourthByte = source.readByte().toInt().toChar()
+            assertEquals('d', fourthByte)
+            assertTrue("First response must be closed after advance()", firstClosed)
+            assertSame("After advance, timeout must delegate to second response", secondTimeout, source.timeout())
+
+            val remaining = source.readUtf8()
+            assertEquals("ef", remaining)
+        }
+        assertTrue(secondClosed)
+    }
 
     private fun boundedClient() = OkHttpClient.Builder().addInterceptor(
         ProgressiveDownloadHttp({ validator }, { validator = it }, { restart = true }, OkHttpClient(), 3L)

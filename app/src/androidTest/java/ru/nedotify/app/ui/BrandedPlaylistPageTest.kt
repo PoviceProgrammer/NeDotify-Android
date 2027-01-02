@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -53,6 +54,54 @@ class BrandedPlaylistPageTest {
         compose.onNodeWithContentDescription("Очистить поиск").performClick()
         compose.runOnIdle { ready.value = true }
         compose.onNodeWithText("Слушать").assertIsEnabled()
+    }
+
+    @Test fun downloadsCollapsedTopBarIsTranslucentBlurredOverRows() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val artwork = File(context.filesDir, "artwork").also { it.mkdirs() }
+        fun cover(key: String, color: Int): String {
+            val file = File(artwork, key.repeat(64) + ".img")
+            val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            return file.toURI().toString()
+        }
+        val blueCover = cover("1", AndroidColor.rgb(24, 120, 220))
+        val amberCover = cover("2", AndroidColor.rgb(230, 140, 32))
+        val tracks = (0 until 40).map { i ->
+            Track("dl-$i", "Загрузка $i", artist = "Артист $i", coverUrl = if (i == 0) blueCover else amberCover, source = "local")
+        }
+        val saveShots = InstrumentationRegistry.getArguments().getString("saveUiShots") == "true"
+        compose.setContent {
+            CompositionLocalProvider(LocalGlass provides true, LocalPowerSave provides false) {
+                NeDotifyTheme(dark = true, accent = "blue", dynamicColors = false, uiStyle = UiStyle.Branded) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("downloads-page")) {
+                        BrandedPlaylistPage(
+                            LiquidPlaylistState("Загрузки", tracks, artworkBackground = true),
+                            actions(),
+                            Modifier,
+                            cover = { url, modifier -> Cover(url, modifier) },
+                            trackRow = { track, index ->
+                                TrackRowContent(TrackRowUiState(track, number = index + 1, playlistLayout = true), TrackRowActions({}, {}, {}), swipeToQueue = false)
+                            },
+                            collection = LibraryTrackCollection.DOWNLOADS,
+                            playEnabled = true,
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("playlist-tracks").performScrollToIndex(12)
+        compose.onNodeWithTag("playlist-compact-title").assertIsDisplayed()
+        if (saveShots) {
+            Thread.sleep(500)
+            val dir = File(context.externalCacheDir ?: context.cacheDir, "ui-polish-shots").apply { mkdirs() }
+            val img = compose.onNodeWithTag("downloads-page").captureToImage()
+            val file = File(dir, "downloads_scrolled_blur.png")
+            file.outputStream().use { img.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, android.os.Bundle().apply { putString("shot", file.absolutePath) })
+        }
     }
 
     @Test fun scrollingKeepsSearchAndSortReachableAndFilteringPreservesTrackIdentity() {

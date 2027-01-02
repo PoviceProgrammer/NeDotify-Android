@@ -45,12 +45,14 @@ class SearchViewModel(application: Application, savedState: SavedStateHandle) : 
         repository.musicCatalog.artistKeyForTrack(trackId, name)
     suspend fun artistReleases(key: CatalogKey) = repository.musicCatalog.artistReleases(key)
     suspend fun artistTracks(key: CatalogKey) = repository.musicCatalog.artistTracks(key)
+    suspend fun artistTracksWithAvailability(key: CatalogKey) = repository.musicCatalog.artistTracksWithAvailability(key)
     suspend fun album(key: CatalogKey) = repository.musicCatalog.album(key)
     fun rememberSearch(query: String) = task { repository.preferences.rememberSearch(query) }
     fun removeSearch(query: String) = task { repository.preferences.removeSearch(query) }
     fun clearSearchHistory() = task { repository.preferences.clearSearchHistory() }
     fun rememberSearchEntry(entry: SearchHistoryEntry) = task { repository.preferences.rememberSearchEntry(entry) }
-    fun rememberTrack(track: Track) = task { repository.preferences.rememberSearchEntry(SearchHistoryEntry.fromTrack(track)) }
+    fun rememberTrack(track: Track, externalOnly: Boolean = false) =
+        task { repository.preferences.rememberSearchEntry(SearchHistoryEntry.fromTrack(track, externalOnly = externalOnly || track.source == "hitmos")) }
     fun rememberHit(hit: MusicSearchHit) = task { repository.preferences.rememberSearchEntry(SearchHistoryEntry.fromHit(hit)) }
     fun rememberCatalog(hit: CatalogHit) = task { repository.preferences.rememberSearchEntry(SearchHistoryEntry.fromCatalog(hit)) }
     fun rememberPlaylist(hit: MusicSearchHit.Playlist) = task { repository.preferences.rememberSearchEntry(SearchHistoryEntry.fromPlaylist(hit)) }

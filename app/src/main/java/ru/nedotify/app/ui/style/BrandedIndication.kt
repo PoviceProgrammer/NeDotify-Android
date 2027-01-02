@@ -43,7 +43,9 @@ private class BrandedPressNode(
     private var observeJob: Job? = null
 
     override fun onAttach() {
+        if (reduced) return
         observeJob = coroutineScope.launch {
+            progress.snapTo(0f)
             source.interactions.collect { interaction ->
                 when (interaction) {
                     is PressInteraction.Press -> animateTo(1f)
@@ -65,6 +67,10 @@ private class BrandedPressNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (reduced) {
+            drawContent()
+            return
+        }
         val p = progress.value
         if (p <= .001f) {
             drawContent()

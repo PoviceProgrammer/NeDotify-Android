@@ -29,6 +29,72 @@ import java.util.concurrent.atomic.AtomicInteger
 private val searchWhitespace = Regex("\\s+")
 
 /**
+ * Revalidates an already-cached search stream URL.
+ * Invalidates `StreamCache` on explicit `401`/`403`/`404`/`410` or `false`,
+ * but preserves the cache entry when the 1-second probe times out (`null`) or hits transient errors.
+ */
+internal suspend fun confirmCachedSearchStream(
+    resolved: ResolvedStream,
+    confirm: suspend (origin: String) -> Boolean?,
+    invalidate: suspend () -> Unit,
+): Boolean {
+    val origin = resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
+    if (origin == null || origin !in SearchPlaybackHints.audioSources) {
+        invalidate()
+        return false
+    }
+    return try {
+        when (confirm(origin)) {
+            true -> true
+            false -> {
+                invalidate()
+                false
+            }
+            null -> false
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: SourceFailure) {
+        if (error.httpCode in setOf(401, 403, 404, 410)) {
+            invalidate()
+        }
+        false
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/**
+ * Checks whether an opened local `AssetFileDescriptor` represents a non-empty readable asset.
+ * When `length == UNKNOWN_LENGTH` (`< 0L`), reads 1 byte to reject empty SAF/virtual streams.
+ */
+internal fun checkLocalAssetReadable(length: Long, readFirstByte: () -> Int): Boolean = when {
+    length > 0L -> true
+    length == 0L -> false
+    else -> readFirstByte() != -1
+}
+
+internal suspend fun filterLegacyLocalSearchTrack(
+    track: Track,
+    offline: Boolean,
+    hasIntactDownload: Boolean,
+    isLocalReadable: suspend (Track) -> Boolean,
+    isKnownUnavailable: (String) -> Boolean,
+): Track? {
+    if (track.source == "hitmos") return null
+    if (track.localUri.isNotBlank()) {
+        if (isLocalReadable(track)) return track
+        if (hasIntactDownload) return track.copy(localUri = "")
+        if (track.source == "local" || offline || SearchSourcePolicy.localOnly(track.source)) return null
+        return if (!isKnownUnavailable(track.id)) track.copy(localUri = "") else null
+    }
+    if (track.source == "local") return null
+    if (hasIntactDownload) return track
+    if (offline || SearchSourcePolicy.localOnly(track.source)) return null
+    return if (!isKnownUnavailable(track.id)) track else null
+}
+
+/**
  * Builds the second-round alternative queries in priority order
  * (suggested -> keyboard-repair -> composed -> transliteration variants -> other variants),
  * capped at three. A transliteration variant is always guaranteed a slot: when the
@@ -62,14 +128,25 @@ internal fun secondRoundAlternatives(
     return selected
 }
 
-class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:Preferences,val network:MusicNetwork) {
+class LibraryRepository(
+    val context: Context,
+    val dao: LibraryDao,
+    val preferences: Preferences,
+    val network: MusicNetwork,
+    internal val isDownloadPackageIntact: (OfflineDownload) -> Boolean = {
+        it.state == "complete" && it.uri.isNotBlank() && it.bytes > 0L
+    },
+) {
     val audioSettings=AudioSettingsStore(context)
     val providers=ProviderConnections(context,network.http)
     val desktopImport=DesktopLibraryImport(context)
     val soundCloud=SoundCloudClient(network, clientIdCacheFile = java.io.File(context.filesDir, "soundcloud-client-id.txt"))
     val youtube=InnerTubeClient(network)
     private val extraSources = ExtraTrackSources(network, providers)
-    val musicCatalog = MusicCatalogRepository(context, dao, preferences, soundCloud, youtube)
+    val musicCatalog = MusicCatalogRepository(context, dao, preferences, soundCloud, youtube, network,
+        onProviderAvailability = { entries, reason -> availability.seedProviderStatuses(entries, reason) },
+        isLocalReadable = ::isLocalTrackReadable,
+        hasCompletedDownload = ::hasIntactCompletedDownload)
     internal val vk = VkPlaylistClient(network)
     internal val playlistLinks = PlaylistLinkImporter(this)
     private val localScanLock = Mutex()
@@ -90,6 +167,18 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     private val searchMetadata by lazy { MusicBrainzSearch(network) }
     private val localIndex = LocalSearchIndex()
     private val localAvailability = LocalAvailabilityCache()
+    internal val availability: TrackAvailabilityStore by lazy {
+        TrackAvailabilityStore(
+            scope = resolverScope,
+            dao = dao,
+            isOffline = { preferences.appearance.first().offline },
+            hasCompletedDownload = ::hasIntactCompletedDownload,
+            isLocalReadable = ::isLocalTrackReadable,
+            hasFreshStream = ::hasFreshStreamForTrack,
+            probeRemoteStream = { track -> probeRemoteForAvailability(track) },
+            onInvalidateLocalCache = localAvailability::invalidate,
+        )
+    }
     private val indexedLibrary by lazy {
         dao.observeSearchLibrary().distinctUntilChanged().map { rows ->
             localAvailability.clear()
@@ -108,14 +197,58 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     internal val discoveryEngine by lazy { DiscoveryEngine(this) }
     private val libraryWrites by lazy {LibraryWrites(::track,dao::rememberSession,{id->
         preferences.excludeLocalTrack(id,true)
-        try {invalidate(id);dao.deleteTrack(id)}
+        try {
+            invalidate(id)
+            dao.deleteTrack(id)
+            availability.onTrackDeleted(id)
+        }
         catch(error:Throwable){preferences.excludeLocalTrack(id,false);throw error}
     },dao::remember)}
     /** The restore shares the fence with the checkpoint and the removal of a track. */
     val backups by lazy {LibraryBackupStorage(context,dao,preferences){ block -> libraryWrites.guarded(block) }}
     private class PendingVerification(val track: Track, var refs: Int = 1, @Volatile var fallback: Track? = null)
     private val pendingVerification = mutableMapOf<String, PendingVerification>()
-    private val streams=StreamCache(resolverScope, networkIdentity = { context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork?.networkHandle }) {key ->
+    private val lastNetworkFingerprint = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    @Volatile private var networkFingerprintInitialized = false
+
+    private fun activeNetworkFingerprint(manager: android.net.ConnectivityManager?): String? {
+        if (manager == null) return null
+        return try {
+            val active = manager.activeNetwork ?: return null
+            val caps = manager.getNetworkCapabilities(active)
+            val links = manager.getLinkProperties(active)
+            val transports = listOf(
+                android.net.NetworkCapabilities.TRANSPORT_WIFI,
+                android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+                android.net.NetworkCapabilities.TRANSPORT_ETHERNET,
+                android.net.NetworkCapabilities.TRANSPORT_VPN,
+            ).filter { caps?.hasTransport(it) == true }.joinToString(",")
+            val iface = links?.interfaceName.orEmpty()
+            val dns = links?.dnsServers?.mapNotNull { it.hostAddress }?.sorted()?.joinToString(",").orEmpty()
+            val addrs = links?.linkAddresses?.mapNotNull { it.address?.hostAddress }?.sorted()?.joinToString(",").orEmpty()
+            "${active.networkHandle}|$transports|$iface|$dns|$addrs"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun handleNetworkCallbackChange(manager: android.net.ConnectivityManager?) {
+        val next = activeNetworkFingerprint(manager)
+        val prev = lastNetworkFingerprint.getAndSet(next)
+        if (networkFingerprintInitialized && prev != next && next != null) {
+            resolverScope.launch { streams.onExternalNetworkChange() }
+            availability.onNetworkOrAccountChanged()
+        }
+        networkFingerprintInitialized = true
+    }
+
+    private val streams=StreamCache(
+        resolverScope,
+        networkIdentity = {
+            activeNetworkFingerprint(context.getSystemService(android.net.ConnectivityManager::class.java))
+        },
+        onNetworkChanged = { availability.onNetworkOrAccountChanged() },
+    ) {key ->
         val parts=key.split('|',limit=4);val id=parts[0];val quality=parts.getOrElse(1){"high"}
         val pending = synchronized(pendingVerification) { pendingVerification[id] }
         val saved = track(id)
@@ -156,13 +289,23 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             },
             resolveDirect = { track, source, quality ->
                 if (currentCoroutineContext()[SearchTransport.Key] != null)
-                    searchProviderBudget.request(source, 3_000) { resolveDirectStream(track, source, quality) }
+                    searchProviderBudget.request(source, 4_500) { resolveDirectStream(track, source, quality) }
                 else resolveDirectStream(track, source, quality)
+            },
+            resolveDirectForDownload = { track, source, quality, budgetMs ->
+                resolveDirectStream(track, source, quality, forDownload = true, budgetMs = budgetMs)
             },
             resolveYouTubeCandidates = { track, quality, excluded ->
                 if (currentCoroutineContext()[SearchTransport.Key] != null)
-                    searchProviderBudget.request("youtube", 3_000) { youtube.resolveCandidates(track, quality, excluded) }
+                    searchProviderBudget.request("youtube", 4_500) { youtube.resolveCandidates(track, quality, excluded) }
                 else youtube.resolveCandidates(track, quality, excluded)
+            },
+            resolveYouTubeCandidatesWithClients = { track, quality, excluded, excludedClients ->
+                if (currentCoroutineContext()[SearchTransport.Key] != null)
+                    searchProviderBudget.request("youtube", 4_500) {
+                        youtube.resolveCandidates(track, quality, excluded, excludedClients)
+                    }
+                else youtube.resolveCandidates(track, quality, excluded, excludedClients)
             },
             isNetworkConnected = {
                 try {
@@ -176,14 +319,14 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             },
             resolveSoundCloudRenditions = { recording, quality ->
                 if (currentCoroutineContext()[SearchTransport.Key] != null)
-                    searchProviderBudget.request("soundcloud", 2_500) {
+                    searchProviderBudget.request("soundcloud", 3_500) {
                         soundCloud.renditions(recording, quality, preferHls = quality == "high")
                     }
                 else soundCloud.renditions(recording, quality, preferHls = quality == "high")
             },
             resolveSoundCloudRendition = { rendition ->
                 if (currentCoroutineContext()[SearchTransport.Key] != null)
-                    searchProviderBudget.request("soundcloud", 2_500) { soundCloud.resolve(rendition) }
+                    searchProviderBudget.request("soundcloud", 3_500) { soundCloud.resolve(rendition) }
                 else soundCloud.resolve(rendition)
             },
             providerMappings = dao::providerMappings,
@@ -191,6 +334,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             deleteProviderMapping = dao::deleteProviderMapping,
             freshStream = streams::fresh,
             invalidateStream = streams::invalidate,
+            invalidateStreamIfUrl = streams::invalidateIfUrl,
             resolveYandexPlan = providers.yandex::resolutionPlan,
             resolveYandexVariant = { variant, expectedMs ->
                 providers.yandex.resolveVariant(variant, expectedMs, network::probeYandexMp3Duration)
@@ -205,9 +349,141 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         )
     }
 
+    init {
+        resolverScope.launch {
+            var lastYandexRevision = 0L
+            providers.status
+                .map { it.yandexRevision to it.spotifyRevision }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (yandexRev, _) ->
+                    if (yandexRev != lastYandexRevision) {
+                        lastYandexRevision = yandexRev
+                        streams.invalidateMatching { it.startsWith("yandex:") }
+                    }
+                    availability.onNetworkOrAccountChanged()
+                }
+        }
+        runCatching {
+            val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+            if (manager != null) {
+                lastNetworkFingerprint.set(activeNetworkFingerprint(manager))
+                networkFingerprintInitialized = true
+                manager.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) = handleNetworkCallbackChange(manager)
+                    override fun onLost(network: android.net.Network) = handleNetworkCallbackChange(manager)
+                    override fun onCapabilitiesChanged(
+                        network: android.net.Network,
+                        capabilities: android.net.NetworkCapabilities,
+                    ) = handleNetworkCallbackChange(manager)
+                    override fun onLinkPropertiesChanged(
+                        network: android.net.Network,
+                        linkProperties: android.net.LinkProperties,
+                    ) = handleNetworkCallbackChange(manager)
+                })
+            }
+        }
+    }
+
+    internal suspend fun hasIntactCompletedDownload(trackId: String): Boolean {
+        val record = dao.download(trackId) ?: return false
+        if (record.state != "complete") return false
+        return runCatching { isDownloadPackageIntact(record) }.getOrDefault(false)
+    }
+
+    internal suspend fun intactCompletedDownloadIds(trackIds: List<String>): Set<String> {
+        if (trackIds.isEmpty()) return emptySet()
+        val rows = trackIds.distinct().chunked(900).flatMap { dao.completedDownloads(it) }
+        val intact = HashSet<String>(rows.size)
+        for (row in rows) {
+            if (runCatching { isDownloadPackageIntact(row) }.getOrDefault(false)) {
+                intact += row.trackId
+            }
+        }
+        return intact
+    }
+
+    private suspend fun hasFreshStreamForTrack(track: Track): Boolean {
+        val quality = audioSettings.settings.first().quality
+        val scope = if (track.source == "yandex") providers.yandexScope(allowGuest = true) else null
+        val key = streamKey(track, quality, scope)
+        return streams.hasFresh(key)
+    }
+
+    internal suspend fun isLocalTrackReadable(track: Track): Boolean {
+        if (track.localUri.isBlank()) return false
+        return localAvailability.checkTrack(track) {
+            if (readableLocalAsset(track)) LocalAvailability.FILE else LocalAvailability.UNAVAILABLE
+        } == LocalAvailability.FILE
+    }
+
+    internal suspend fun probeRemoteForAvailability(track: Track): ResolvedStream {
+        val quality = audioSettings.settings.first().quality
+        val scope = if (track.source == "yandex") providers.yandexScope(allowGuest = true) else null
+        // Isolated from StreamCache inflight entries so a Play tap never joins a 6.5s
+        // speculative probe with rememberFallback = false ([A-19]).
+        return streamResolution {
+            resolveRemote(
+                track = track,
+                quality = quality,
+                expectedScope = scope,
+                budgetMillis = 6_500L,
+                rememberFallback = false,
+                acceptStream = { stream ->
+                    val origin = stream.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
+                    origin != null && withinBudget(2_000L, RESOLUTION_DEADLINE_MESSAGE) {
+                        when {
+                            origin == "vk" && (stream.mimeType.equals("application/x-mpegURL", ignoreCase = true) ||
+                                stream.url.toHttpUrlOrNull()?.encodedPath?.endsWith(".m3u8", ignoreCase = true) == true) ->
+                                vk.probeHlsManifest(stream.url, track.durationMs) && network.confirmWaveAudio(stream, origin)
+                            origin == "vk" && track.durationMs > 0L -> {
+                                if (!network.confirmWaveAudio(stream, origin)) false
+                                else {
+                                    val probed = try {
+                                        network.probeMp3DurationDetailed(stream.url, "vk")
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        Mp3DurationProbe(null, false)
+                                    }
+                                    !probed.hasSeekHeader || probed.durationMs == null ||
+                                        matchesRecordingDuration(track.durationMs, probed.durationMs)
+                                }
+                            }
+                            else -> network.confirmWaveAudio(stream, origin)
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    suspend fun filterAvailableTracks(items: List<Track>): List<Track> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext emptyList()
+        val offline = preferences.appearance.first().offline
+        val completed = intactCompletedDownloadIds(items.map(Track::id))
+        items.filter { track ->
+            if (DeletedTracks.isDeleted(track.id)) return@filter false
+            if (track.source == "hitmos") return@filter false
+            if (availability.currentStatus(track.id)?.status == TrackAvailability.EXTERNAL_ONLY) return@filter false
+            if (track.id in completed) return@filter true
+            if (track.source == "local") {
+                return@filter track.localUri.isNotBlank() && isLocalTrackReadable(track)
+            }
+            if (offline) {
+                return@filter track.localUri.isNotBlank() && isLocalTrackReadable(track)
+            }
+            if (track.localUri.isNotBlank() && isLocalTrackReadable(track)) return@filter true
+            val route = DownloadAndPlaybackPolicy.route(track.source, DownloadAndPlaybackPolicy.Scenario.PLAYBACK, track.sourceId)
+            if (route.directSource == null && route.fallbackSources.isEmpty()) return@filter false
+            !availability.isKnownUnavailable(track.id)
+        }
+    }
+
     private suspend fun resolveRemote(track:Track,quality:String="high",expectedScope:String?=null,
         budgetMillis:Long=RESOLUTION_BUDGET_MS,deadlineMessage:String=RESOLUTION_DEADLINE_MESSAGE,
         rememberFallback:Boolean = true, failedSource:String?=null,
+        acceptStream: (suspend (ResolvedStream) -> Boolean)? = null,
         onVerifiedFallback: (Track) -> Unit = {}, preferredCandidates: List<Track> = emptyList()):ResolvedStream =
         resolutionCoordinator.resolveRemote(
             track = track,
@@ -217,6 +493,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             deadlineMessage = deadlineMessage,
             rememberFallback = rememberFallback,
             failedSource = failedSource,
+            acceptStream = acceptStream,
             onVerifiedFallback = onVerifiedFallback,
             preferredCandidates = preferredCandidates,
         )
@@ -249,7 +526,12 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     internal suspend fun searchExtra(source: String, query: String): List<Track> = extraSources.search(source, query)
 
     internal suspend fun probePlaylistTrack(track: Track) {
-        if (track.localUri.isNotBlank()) return
+        if (hasIntactCompletedDownload(track.id)) return
+        if (track.localUri.isNotBlank()) {
+            if (isLocalTrackReadable(track)) return
+            if (track.source == "local") throw SourceFailure("Файл не найден на устройстве")
+        }
+        if (track.source == "local") throw SourceFailure("Нужно выбрать аудиофайл")
         resolveRemote(track, audioSettings.settings.first().quality, rememberFallback = false)
     }
 
@@ -279,11 +561,26 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         else -> extraSources.search(source, query)
     }
 
-    private suspend fun resolveDirectStream(track: Track, source: String, quality: String): ResolvedStream = when (source) {
+    private suspend fun resolveDirectStream(
+        track: Track,
+        source: String,
+        quality: String,
+        forDownload: Boolean = false,
+        budgetMs: Long = ExtraTrackSources.PLAYBACK_LMUSIC_TIMEOUT_MS,
+    ): ResolvedStream = when (source) {
         "soundcloud" -> soundCloud.resolve(track, quality)
         "youtube" -> youtube.resolve(track, quality)
         "yandex" -> providers.yandex.resolve(track, network::probeYandexMp3Duration)
-        "lmusic" -> extraSources.resolveLMusic(track.sourceId, track.durationMs)
+        "lmusic" -> extraSources.resolveLMusic(
+            id = track.sourceId,
+            expectedDurationMs = track.durationMs,
+            timeoutMs = if (forDownload) {
+                minOf(budgetMs, ExtraTrackSources.DOWNLOAD_LMUSIC_TIMEOUT_MS)
+                    .coerceAtLeast(ExtraTrackSources.PLAYBACK_LMUSIC_TIMEOUT_MS)
+            } else {
+                ExtraTrackSources.PLAYBACK_LMUSIC_TIMEOUT_MS
+            },
+        )
         "vk" -> vk.resolve(track)
         else -> throw SourceFailure("Неизвестный источник")
     }
@@ -319,11 +616,23 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         streams.invalidateMatching {it.startsWith("$id|")}
         vk.invalidateStream(id)
     }
+    suspend fun saveYandexToken(token: String) {
+        providers.saveYandexToken(token)
+        streams.invalidateMatching { it.startsWith("yandex:") }
+    }
     suspend fun logoutProvider(provider:String) {
         providers.logout(provider)
         if(provider=="yandex")streams.invalidateMatching {it.startsWith("yandex:")}
     }
-    suspend fun offline(value:Boolean) {preferences.offline(value);if(value){streams.cancelAll();searchPlaybackHints.clear();soundCloud.cancelPending()}}
+    suspend fun offline(value:Boolean) {
+        preferences.offline(value)
+        if (value) {
+            availability.cancelRemoteProbes()
+            streams.cancelAll()
+            searchPlaybackHints.clear()
+            soundCloud.cancelPending()
+        }
+    }
 
     internal fun searchEverywhere(query: String, offline: Boolean, downloadedBytes: (String) -> Long) =
         searchEverywhere(query, offline, originalOnly = false, downloadedBytes = downloadedBytes)
@@ -335,14 +644,14 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         var matched: Track? = null
         val resolved = streamResolution { streams.get(key) { withContext(SearchTransport) {
             val stream = resolutionCoordinator.resolveRemote(track, quality,
-                budgetMillis = 3_500, rememberFallback = false,
+                budgetMillis = 5_500, rememberFallback = false,
                 allowedAudioSources = SearchPlaybackHints.audioSources.filter(searchProviderBudget::available).toSet(),
                 preferredCandidates = searchPlaybackHints.candidates(track),
                 onVerifiedFallback = { matched = it },
                 acceptStream = { resolved ->
                     val origin = resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
                     origin in SearchPlaybackHints.audioSources &&
-                        withTimeoutOrNull(1_000) { network.confirmWaveAudio(resolved, checkNotNull(origin)) } == true
+                        withTimeoutOrNull(2_500) { network.confirmWaveAudio(resolved, checkNotNull(origin)) } == true
                 })
             matched?.let { searchPlaybackHints.confirm(track, it) }
             checked = true
@@ -350,12 +659,12 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 requestedQuality = quality)
         } } }
         if (!checked) {
-            val origin = resolved.url.toHttpUrlOrNull()?.let(MediaUrlPolicy::sourceFor)
-            if (origin !in SearchPlaybackHints.audioSources ||
-                withTimeoutOrNull(1_000) { network.confirmWaveAudio(resolved, checkNotNull(origin)) } != true) {
-                streams.invalidateIfUrl(key, resolved.url)
-                return null
-            }
+            val confirmed = confirmCachedSearchStream(
+                resolved = resolved,
+                confirm = { origin -> withTimeoutOrNull(2_500) { network.confirmWaveAudio(resolved, origin) } },
+                invalidate = { streams.invalidateIfUrl(key, resolved.url) },
+            )
+            if (!confirmed) return null
         }
         matched?.let { searchPlaybackHints.confirm(track, it) }
 
@@ -378,6 +687,8 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             deezerPlaylists = deezerPlaylists,
             searchProviderBudget = searchProviderBudget,
             warmAudio = ::warmSearchTrack,
+            isTrackUnavailable = availability::isKnownUnavailable,
+            onTrackAvailabilityResolved = { id, status -> availability.recordPlaybackOutcome(id, status) },
             rememberAlternatives = searchPlaybackHints::remember,
             metadataHint = searchMetadata::hint,
             onMetrics = { metrics -> if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.d("SearchMetrics", metrics.toString()) },
@@ -442,6 +753,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 recordings += MusicSearchHit.Recording(local, cataloguePlayable = true,
                     availability = SearchAvailability.LOCAL_VERIFIED)
             } else if (!offline && row.track.source == "vk") {
+                if (availability.isKnownUnavailable(row.track.id)) continue
                 if (skipped++ < offset) continue
                 byId[row.track.id]?.let {
                     recordings += MusicSearchHit.Recording(it.copy(localUri = ""), temporaryUnverified = true,
@@ -546,11 +858,18 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     }
 
     internal fun readableLocalAsset(track: Track): Boolean = track.localUri.isNotBlank() && try {
-        context.contentResolver.openAssetFileDescriptor(track.localUri.toUri(), "r")
-            ?.use { it.length != 0L } == true
-    } catch (_: java.io.IOException) { false }
-      catch (_: SecurityException) { false }
-      catch (_: IllegalArgumentException) { false }
+        context.contentResolver.openAssetFileDescriptor(track.localUri.toUri(), "r")?.use { afd ->
+            checkLocalAssetReadable(afd.length) {
+                afd.createInputStream().use { it.read() }
+            }
+        } == true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: RuntimeException) {
+        false
+    }
 
     internal fun observeSearchLibrary() = combine(
         indexedLibrary.filterNotNull(), dao.playlists().distinctUntilChanged(),
@@ -569,6 +888,7 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             throw SourceFailure("Неизвестный источник поиска")
         if(source=="local")return@search withContext(Dispatchers.IO) {
             // SQLite LIKE is ASCII-only for case folding; keep Cyrillic matching correct.
+            val offlineNow = preferences.appearance.first().offline
             val matches=mutableListOf<String>();var offset=0
             while(matches.size<100) {
                 ensureActive()
@@ -577,8 +897,19 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 if(page.size<500)break
                 offset+=page.size
             }
-            val found=dao.tracks(matches.take(100)).associateBy {it.id}
-            matches.take(100).mapNotNull {found[it]}
+            val candidateIds = matches.take(100)
+            val found = dao.tracks(candidateIds).associateBy { it.id }
+            val intactDownloads = intactCompletedDownloadIds(candidateIds)
+            candidateIds.mapNotNull { id ->
+                val track = found[id] ?: return@mapNotNull null
+                filterLegacyLocalSearchTrack(
+                    track = track,
+                    offline = offlineNow,
+                    hasIntactDownload = id in intactDownloads,
+                    isLocalReadable = { searchReadableLocalAsset(it) },
+                    isKnownUnavailable = availability::isKnownUnavailable,
+                )
+            }
         }
         if(preferences.appearance.first().offline)throw SourceFailure("Включён офлайн-режим. Доступна локальная библиотека")
         if (source == "all") {
@@ -602,7 +933,15 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
                 streams.invalidate(key)
                 vk.invalidateStream(track.id)
             }
-            val result=streams.get(key)
+            val result = try {
+                streams.get(key)
+            } catch (error: Exception) {
+                val offlineNow = runCatching { preferences.appearance.first().offline }.getOrDefault(false)
+                if (track.source != "hitmos" && classifyAvailabilityFailure(error, offlineNow) == TrackAvailability.UNAVAILABLE) {
+                    availability.recordPlaybackOutcome(track.id, TrackAvailability.UNAVAILABLE, error.message.orEmpty())
+                }
+                throw error
+            }
             if(scope!=null && providers.yandexScope(allowGuest = true)!=scope)throw SourceFailure("Аккаунт изменился. Повторите воспроизведение")
             result
         }}
@@ -695,6 +1034,9 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     suspend fun recordSession(session:ListeningSession)=libraryWrites.record(session)
     /** Persist an explicit selection without restoring a deleted row from an old queue. */
     suspend fun preparePlayback(items: List<Track>, requestedId: String): List<Track> = libraryWrites.guarded {
+        if (items.any { it.id == requestedId && it.source == "hitmos" }) {
+            throw SourceFailure("Для этого источника воспроизведение недоступно")
+        }
         val playable = eligibleQueueTracks(items)
         if (playable.none { it.id == requestedId }) throw SourceFailure("Трек удалён из библиотеки")
         dao.ensureTracks(playable)
@@ -704,6 +1046,9 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     /** Verify remote playability and warm StreamCache before persisting an unverified track in Room. */
     suspend fun prepareVerifiedPlayback(items: List<Track>, requestedId: String): List<Track> {
         val initial = libraryWrites.guarded {
+            if (items.any { it.id == requestedId && it.source == "hitmos" }) {
+                throw SourceFailure("Для этого источника воспроизведение недоступно")
+            }
             val playable = eligibleQueueTracks(items)
             val requested = playable.firstOrNull { it.id == requestedId }
                 ?: throw SourceFailure("Трек удалён из библиотеки")
@@ -740,13 +1085,18 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
     }
 
     internal suspend fun prepareDownload(track: Track) = libraryWrites.guarded {
+        if (track.source == "hitmos") throw SourceFailure("Для этого трека загрузка недоступна")
         if (DeletedTracks.isDeleted(track.id)) throw SourceFailure("Трек удалён из библиотеки")
         dao.remember(track)
     }
 
     private suspend fun eligibleQueueTracks(items: List<Track>): List<Track> {
         val excluded = preferences.excludedLocalTracks()
-        return items.filterNot { DeletedTracks.isDeleted(it.id) || (it.id in excluded && dao.track(it.id) == null) }
+        return items.filterNot {
+            it.source == "hitmos" ||
+                DeletedTracks.isDeleted(it.id) ||
+                (it.id in excluded && dao.track(it.id) == null)
+        }
     }
 
     suspend fun track(id:String):Track?=dao.track(id)
@@ -757,8 +1107,20 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
         val mime=resolver.getType(uri).orEmpty()
         if(mime.isNotBlank() && !mime.startsWith("audio/") && mime!="application/ogg")
             throw SourceFailure("Выберите аудиофайл")
-        resolver.openAssetFileDescriptor(uri,"r")?.use { /* Check the grant before storing it. */ }
-            ?:throw SourceFailure("Не удалось открыть аудиофайл")
+        val readable = try {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                checkLocalAssetReadable(afd.length) {
+                    afd.createInputStream().use { it.read() }
+                }
+            } == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!readable) throw SourceFailure("Не удалось открыть аудиофайл")
         val base=dao.track(trackId)?.takeIf {it.source=="local"} ?:throw SourceFailure("Локальный трек не найден")
         val enriched=LocalAudioMetadata.read(context,uri,base.copy(localUri=uri.toString(),mimeType=mime))
         ensureActive()
@@ -769,6 +1131,8 @@ class LibraryRepository(val context:Context,val dao:LibraryDao,val preferences:P
             if(duplicate!=null && duplicate.id!=trackId)throw SourceFailure("Этот файл уже добавлен в библиотеку")
             dao.put(enriched.preservingLibraryState(current.copy(localUri="",mimeType=""),refreshLocalMetadata=true))
         }
+        localAvailability.invalidate(trackId)
+        availability.recordPlaybackOutcome(trackId, TrackAvailability.AVAILABLE, isLocal = true)
     }
     suspend fun createPlaylist(name:String) { require(name.isNotBlank());dao.putPlaylist(Playlist(UUID.randomUUID().toString(),name.trim().take(120))) }
     suspend fun queueTracks(ids:List<String>):Map<String,Track> =

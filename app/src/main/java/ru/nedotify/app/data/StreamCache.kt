@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     private val now:()->Long=System::currentTimeMillis,private val expiryMarginMs:Long=5_000,
     private val networkIdentity: () -> Any? = { null },
+    private val onNetworkChanged: () -> Unit = {},
     private val loader:suspend (String)->ResolvedStream) {
     private val lock=Mutex()
     private val values=linkedMapOf<String,ResolvedStream>()
@@ -28,6 +29,16 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
         stream.expiresAt > 0 && stream.expiresAt - now() > expiryMarginMs
 
     suspend fun hasFresh(id: String): Boolean = fresh(id) != null
+
+    internal suspend fun onExternalNetworkChange() {
+        val old = lock.withLock {
+            network = networkIdentity()
+            networkInitialized = true
+            values.clear()
+            inflight.values.toList().also { inflight.clear() }
+        }
+        old.forEach { it.task.cancel() }
+    }
 
     internal suspend fun fresh(id: String): ResolvedStream? = lock.withLock {
         refreshNetworkLocked()
@@ -125,7 +136,8 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
     /** Runs with [lock] held. Old-network jobs cannot publish new cached URLs. */
     private fun refreshNetworkLocked() {
         val identity = networkIdentity()
-        if (networkInitialized && network != identity) {
+        val changed = networkInitialized && network != identity
+        if (changed) {
             values.clear()
             // Let the old jobs finish under cancellation. A new waiter receives
             // its own flight immediately, and old results cannot be published.
@@ -135,5 +147,6 @@ class StreamCache(private val scope:CoroutineScope,private val capacity:Int=128,
         }
         network = identity
         networkInitialized = true
+        if (changed) onNetworkChanged()
     }
 }

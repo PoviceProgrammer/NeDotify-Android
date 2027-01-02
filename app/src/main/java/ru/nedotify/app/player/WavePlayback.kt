@@ -145,11 +145,15 @@ internal fun shouldRetryWavePlaybackError(
     (failedSource == null || failedSource in setOf("youtube", "soundcloud"))
 
 internal const val WAVE_REMOTE_FALLBACK_THRESHOLD = 2
+internal const val WAVE_MAX_CONSECUTIVE_PLAYBACK_FAILURES = 4
 
 internal fun shouldEnterWaveNetworkFallback(
     consecutiveRemoteErrors: Int,
     hasLocalPool: Boolean,
 ): Boolean = hasLocalPool && consecutiveRemoteErrors >= WAVE_REMOTE_FALLBACK_THRESHOLD
+
+internal fun shouldStopWaveAfterPlaybackFailures(consecutivePlaybackFailures: Int): Boolean =
+    consecutivePlaybackFailures >= WAVE_MAX_CONSECUTIVE_PLAYBACK_FAILURES
 
 internal class WaveAudio(
     @Volatile var route: WavePlaybackRoute?,

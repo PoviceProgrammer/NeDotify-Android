@@ -20,20 +20,25 @@ internal object CatalogVersionTags {
     val acoustic = listOf("acoustic", "акустика", "акустическ*")
     val instrumental = listOf("instrumental", "инструментал", "инструментальн*", "минус", "минусовк*")
     val karaoke = listOf("karaoke", "караоке")
-    val cover = listOf("cover", "кавер")
-    val spedUp = listOf("sped up", "speed up", "ускоренн*")
-    val slowed = listOf("slowed", "замедленн*")
+    val cover = listOf("cover", "covers", "кавер", "кавер*")
+    val spedUp = listOf("sped up", "speed up", "spedup", "ускорен*")
+    val slowed = listOf("slowed", "замедлен*")
     val nightcore = listOf("nightcore")
-    val reverb = listOf("reverb")
+    val reverb = listOf("reverb", "реверб", "реверб*")
     val radioEdit = listOf("radio edit", "radio version")
     val extended = listOf("extended", "extended version", "расширен*")
+    val tribute = listOf("tribute", "трибьют")
+    val parody = listOf("parody", "пароди*")
+    val piano = listOf("piano", "пианино", "фортепиан*")
+    val guitar = listOf("guitar", "гитар*")
+    val eightBit = listOf("8bit", "8 bit", "chiptune")
 
     /**
      * Editions that should not outrank the original when the query does not ask for them.
      * Used only by search ranking; catalog matching distinguishes editions via [all] below.
      * "remastered" is deliberately absent: it is a decorative suffix, not an alternate edition.
      */
-    val penalizedGroups = listOf(remix, cover, spedUp, slowed, nightcore, karaoke, live, acoustic, instrumental, reverb, radioEdit, extended)
+    val penalizedGroups = listOf(remix, cover, spedUp, slowed, nightcore, karaoke, live, acoustic, instrumental, reverb, radioEdit, extended, tribute, parody)
 
     /** Every alternate-edition group catalog matching distinguishes. */
     val all = listOf(
@@ -44,6 +49,7 @@ internal object CatalogVersionTags {
         radioEdit,
         listOf("demo", "демо"), extended, listOf("lofi", "lo fi"),
         listOf("unplugged"), listOf("rework"),
+        tribute, parody, piano, guitar, eightBit,
     )
 
     fun has(normalized: String, tags: List<String>): Boolean = tags.any { tag ->
@@ -58,17 +64,24 @@ internal object CatalogVersionTags {
 
 /** A catalog entry is not audio. Only a separately identified, sufficiently close provider track is playable. */
 object CatalogMatcher {
+    private const val EMBEDDED_ARTIST_AUTHOR_SCORE = 0.72
     private val releaseCredit = Regex("(?i)\\s+\\[NCS Release]\\s*$")
-    private const val DECORATION = "(?:official(?:\\s+(?:audio|video|music video))?|lyrics?(?:\\s+video)?|visuali[sz]er|hd|hq|4k)"
+    private const val DECORATION = "(?:official(?:\\s+(?:audio|video|music video))?|lyrics?(?:\\s+video)?|visuali[sz]er|hd|hq|4k|explicit|clean|album\\s+version|original\\s+mix)"
     private val bracketedDecoration=Regex("(?i)\\s*[\\[(]$DECORATION(?:[\\s,|/]+$DECORATION)*[\\])]\\s*$")
+    private val editionDecorationDash = Regex("(?i)\\s*[-–—|]\\s*(?:explicit|clean|album\\s+version|original\\s+mix)\\s*$")
     private val remasterBracketed = Regex("(?i)\\s*[\\[(](?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?[\\])]\\s*$")
     private val remasterTrailing = Regex("(?i)(?:\\s*[-–—|]\\s*|\\s+)(?:\\d{4}\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?\\s*$")
     private const val VIDEO_SUFFIX = "(?:official\\s+(?:audio|video|music video)|lyric\\s+video|visuali[sz]er)\\s*$"
     private val technicalSuffix=Regex("(?i)(?:\\s*[-|–—]\\s*|\\s+)$VIDEO_SUFFIX")
     private val explicitTechnicalSuffix=Regex("(?i)\\s*[-|–—]\\s*$VIDEO_SUFFIX")
+    private const val PROMO_CLAUSE = "(?:available\\s+on|out\\s+now(?:\\s+on)?|stream\\s+on|listen\\s+on|free\\s+(?:download|dl))"
+    private val promoSuffix = Regex("(?i)\\s*(?:[/|\\-–—]\\s*$PROMO_CLAUSE\\b.*|[\\[(]\\s*$PROMO_CLAUSE\\b[^()\\[\\]]*[\\])])\\s*$")
     private val embeddedArtistSeparator = Regex("""\s+[-–—|]\s+|\s*:\s+""")
-    private val embeddedArtistCollaborators = Regex("(?i)\\s*(?:,|;|&|\\bfeat(?:uring)?\\.?\\s+|\\bft\\.?\\s+)\\s*")
-    private val guestCredit = Regex("""(?i)\s*(?:\((?:feat(?:uring)?|ft)\.?\s+([^()]+)\)|\[(?:feat(?:uring)?|ft)\.?\s+([^\[\]]+)])\s*$""")
+    private val embeddedArtistCollaborators = Regex("(?i)(?:\\s*(?:,|;|&|×|\\bfeat(?:uring)?\\.?\\s+|\\bft\\.?\\s+)\\s*|(?<=\\S)\\s+(?:x|with|/)\\s+(?=\\S)|(?<=[^\\s]{3})/(?=[^\\s]{3}))")
+    private val guestCredit = Regex("""(?i)\s*(?:\((?:(?:feat(?:uring)?|ft)\.?|with)\s+([^()]+)\)|\[(?:(?:feat(?:uring)?|ft)\.?|with)\s+([^\[\]]+)])\s*$""")
+    private val nonWordChars = Regex("[^\\p{L}\\p{N}]+")
+    private val multiSpace = Regex("\\s+")
+    private val featAlias = Regex("\\b(?:featuring|ft)\\b")
     private val remix = CatalogVersionTags.remix
     private val versionSuffix = Regex("""\s*(?:\(([^()]+)\)|\[([^\[\]]+)]|\s+[-–—|]\s+([^()\[\]]+))\s*$""")
     private val versions = CatalogVersionTags.all
@@ -93,7 +106,7 @@ object CatalogMatcher {
     internal fun cleanArtistCredit(raw: String): String =
         artistChannelSuffix.replace(raw.trim(), "").trim().ifBlank { raw.trim() }
     private fun normalize(raw:String):String=Normalizer.normalize(raw,Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё','е')
-        .replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
+        .replace(nonWordChars," ").trim().replace(multiSpace," ").replace(featAlias,"feat")
     private fun withoutDecoration(raw: String, suffix: Regex = technicalSuffix, stripRemaster: Boolean = false): String {
         fun stripIfNonBlank(input: String, pattern: Regex): String {
             val replaced = pattern.replace(input, "")
@@ -101,10 +114,12 @@ object CatalogMatcher {
         }
         var value = raw
         while (true) {
-            val afterBrackets = stripIfNonBlank(value, bracketedDecoration)
+            val afterPromo = stripIfNonBlank(value, promoSuffix)
+            val afterBrackets = stripIfNonBlank(afterPromo, bracketedDecoration)
             val afterRemasterBrackets = if (stripRemaster) stripIfNonBlank(afterBrackets, remasterBracketed) else afterBrackets
             val afterSuffix = stripIfNonBlank(afterRemasterBrackets, suffix)
-            val next = if (stripRemaster) stripIfNonBlank(afterSuffix, remasterTrailing) else afterSuffix
+            val afterEditionDash = stripIfNonBlank(afterSuffix, editionDecorationDash)
+            val next = if (stripRemaster) stripIfNonBlank(afterEditionDash, remasterTrailing) else afterEditionDash
             if (next == value) return value
             value = next
         }
@@ -165,17 +180,32 @@ object CatalogMatcher {
     }
     private data class CandidateTitle(val normalized: String, val embeddedArtistMatched: Boolean)
 
-    private fun candidateTitles(raw: String, targetTitle: String, artist: List<String>): List<CandidateTitle> {
+    private fun candidateTitles(
+        raw: String,
+        targetTitle: String,
+        artist: List<String>,
+        baseAuthor: Double = 0.0,
+        tightDurationMatch: Boolean = false,
+    ): List<CandidateTitle> {
         val unstripped = normalize(raw)
         val forms = mutableListOf(CandidateTitle(unstripped, embeddedArtistMatched = false))
         val split = embeddedArtistSeparator.split(raw.trim(), limit = 2)
         if (split.size == 2 && split[1].isNotBlank()) {
             val leftNormalized = normalize(split[0])
             val leftCredits = artistNames(split[0].split(embeddedArtistCollaborators))
+            val rightNormalized = normalize(split[1])
             if (leftNormalized in artist || leftCredits.firstOrNull() in artist) {
-                val rightNormalized = normalize(split[1])
                 if (rightNormalized.isNotEmpty()) {
                     forms += CandidateTitle(rightNormalized, embeddedArtistMatched = true)
+                }
+            } else if (baseAuthor >= 0.90 && tightDurationMatch && rightNormalized.isNotEmpty() && leftNormalized.isNotEmpty()) {
+                val leftWords = leftNormalized.split(' ').filter(String::isNotEmpty)
+                val artistWords = artist.flatMap { it.split(' ').filter(String::isNotEmpty) }
+                val sharedStrongToken = leftWords.any { token -> token.length >= 3 && token in artistWords }
+                val extendsSingleWordArtist = artist.all { it.split(' ').filter(String::isNotEmpty).size <= 1 } && leftWords.size > 1
+                val hasDerivativeTag = versions.any { tags -> hasVersion(leftNormalized, tags) }
+                if (sharedStrongToken && !extendsSingleWordArtist && !hasDerivativeTag) {
+                    forms += CandidateTitle(rightNormalized, embeddedArtistMatched = false)
                 }
             }
         }
@@ -205,9 +235,9 @@ object CatalogMatcher {
             val rawCandidate = releaseCredit.replace(track.title, "")
             val undecoratedCandidate = withoutDecoration(rawCandidate, stripRemaster = true)
             // YouTube commonly includes the artist in the title; never use the uploader alone as identity.
-            val candidateArtists = artistNames(listOf(
-                if (track.source == "youtube") cleanArtistCredit(track.artist) else track.artist,
-            ))
+            val candidateArtistRaw = if (track.source == "youtube") cleanArtistCredit(track.artist) else track.artist
+            val candidateArtistNormalized = normalize(candidateArtistRaw)
+            val candidateArtists = artistNames(listOf(candidateArtistRaw))
             val baseAuthor = artist.maxOfOrNull { credit ->
                 candidateArtists.maxOfOrNull { similarity(credit, it) } ?: 0.0
             } ?: 0.0
@@ -224,10 +254,10 @@ object CatalogMatcher {
                 (1.0 - difference.toDouble() / allowance).coerceIn(0.0, 1.0)
             } else {
                 if (metadata.durationMs <= 0 && track.durationMs > 0) {
-                    if (track.durationMs < 15_000L && !hasVersion(normalizedUndecoratedTitle, shortLengthMarkers)) {
+                    if (track.durationMs < 60_000L && !hasVersion(normalizedUndecoratedTitle, shortLengthMarkers)) {
                         return@mapNotNull null
                     }
-                    if (track.durationMs > 3_600_000L && !hasVersion(normalizedUndecoratedTitle, longLengthMarkers)) {
+                    if (track.durationMs > 720_000L && !hasVersion(normalizedUndecoratedTitle, longLengthMarkers)) {
                         return@mapNotNull null
                     }
                 }
@@ -235,12 +265,17 @@ object CatalogMatcher {
             }
             fun score(title: String, candidate: CandidateTitle, exactRaw: Boolean): CatalogMatch? {
                 if (exactRaw && candidate.normalized != fullTitle) return null
+                val targetContext = "$title ${artist.joinToString(" ")}"
+                val uploaderDerivative = versions.any { tags ->
+                    hasVersion(candidateArtistNormalized, tags) && !hasVersion(targetContext, tags)
+                }
+                if (uploaderDerivative) return null
                 // A channel attributed to a different Topic/VEVO artist is
                 // conflicting credit evidence even if it embeds our artist's
                 // name in a title.
                 if (track.source == "youtube" && candidate.embeddedArtistMatched &&
                     cleanArtistCredit(track.artist) != track.artist.trim() && baseAuthor < .70) return null
-                val author = if (candidate.embeddedArtistMatched) 1.0 else baseAuthor
+                val author = if (candidate.embeddedArtistMatched) maxOf(baseAuthor, EMBEDDED_ARTIST_AUTHOR_SCORE) else baseAuthor
                 val name = similarity(title, candidate.normalized)
                 val differentVersion = versions.any { tags -> hasVersion(title, tags) != hasVersion(candidate.normalized, tags) }
                 val differentRemix = !exactRaw && hasVersion(title, remix) && title != candidate.normalized &&
@@ -250,18 +285,20 @@ object CatalogMatcher {
                 val confidence = name * .60 + author * .30 + duration * .10
                 return if (confidence < .87) null else CatalogMatch(track, confidence)
             }
+            val tightDurationMatch = knownDuration &&
+                abs(metadata.durationMs - track.durationMs) <= maxOf(2_000L, metadata.durationMs / 50)
             candidateTitles(rawCandidate, fullTitle, artist)
                 .mapNotNull { score(fullTitle, it, exactRaw = true) }
                 .maxByOrNull(CatalogMatch::confidence)
                 ?.let { return@mapNotNull it }
-            candidateTitles(undecoratedCandidate, normalizedUndecoratedTitle, artist)
+            candidateTitles(undecoratedCandidate, normalizedUndecoratedTitle, artist, baseAuthor, tightDurationMatch)
                 .mapNotNull { score(normalizedUndecoratedTitle, it, exactRaw = false) }
                 .maxByOrNull(CatalogMatch::confidence)
                 ?.let { return@mapNotNull it }
             val baseTitle = normalize(withoutVerifiedGuestCredit(undecoratedTitle, listOf(track.artist)))
             val baseCandidate = withoutVerifiedGuestCredit(undecoratedCandidate, metadata.artists)
             if (baseTitle == normalizedUndecoratedTitle && baseCandidate == undecoratedCandidate) return@mapNotNull null
-            candidateTitles(baseCandidate, baseTitle, artist)
+            candidateTitles(baseCandidate, baseTitle, artist, baseAuthor, tightDurationMatch)
                 .mapNotNull { score(baseTitle, it, exactRaw = false) }
                 .maxByOrNull(CatalogMatch::confidence)
         }

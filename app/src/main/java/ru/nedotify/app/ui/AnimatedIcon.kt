@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.LayoutDirection
+import ru.nedotify.app.ui.tokens.DesignTokens
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -38,12 +39,13 @@ internal fun AnimatedIcon(
     selected: Boolean? = null,
     stateKey: Any? = null,
     enabled: Boolean = true,
+    animateOnTap: Boolean = false,
 ) {
     val name = imageVector.name.substringAfterLast('.').removePrefix("App").removePrefix("Liquid")
     AnimatedIcon(
         rememberVectorPainter(imageVector), contentDescription, modifier, tint, name,
         selected = selected, stateKey = stateKey, enabled = enabled,
-        mirror = imageVector.autoMirror,
+        mirror = imageVector.autoMirror, animateOnTap = animateOnTap,
     )
 }
 
@@ -58,6 +60,7 @@ internal fun AnimatedIcon(
     stateKey: Any? = null,
     enabled: Boolean = true,
     mirror: Boolean = false,
+    animateOnTap: Boolean = false,
 ) {
     if (LocalReduceMotion.current || !enabled) {
         Icon(painter, contentDescription, modifier, tint)
@@ -65,12 +68,14 @@ internal fun AnimatedIcon(
     }
     // Start settled unless explicitly transitioning into selected = true so list scrolling never replays icon entrances.
     val progress = remember(motion) { Animatable(1f) }
+    val maskPath = remember { Path() }
+    val sweepPath = remember { Path() }
     var press by remember { mutableIntStateOf(0) }
     var previousPress by remember { mutableIntStateOf(0) }
     var previousSelected by remember { mutableStateOf(selected) }
     var previousStateKey by remember { mutableStateOf(stateKey) }
     LaunchedEffect(motion, selected, stateKey, press) {
-        val requested = press != previousPress
+        val requested = animateOnTap && press != previousPress
         val becameSelected = selected == true && previousSelected != true
         val stateChanged = stateKey != null && previousStateKey != stateKey
         previousPress = press
@@ -78,37 +83,50 @@ internal fun AnimatedIcon(
         previousStateKey = stateKey
         if (requested || becameSelected || stateChanged) {
             progress.snapTo(0f)
-            progress.animateTo(1f, tween(280, easing = LiquidEase))
+            progress.animateTo(1f, tween(DesignTokens.MotionBranded.state, easing = LiquidEase))
         } else {
             progress.snapTo(1f)
         }
     }
-    val behavior = Modifier.pointerInput(Unit) {
-        val touchSlop = viewConfiguration.touchSlop
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            var exceededSlop = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Final)
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                val dist = hypot(change.position.x - down.position.x, change.position.y - down.position.y)
-                if (dist > touchSlop) exceededSlop = true
-                if (!change.pressed) {
-                    if (!exceededSlop) press++
-                    break
+    val tapBehavior = if (animateOnTap) {
+        Modifier.pointerInput(Unit) {
+            val touchSlop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var exceededSlop = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val dist = hypot(change.position.x - down.position.x, change.position.y - down.position.y)
+                    if (dist > touchSlop) exceededSlop = true
+                    if (!change.pressed) {
+                        if (!exceededSlop) press++
+                        break
+                    }
                 }
             }
         }
-    }.drawWithContent {
+    } else {
+        Modifier
+    }
+    val behavior = tapBehavior.drawWithContent {
         val content = this
         val phase = progress.value
         if (phase >= 1f) drawContent()
-        else clipRect { content.drawIconMotion(motion, phase, mirror && layoutDirection == LayoutDirection.Rtl) }
+        else clipRect {
+            content.drawIconMotion(motion, phase, mirror && layoutDirection == LayoutDirection.Rtl, maskPath, sweepPath)
+        }
     }
     Icon(painter, contentDescription, modifier.then(behavior), tint)
 }
 
-private fun ContentDrawScope.drawIconMotion(name: String, phase: Float, mirrored: Boolean) {
+private fun ContentDrawScope.drawIconMotion(
+    name: String,
+    phase: Float,
+    mirrored: Boolean,
+    maskPath: Path,
+    sweepPath: Path,
+) {
     val content = this
     val w = size.width
     val h = size.height
@@ -132,16 +150,17 @@ private fun ContentDrawScope.drawIconMotion(name: String, phase: Float, mirrored
     }
     fun reveal(from: Offset = center, progress: Float = phase) {
         val radius = (w + h) * progress * .56f
-        clipPath(Path().apply { addOval(Rect(center = from, radius = radius)) }) { content.drawContent() }
+        maskPath.rewind()
+        maskPath.addOval(Rect(center = from, radius = radius))
+        clipPath(maskPath) { content.drawContent() }
     }
     fun sweep(origin: Offset, fraction: Float) {
         val radius = w + h
-        val sector = Path().apply {
-            moveTo(origin.x, origin.y)
-            arcTo(Rect(center = origin, radius = radius), -90f, 360f * fraction, false)
-            close()
-        }
-        clipPath(sector) { content.drawContent() }
+        sweepPath.rewind()
+        sweepPath.moveTo(origin.x, origin.y)
+        sweepPath.arcTo(Rect(center = origin, radius = radius), -90f, 360f * fraction, false)
+        sweepPath.close()
+        clipPath(sweepPath) { content.drawContent() }
     }
     fun bands(count: Int, horizontal: Boolean, drift: Float) {
         repeat(count) { i ->
@@ -169,9 +188,10 @@ private fun ContentDrawScope.drawIconMotion(name: String, phase: Float, mirrored
             part(left = .53f, angle = 17f * sin(stage(.22f) * Math.PI.toFloat()))
         }
         "Settings" -> {
-            val hub = Path().apply { addOval(Rect(center = center, radius = w * .17f)) }
-            clipPath(hub, clipOp = ClipOp.Difference) { rotate(-45f * rest) { content.drawContent() } }
-            clipPath(hub) { rotate(92f * (1f - stage(.25f))) { content.drawContent() } }
+            maskPath.rewind()
+            maskPath.addOval(Rect(center = center, radius = w * .17f))
+            clipPath(maskPath, clipOp = ClipOp.Difference) { rotate(-45f * rest) { content.drawContent() } }
+            clipPath(maskPath) { rotate(92f * (1f - stage(.25f))) { content.drawContent() } }
         }
         "Wave" -> bands(4, horizontal = false, drift = -.19f)
         "Play" -> part(right = phase)
@@ -322,9 +342,10 @@ private fun ContentDrawScope.drawIconMotion(name: String, phase: Float, mirrored
         }
         "Check" -> part(right = phase, bottom = .69f + .31f * phase)
         "CheckCircle" -> {
-            val inside = Path().apply { addOval(Rect(center = center, radius = w * .24f)) }
-            clipPath(inside, clipOp = ClipOp.Difference) { sweep(center, phase) }
-            clipPath(inside) { part(right = stage(.34f)) }
+            maskPath.rewind()
+            maskPath.addOval(Rect(center = center, radius = w * .24f))
+            clipPath(maskPath, clipOp = ClipOp.Difference) { sweep(center, phase) }
+            clipPath(maskPath) { part(right = stage(.34f)) }
         }
         "Circle" -> reveal()
         "Refresh" -> part(angle = -360f * rest)

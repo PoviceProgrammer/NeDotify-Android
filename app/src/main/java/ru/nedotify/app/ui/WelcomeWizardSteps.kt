@@ -466,7 +466,7 @@ private fun WelcomeArtistTile(
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
     val interaction = remember { MutableInteractionSource() }
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (selected) 1.02f else 1f,
         animationSpec = if (reduced) snap() else BrandedMotion.select(),
         label = "artist-tile-scale",
@@ -481,7 +481,7 @@ private fun WelcomeArtistTile(
         animationSpec = BrandedMotion.state(reduced),
         label = "artist-tile-border-color",
     )
-    val badgeScale by animateFloatAsState(
+    val badgeScale = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = if (reduced) snap() else BrandedMotion.select(),
         label = "artist-badge-scale",
@@ -491,8 +491,9 @@ private fun WelcomeArtistTile(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.45f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scale.value
+                scaleX = s
+                scaleY = s
             }
             .clip(RoundedCornerShape(16.dp))
             .toggleable(
@@ -535,23 +536,22 @@ private fun WelcomeArtistTile(
                     )
                 }
             }
-            if (badgeScale > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .graphicsLayer {
-                            scaleX = badgeScale
-                            scaleY = badgeScale
-                            alpha = badgeScale.coerceIn(0f, 1f)
-                        }
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(palette.primary)
-                        .border(2.dp, palette.background, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedIcon(LiquidIcons.Check, null, Modifier.size(13.dp), tint = palette.onPrimary)
-                }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .graphicsLayer {
+                        val s = badgeScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = s.coerceIn(0f, 1f)
+                    }
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(palette.primary)
+                    .border(2.dp, palette.background, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedIcon(LiquidIcons.Check, null, Modifier.size(13.dp), tint = palette.onPrimary)
             }
         }
         Text(

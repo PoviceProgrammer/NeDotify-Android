@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -201,6 +202,8 @@ private fun ClassicPlaylistPreviewRow(
     cover: @Composable (String, Modifier) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
+    val offline = LocalOffline.current
+    val subtitle = playlist.availabilitySubtitle(offline)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
         .clip(RoundedCornerShape(DesignTokens.Radius.small.dp))
         .clickable(role = Role.Button, onClickLabel = "Открыть плейлист ${playlist.title}") { onOpenPlaylist(playlist.id) }
@@ -210,7 +213,7 @@ private fun ClassicPlaylistPreviewRow(
         Column(Modifier.weight(1f)) {
             Text(playlist.title, style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(trackCountLabel(playlist.trackCount), style = MaterialTheme.typography.bodySmall,
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         AnimatedIcon(AppIcons.Chevron, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -588,21 +591,22 @@ private fun BrandedCategoryTile(category: LibraryCategory, modifier: Modifier, o
     val reduced = LocalReduceMotion.current
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
-    val background by animateColorAsState(
+    val background = animateColorAsState(
         if (pressed) colors.surfaceContainerHigh else colors.surface,
         BrandedMotion.press(reduced),
         label = "branded-category-tile",
     )
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         if (pressed && !reduced) .985f else 1f,
         BrandedMotion.press(reduced),
         label = "branded-category-scale",
     )
     val radius = 16.dp
     Row(
-        modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+        modifier.graphicsLayer { val s = scale.value; scaleX = s; scaleY = s }
             .heightIn(min = 58.dp)
-            .brandedSurface(BrandedSurfaceLevel.Matte, radius, contour = true, backgroundColor = background)
+            .brandedSurface(BrandedSurfaceLevel.Matte, radius, contour = true, backgroundColor = Color.Transparent)
+            .drawBehind { drawRect(background.value) }
             .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -641,9 +645,11 @@ private fun BrandedPlaylistCard(
         BrandedMotion.press(reduced),
         label = "branded-playlist-card",
     )
+    val offline = LocalOffline.current
+    val subtitle = playlist.availabilitySubtitle(offline)
     var menuOpen by remember(playlist.id) { mutableStateOf(false) }
     val contour = brandedContourColor()
-    val canPlay = playlist.trackCount > 0
+    val canPlay = playlist.canPlay(offline)
 
     Row(
         Modifier.fillMaxWidth().heightIn(min = 88.dp).testTag("library-playlist-card:${playlist.id}")
@@ -672,7 +678,7 @@ private fun BrandedPlaylistCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    trackCountLabel(playlist.trackCount),
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                     color = colors.onSurfaceVariant,
                     maxLines = 1,

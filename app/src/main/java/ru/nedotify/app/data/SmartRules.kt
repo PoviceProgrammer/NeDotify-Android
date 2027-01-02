@@ -30,10 +30,11 @@ data class SmartRules(
     val downloaded: Boolean? = null,
     val unplayed: Boolean? = null,
     val notPlayedDays: Int? = null,
+    val availableOnly: Boolean? = null,
 ) {
     fun requireFilter():SmartRules = checked().also {
         if(it.favorite==null && it.source==null && it.artist.isBlank() && it.query.isBlank() && it.minListenedMs==0L &&
-            it.addedWithinDays==null && it.downloaded==null && it.unplayed==null && it.notPlayedDays==null)
+            it.addedWithinDays==null && it.downloaded==null && it.unplayed==null && it.notPlayedDays==null && it.availableOnly==null)
             invalidRules("выберите хотя бы одно условие")
     }
 
@@ -74,7 +75,9 @@ data class SmartRules(
             .put("source", rules.source ?: JSONObject.NULL).put("artist", rules.artist).put("query", rules.query)
             .put("minListenedMs", rules.minListenedMs).put("addedWithinDays", rules.addedWithinDays ?: JSONObject.NULL)
             .put("limit", rules.limit).put("order", rules.order.name).put("downloaded", rules.downloaded ?: JSONObject.NULL)
-            .put("unplayed", rules.unplayed ?: JSONObject.NULL).put("notPlayedDays", rules.notPlayedDays ?: JSONObject.NULL).toString()
+            .put("unplayed", rules.unplayed ?: JSONObject.NULL).put("notPlayedDays", rules.notPlayedDays ?: JSONObject.NULL)
+            .apply { if (rules.availableOnly != null) put("availableOnly", rules.availableOnly) }
+            .toString()
     }
 
     companion object {
@@ -84,8 +87,8 @@ data class SmartRules(
                 BackupCodec.requireStrictJson(json)
                 val value = JSONObject(json)
                 val keys = setOf("version", "favorite", "source", "artist", "query", "minListenedMs", "addedWithinDays", "limit", "order",
-                    "downloaded", "unplayed", "notPlayedDays")
-                val originalKeys = keys - setOf("downloaded", "unplayed", "notPlayedDays")
+                    "downloaded", "unplayed", "notPlayedDays", "availableOnly")
+                val originalKeys = keys - setOf("downloaded", "unplayed", "notPlayedDays", "availableOnly")
                 if (value.keys().asSequence().any { it !in keys } || originalKeys.any { !value.has(it) }) invalidRules("неверные поля")
                 fun integer(key: String): Long {
                     val item = value.get(key)
@@ -106,7 +109,7 @@ data class SmartRules(
                 }.toInt()
                 return SmartRules(favorite, if (value.isNull("source")) null else text("source"), text("artist"), text("query"),
                     integer("minListenedMs"), days, limit, SmartOrder.valueOf(text("order")), boolean("downloaded"),
-                    boolean("unplayed"), notPlayed).checked()
+                    boolean("unplayed"), notPlayed, boolean("availableOnly")).checked()
             } catch (error: SourceFailure) { throw error }
             catch (_: Exception) { invalidRules("повреждённый JSON") }
         }
@@ -122,7 +125,13 @@ object SmartPlaylistEngine {
         else -> track.source == selectedSource
     }
 
-    fun select(candidates: List<DiscoveryCandidate>, rules: SmartRules, now: Long): List<Track> {
+    fun select(
+        candidates: List<DiscoveryCandidate>,
+        rules: SmartRules,
+        now: Long,
+        availability: Map<String, TrackAvailability> = emptyMap(),
+        offline: Boolean = false,
+    ): List<Track> {
         val filter = rules.checked()
         fun String.key() = CommonSourceUtils.foldCyrillicYo(this)
         val artist = filter.artist.key()
@@ -131,6 +140,12 @@ object SmartPlaylistEngine {
         val lastPlayedCutoff = filter.notPlayedDays?.let { now - it * 86_400_000L }
         val rows = candidates.asSequence().filter { row ->
             val track = row.track
+            val isAvailable = when {
+                availability[track.id] == TrackAvailability.UNAVAILABLE -> false
+                track.source == "local" && track.localUri.isBlank() -> false
+                offline && !row.downloaded && track.localUri.isBlank() -> false
+                else -> true
+            }
             (filter.favorite == null || track.favorite == filter.favorite) &&
                 (filter.source == null || matchesSourceFilter(track, filter.source)) &&
                 (artist.isEmpty() || artist in track.artist.key()) &&
@@ -139,7 +154,8 @@ object SmartPlaylistEngine {
                 (filter.downloaded == null || row.downloaded == filter.downloaded) &&
                 (filter.unplayed == null || (row.playCount == 0) == filter.unplayed) &&
                 (lastPlayedCutoff == null || row.lastPlayed == 0L || row.lastPlayed <= lastPlayedCutoff) &&
-                (cutoff == null || track.addedAt in cutoff..now)
+                (cutoff == null || track.addedAt in cutoff..now) &&
+                (filter.availableOnly == null || isAvailable == filter.availableOnly)
         }
         val comparator = when (filter.order) {
             SmartOrder.RECENT -> compareByDescending<DiscoveryCandidate> { it.track.addedAt }

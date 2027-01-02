@@ -24,8 +24,10 @@ import java.util.Locale
 
 @Composable
 fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>,
-    number: Int? = null, active: Boolean = false, playing: Boolean = false, onFavorite: (() -> Unit)? = null) {
+    number: Int? = null, active: Boolean = false, playing: Boolean = false, onFavorite: (() -> Unit)? = null,
+    availability: TrackAvailability? = null) {
     val item=row.download;val track=row.track
+    val effectiveAvailability = if (item.state == "complete") TrackAvailability.AVAILABLE else availability
     val exporting by model.exporting.collectAsStateWithLifecycle()
     val activeExports by model.activeExportIds.collectAsStateWithLifecycle()
     val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
@@ -84,8 +86,12 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                         }
                         "paused"->"На паузе · ${downloadSize(item.bytes)}"
                         "removing"->"Удаление…"
+                        "failed" -> item.error.ifBlank {
+                            if (effectiveAvailability == TrackAvailability.UNAVAILABLE) "Трек недоступен в источнике" else "Загрузка прервана"
+                        }
                         else->item.error.ifBlank {"Загрузка прервана"}
-                    },style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    },style=MaterialTheme.typography.labelMedium,
+                        color=if (phase == "failed" && effectiveAvailability == TrackAvailability.UNAVAILABLE) colors.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 LiquidSwap(item.state,Modifier.size(48.dp),label="download-action",
@@ -147,9 +153,9 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier=Modifier.padding(top=8.dp,bottom=12.dp))
             LiquidMenuDivider()
-            LiquidMenuAction("Оставить", {confirmRemove=false}, AppIcons.Close)
+            LiquidMenuAction("Оставить", {confirmRemove=false}, AppIcons.Close, closeOnClick = true)
             LiquidMenuAction("Удалить", {model.removeDownload(track.id);confirmRemove=false},
-                AppIcons.Delete, destructive=true)
+                AppIcons.Delete, destructive=true, closeOnClick = true)
         }}, confirmButton={})
 }
 

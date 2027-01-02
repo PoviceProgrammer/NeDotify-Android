@@ -51,8 +51,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,6 +92,19 @@ internal val LyricsInk = Color(0xFFFAF9F3)
 internal val LyricsMeasure = 688.dp
 private const val LyricsControlsIdleMillis = 4_000L
 
+private class LyricsBackgroundCache(
+    var tone: Color = Color.Unspecified,
+    var height: Float = Float.NaN,
+    var brush: Brush? = null,
+)
+
+private class LyricsScrimCache(
+    var nearEdge: Color = Color.Unspecified,
+    var height: Float = Float.NaN,
+    var atTop: Boolean = false,
+    var brush: Brush? = null,
+)
+
 @Composable
 internal fun LyricsPanel(
     now: NowPlaying,
@@ -119,7 +133,8 @@ internal fun LyricsPanel(
 ) {
     val reduced = LocalReduceMotion.current
     var soundOpen by remember { mutableStateOf(false) }
-    val menu = remember(now.id) { MutableTransitionState(false) }
+    val menu = remember { MutableTransitionState(false) }
+    LaunchedEffect(active) { if (!active) menu.targetState = false }
     val menuPresent = menu.currentState || menu.targetState
     var idle by remember { mutableStateOf(false) }
     var activityCount by remember { mutableIntStateOf(0) }
@@ -150,16 +165,16 @@ internal fun LyricsPanel(
         AndroidColor.colorToHSV((artworkColor ?: lerp(LyricsBase, fallbackAccent, .25f)).toArgb(), hsv)
         Color.hsv(hsv[0], (hsv[1] * 1.5f).coerceAtMost(.72f), .40f)
     }
-    val tone by animateColorAsState(
+    val tone = animateColorAsState(
         toneTarget,
         if (reduced) snap() else tween(DesignTokens.MotionBranded.palette, easing = LiquidEase),
         label = "lyrics-palette",
     )
-    val palette = remember(tone) {
-        val upper = lerp(LyricsBase, tone, .62f)
-        val lower = lerp(LyricsBase, tone, .14f)
+    val palette = remember(toneTarget) {
+        val upper = lerp(LyricsBase, toneTarget, .62f)
+        val lower = lerp(LyricsBase, toneTarget, .14f)
         darkColorScheme(
-            primary = lerp(tone, LyricsInk, .76f), onPrimary = LyricsBase,
+            primary = lerp(toneTarget, LyricsInk, .76f), onPrimary = LyricsBase,
             background = lower, surface = lower,
             onBackground = LyricsInk, onSurface = LyricsInk,
             onSurfaceVariant = lerp(LyricsInk, upper, .21f),
@@ -167,9 +182,7 @@ internal fun LyricsPanel(
             outlineVariant = LyricsInk.copy(alpha = .19f),
         )
     }
-    val background = remember(palette) {
-        Brush.verticalGradient(0f to palette.surfaceContainerHigh, .67f to palette.surfaceContainer, 1f to palette.background)
-    }
+    val backgroundCache = remember { LyricsBackgroundCache() }
     val seek = remember(now.id) { PlaybackSeekState() }
     ObservePlaybackSeek(seek) { position.value }
     val displayPosition = rememberPlaybackDisplayPosition(
@@ -179,7 +192,23 @@ internal fun LyricsPanel(
     MaterialTheme(colorScheme = palette) {
         CompositionLocalProvider(LocalContentColor provides palette.onSurface) {
             BoxWithConstraints(
-                modifier.fillMaxSize().background(background).padding(insets).testTag("lyrics-panel")
+                modifier.fillMaxSize().drawBehind {
+                    val h = size.height
+                    if (h <= 0f) return@drawBehind
+                    val t = tone.value
+                    val brush = backgroundCache.brush?.takeIf { backgroundCache.tone == t && backgroundCache.height == h }
+                        ?: run {
+                            val upper = lerp(LyricsBase, t, .62f)
+                            val lower = lerp(LyricsBase, t, .14f)
+                            val mid = lerp(lower, upper, .48f)
+                            Brush.verticalGradient(0f to upper, .67f to mid, 1f to lower, endY = h).also {
+                                backgroundCache.tone = t
+                                backgroundCache.height = h
+                                backgroundCache.brush = it
+                            }
+                        }
+                    drawRect(brush)
+                }.padding(insets).testTag("lyrics-panel")
                     .onPreviewKeyEvent {
                         wakeControls()
                         false
@@ -228,10 +257,10 @@ internal fun LyricsPanel(
                         canSeekLine = { !wakeOnlyGesture },
                         onDismissTranslationStatus = { lyricsModel?.dismissTranslationStatus() },
                     )
-                    LyricsChrome(!idle, atTop = true, modifier = Modifier.align(Alignment.TopCenter)) {
+                    LyricsChrome(!idle, atTop = true, toneState = tone, modifier = Modifier.align(Alignment.TopCenter)) {
                         LyricsHeader(now, onBack, onMenu = { menu.targetState = true })
                     }
-                    LyricsChrome(!idle, atTop = false, modifier = Modifier.align(Alignment.BottomCenter)) {
+                    LyricsChrome(!idle, atTop = false, toneState = tone, modifier = Modifier.align(Alignment.BottomCenter)) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             AnimatedVisibility(
                                 soundOpen, Modifier.weight(1f, fill = false).padding(horizontal = 12.dp),
@@ -268,10 +297,16 @@ internal fun LyricsPanel(
 }
 
 @Composable
-private fun LyricsChrome(visible: Boolean, atTop: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+private fun LyricsChrome(
+    visible: Boolean,
+    atTop: Boolean,
+    toneState: State<Color>,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
     val reduced = LocalReduceMotion.current
     val direction = if (atTop) -1 else 1
-    val nearEdge = if (atTop) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.background
+    val scrimCache = remember { LyricsScrimCache() }
     AnimatedVisibility(
         visible, modifier,
         enter = if (reduced) EnterTransition.None else fadeIn(BrandedMotion.state(false)) +
@@ -283,10 +318,27 @@ private fun LyricsChrome(visible: Boolean, atTop: Boolean, modifier: Modifier, c
             Modifier.fillMaxWidth().then(if (visible) Modifier else Modifier.semantics { hideFromAccessibility() }),
             contentAlignment = Alignment.Center,
         ) {
-            val edge = nearEdge.copy(alpha = .94f)
-            val brush = if (atTop) Brush.verticalGradient(0f to edge, .72f to edge, 1f to Color.Transparent)
-            else Brush.verticalGradient(0f to Color.Transparent, .42f to edge, 1f to edge)
-            Box(Modifier.matchParentSize().background(brush))
+            Box(
+                Modifier.matchParentSize().drawBehind {
+                    val h = size.height
+                    if (h <= 0f) return@drawBehind
+                    val nearEdge = if (atTop) lerp(LyricsBase, toneState.value, .62f)
+                        else lerp(LyricsBase, toneState.value, .14f)
+                    val brush = scrimCache.brush?.takeIf {
+                        scrimCache.nearEdge == nearEdge && scrimCache.height == h && scrimCache.atTop == atTop
+                    } ?: run {
+                        val edge = nearEdge.copy(alpha = .94f)
+                        (if (atTop) Brush.verticalGradient(0f to edge, .72f to edge, 1f to Color.Transparent, endY = h)
+                        else Brush.verticalGradient(0f to Color.Transparent, .42f to edge, 1f to edge, endY = h)).also {
+                            scrimCache.nearEdge = nearEdge
+                            scrimCache.height = h
+                            scrimCache.atTop = atTop
+                            scrimCache.brush = it
+                        }
+                    }
+                    drawRect(brush)
+                },
+            )
             content()
         }
     }
@@ -425,7 +477,10 @@ private fun LyricsButton(
         Box(
             Modifier.fillMaxSize().graphicsLayer { scaleX = scale.value; scaleY = scale.value }
                 .background(background, CircleShape)
-                .background(ink.copy(alpha = pressTint.value), CircleShape),
+                .drawBehind {
+                    val alpha = pressTint.value
+                    if (alpha > 0f) drawCircle(ink.copy(alpha = alpha))
+                },
             contentAlignment = Alignment.Center,
         ) {
             CompositionLocalProvider(LocalContentColor provides if (enabled) ink else ink.copy(alpha = .38f), content = content)

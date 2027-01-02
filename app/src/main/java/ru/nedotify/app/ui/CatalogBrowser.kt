@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -19,12 +20,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.CatalogPlaylist
 import ru.nedotify.app.data.CatalogTrack
+import ru.nedotify.app.data.DownloadAndPlaybackPolicy
+import ru.nedotify.app.data.TrackAvailability
 import ru.nedotify.app.ui.style.controls.*
 
 data class CatalogBrowserState(val provider:String="",val title:String="Коллекция",val query:String="",
     val tracks:List<CatalogTrack> = emptyList(),val playlists:List<CatalogPlaylist> = emptyList(),
     val busy:Boolean=false,val error:String?=null,val importing:Boolean=false,val progress:String="",
-    val importPaused:Boolean=false,val hasSearched:Boolean=false)
+    val importPaused:Boolean=false,val hasSearched:Boolean=false,
+    val trackAvailability:Map<String,TrackAvailability> = emptyMap())
+
+internal fun isCatalogTrackBlocked(state: CatalogBrowserState, track: CatalogTrack): Boolean {
+    if (state.trackAvailability[track.key] == TrackAvailability.AVAILABLE) return false
+    if (state.trackAvailability[track.key] == TrackAvailability.UNAVAILABLE) return true
+    val effectiveProvider = state.provider.ifBlank { track.provider }
+    val hasFallback = DownloadAndPlaybackPolicy.fallbackSources(
+        effectiveProvider,
+        DownloadAndPlaybackPolicy.Scenario.CONNECTIONS,
+        track.id,
+    ).isNotEmpty()
+    return !hasFallback && track.availability == TrackAvailability.UNAVAILABLE
+}
+
+internal fun importableCatalogTracks(state: CatalogBrowserState): List<CatalogTrack> =
+    state.tracks.filterNot { isCatalogTrackBlocked(state, it) }
 
 @Composable
 fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()->Unit,onPlaylists:()->Unit,
@@ -44,7 +63,8 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
         WindowPanel(Modifier.widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(.94f)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    BrandedIconButton(onDismiss,contentDescription="Закрыть коллекцию"){AnimatedIcon(AppIcons.Back,null)}
+                    val exit = LocalWindowExit.current
+                    BrandedIconButton({ if (exit != null) exit(onDismiss) else onDismiss() },contentDescription="Закрыть коллекцию"){AnimatedIcon(AppIcons.Back,null)}
                     Column(Modifier.weight(1f)) {
                         Text(providerLabel,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                         LiquidSwap(state.title,label="catalog-title") { title ->
@@ -98,10 +118,14 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
                 }}
                 LiquidReveal(state.error!=null) {Text(state.error.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,
                     modifier=Modifier.semantics {liveRegion=LiveRegionMode.Polite})}
+                val importableTracks = importableCatalogTracks(state)
+                val availableCount = importableTracks.size
+                val unavailableCount = (state.tracks.size - availableCount).coerceAtLeast(0)
                 LiquidSwap(state.tracks.size, label = "catalog-import-action",
                     contentKey = { it > 0 }, motion = { _, _ -> LiquidTransition.Fade }, resize = true) { count ->
-                    if (count > 0) WindowAction(onImport, enabled = state.tracks.isNotEmpty() && !working && !state.importPaused,
-                        primary = true) { Text("Импортировать список · $count") }
+                    val importLabel = if (unavailableCount > 0) "Импортировать список · $availableCount из $count" else "Импортировать список · $count"
+                    if (count > 0) WindowAction(onImport, enabled = availableCount > 0 && !working && !state.importPaused,
+                        primary = true) { Text(importLabel) }
                 }
                 LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     items(state.playlists.distinctBy {it.key},key={"playlist:${it.key}"}) {playlist->
@@ -109,8 +133,21 @@ fun CatalogBrowser(state:CatalogBrowserState,onQuery:(String)->Unit,onSearch:()-
                             modifier=liquidItemMotion().clickable(enabled=!working){onPlaylist(playlist)})
                     }
                     items(state.tracks.distinctBy {it.key},key={"track:${it.key}"}) {track->
-                        ListItem(headlineContent={Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Text(track.artist,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                            trailingContent={BrandedIconButton({onPlay(track)},enabled=!working,contentDescription=if(state.provider=="spotify")"Найти и воспроизвести" else "Воспроизвести"){AnimatedIcon(AppIcons.Play,null)}},modifier=liquidItemMotion())
+                        val blocked = isCatalogTrackBlocked(state, track)
+                        val needsFallback = !blocked &&
+                            state.trackAvailability[track.key] != TrackAvailability.AVAILABLE &&
+                            track.availability == TrackAvailability.UNAVAILABLE
+                        val supporting = when {
+                            blocked -> "${track.artist} · Недоступен"
+                            needsFallback -> "${track.artist} · Поиск замены"
+                            else -> track.artist
+                        }
+                        ListItem(
+                            headlineContent={Text(track.title,maxLines=2,overflow=TextOverflow.Ellipsis)},
+                            supportingContent={Text(supporting,maxLines=1,overflow=TextOverflow.Ellipsis,color=if(blocked)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)},
+                            trailingContent={BrandedIconButton({onPlay(track)},enabled=!working && !blocked,contentDescription=if(state.provider=="spotify" || needsFallback)"Найти и воспроизвести" else "Воспроизвести"){AnimatedIcon(AppIcons.Play,null)}},
+                            modifier=liquidItemMotion().alpha(if(blocked)0.52f else 1f),
+                        )
                     }
                     if(!working && state.tracks.isEmpty() && state.playlists.isEmpty() && state.error==null)item {
                         val emptyHint = when {

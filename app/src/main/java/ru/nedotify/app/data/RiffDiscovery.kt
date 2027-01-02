@@ -15,6 +15,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 
@@ -189,13 +190,14 @@ class RepositoryDiscoveryGateway internal constructor(
     override suspend fun appleChart(): List<Track> {
         val url = "https://itunes.apple.com/us/rss/topsongs/limit=25/json"
         val feed = sourceObject(repository.network.get(url, maxBytes = 512 * 1024)).optJSONObject("feed")
-        return feed?.optJSONArray("entry")?.objects().orEmpty().mapNotNull { song ->
+        val tracks = feed?.optJSONArray("entry")?.objects().orEmpty().mapNotNull { song ->
             val id = song.optJSONObject("id")?.optJSONObject("attributes")?.optText("im:id").orEmpty()
             val title = song.optJSONObject("im:name")?.optText("label").orEmpty()
             val artist = song.optJSONObject("im:artist")?.optText("label").orEmpty()
             val cover = song.optJSONArray("im:image")?.objects()?.lastOrNull()?.optText("label").orEmpty()
             appleCatalogTrack(id, title, artist, cover)
         }
+        return enrichAppleChartTracks(tracks, repository.network)
     }
     override suspend fun artistRadio(artist: String) = catalog.artistRadio(artist)
     override suspend fun releaseAndCredits(trackId: String) = catalog.releaseAndCredits(trackId)
@@ -521,6 +523,47 @@ class RepositoryDiscoveryGateway internal constructor(
         }.getOrDefault(emptySet())
     }
 
+}
+
+private val APPLE_NUMERIC_ID = Regex("[1-9][0-9]{0,23}")
+
+internal suspend fun enrichAppleChartTracks(tracks: List<Track>, network: MusicNetwork): List<Track> {
+    if (tracks.isEmpty()) return tracks
+    val ids = tracks.mapNotNull { track ->
+        if (track.durationMs > 0L && track.album.isNotBlank()) return@mapNotNull null
+        track.sourceId.removePrefix("itunes_").takeIf { APPLE_NUMERIC_ID.matches(it) }
+    }.distinct()
+    if (ids.isEmpty()) return tracks
+    val url = "https://itunes.apple.com/lookup?id=${ids.joinToString(",")}"
+    val results = try {
+        val body = withTimeoutOrNull(4_000L) {
+            network.get(url, maxBytes = 512 * 1024)
+        } ?: return tracks
+        sourceObject(body).optJSONArray("results")?.objects().orEmpty()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return tracks
+    }
+    if (results.isEmpty()) return tracks
+    val durations = HashMap<String, Long>(results.size)
+    val albums = HashMap<String, String>(results.size)
+    for (item in results) {
+        val id = item.optText("trackId")
+        if (!APPLE_NUMERIC_ID.matches(id)) continue
+        val durationMs = item.optLong("trackTimeMillis").coerceIn(0L, 86_400_000L)
+        if (durationMs > 0L) durations[id] = durationMs
+        val album = CommonSourceUtils.sanitizeText(item.optText("collectionName"), 500)
+        if (album.isNotBlank()) albums[id] = album
+    }
+    if (durations.isEmpty() && albums.isEmpty()) return tracks
+    return tracks.map { track ->
+        val id = track.sourceId.removePrefix("itunes_")
+        val newDuration = if (track.durationMs <= 0L) durations[id] ?: track.durationMs else track.durationMs
+        val newAlbum = if (track.album.isBlank()) albums[id] ?: track.album else track.album
+        if (newDuration == track.durationMs && newAlbum == track.album) track
+        else track.copy(durationMs = newDuration, album = newAlbum)
+    }
 }
 
 /**

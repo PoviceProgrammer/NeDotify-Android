@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import ru.nedotify.app.data.*
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.DownloadsViewModel
@@ -50,6 +52,8 @@ internal fun LazyListScope.albumResultRows(
     columns: Int,
     cover: @Composable (String, Modifier) -> Unit,
     onOpen: (CatalogAlbum) -> Unit,
+    offline: Boolean = false,
+    albumAvailability: Map<CatalogKey, TrackAvailability> = emptyMap(),
 ) {
     items(albums.chunked(columns), key = { "albums:${it.first().key}" }) { row ->
         Row(
@@ -57,9 +61,19 @@ internal fun LazyListScope.albumResultRows(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             row.forEach { album ->
+                val status = albumAvailability[album.key] ?: album.availability
+                val unavailable = status == TrackAvailability.UNAVAILABLE
+                val offlineBlocked = offline && album.key.source != "local"
+                val availabilityNote = when {
+                    unavailable -> "Недоступен"
+                    offlineBlocked -> "Нужен интернет"
+                    album.availableTrackCount != null && album.trackCount != null && album.unavailableTrackCount > 0 ->
+                        "Доступно ${album.availableTrackCount} из ${album.trackCount}"
+                    else -> null
+                }
                 Surface(
                     onClick = { onOpen(album) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).graphicsLayer { alpha = if (unavailable || offlineBlocked) 0.58f else 1f },
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .62f),
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -77,6 +91,11 @@ internal fun LazyListScope.albumResultRows(
                             MetadataLine(album.artistLabel)
                             MetadataLine(album.metadata(), maxLines = 2)
                             SourceLabel(album.key.source)
+                            availabilityNote?.let { note ->
+                                Text(note, style = MaterialTheme.typography.labelSmall,
+                                    color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -94,14 +113,48 @@ internal fun AlbumScreen(
     val load = rememberCatalogLoad(key) { model.album(key) }
     val page = load.data
     val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val offline = LocalOffline.current
+    val albumTrackIds = remember(page?.tracks) { page?.tracks?.map(Track::id) }
+    var probeJob by remember(key) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(page?.album?.key, albumTrackIds, offline) {
+        if (page != null) probeJob = library.probeAlbumAvailability(page)
+    }
+    DisposableEffect(key) {
+        onDispose { library.cancelAvailabilityScope("album:$key", probeJob) }
+    }
+    val effectiveFor: (Track) -> TrackAvailability = { track ->
+        resolveEffectiveTrackAvailability(
+            track = track,
+            offline = offline,
+            downloadState = downloadStates[track.id],
+            stored = availabilityStates[track.id],
+            override = page?.trackAvailability?.get(track.id),
+        ).first ?: TrackAvailability.UNKNOWN
+    }
+    val summary = remember(page, downloadStates, availabilityStates, offline) {
+        page?.let {
+            summarizeAvailability(it.tracks, effectiveFor) { track ->
+                downloadStates[track.id] == "complete" ||
+                    (track.localUri.isNotBlank() && effectiveFor(track) != TrackAvailability.UNAVAILABLE)
+            }
+        }
+    }
+    val playableTracks = remember(page, downloadStates, availabilityStates, offline) {
+        page?.tracks.orEmpty().filter { effectiveFor(it).isPlayable }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "search") { CatalogSearchLink(onSearch) }
         if (page == null) item(key = "loading") { LiquidListItem { CatalogStatus(load, "Не удалось открыть альбом") } }
         else {
-            item(key = "album") { LiquidListItem { AlbumHeader(page, playback, downloads, downloadStates, onArtist) } }
+            item(key = "album") {
+                LiquidListItem {
+                    AlbumHeader(page, playableTracks, summary, offline, playback, downloads, downloadStates, onArtist)
+                }
+            }
             item(key = "heading") { LiquidListItem { LiquidSectionHeading("Треки") } }
-            catalogTrackRows(page.tracks, library, downloads, playback)
+            catalogTrackRows(page.tracks, playableTracks, page.trackAvailability, library, downloads, playback)
         }
     }
 }
@@ -122,20 +175,23 @@ private fun CatalogSearchLink(onSearch: () -> Unit) {
 @Composable
 private fun AlbumHeader(
     page: AlbumPage,
+    playableTracks: List<Track>,
+    summary: CollectionAvailabilitySummary?,
+    offline: Boolean,
     playback: PlaybackConnection,
     downloads: DownloadsViewModel,
     downloadStates: Map<String, String>,
     onArtist: (CatalogKey) -> Unit,
 ) {
     val album = page.album
-    val downloadable = remember(page.tracks, downloadStates) {
-        page.tracks.filter { track -> canScheduleDownload(track, downloadStates[track.id]) }
+    val downloadable = remember(playableTracks, downloadStates) {
+        playableTracks.filter { track -> canScheduleDownload(track, downloadStates[track.id]) }
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AlbumIdentity(album, onArtist)
+        AlbumIdentity(album, onArtist, summary?.label(offline, entityKind = "альбом"), summary?.allUnavailable == true)
         CatalogPlaybackButtons(
             label = if (album.type == ReleaseType.SINGLE || album.type == ReleaseType.EP) "Слушать релиз" else "Слушать альбом",
-            tracks = page.tracks,
+            tracks = playableTracks,
             playback = playback,
             onDownload = if (downloadable.isEmpty()) null else ({ downloads.downloadAll(downloadable) }),
         )
@@ -143,7 +199,12 @@ private fun AlbumHeader(
 }
 
 @Composable
-internal fun AlbumIdentity(album: CatalogAlbum, onArtist: (CatalogKey) -> Unit) {
+internal fun AlbumIdentity(
+    album: CatalogAlbum,
+    onArtist: (CatalogKey) -> Unit,
+    availabilityLabel: String? = null,
+    allUnavailable: Boolean = false,
+) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val largeText = LocalUiStyle.current == UiStyle.Branded && LocalDensity.current.fontScale >= 1.6f
         val coverWidth = if (largeText) 68.dp else (maxWidth * .3f).coerceIn(80.dp, 168.dp)
@@ -166,6 +227,16 @@ internal fun AlbumIdentity(album: CatalogAlbum, onArtist: (CatalogKey) -> Unit) 
                 }
                 MetadataLine(album.metadata(), maxLines = 2)
                 SourceLabel(album.key.source)
+                availabilityLabel?.let { note ->
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (allUnavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -201,12 +272,23 @@ private fun CatalogPlaybackButtons(
     }
 }
 
-private fun LazyListScope.catalogTrackRows(tracks: List<Track>, library: LibraryViewModel,
-    downloads: DownloadsViewModel, playback: PlaybackConnection, visible: List<Track> = tracks) {
+private fun LazyListScope.catalogTrackRows(
+    tracks: List<Track>,
+    queue: List<Track>,
+    trackAvailability: Map<String, TrackAvailability>,
+    library: LibraryViewModel,
+    downloads: DownloadsViewModel,
+    playback: PlaybackConnection,
+    visible: List<Track> = tracks,
+) {
     if (tracks.isEmpty()) item(key = "no-tracks") { EmptyState("Треки недоступны", "В источнике нет записей для воспроизведения.") }
     itemsIndexed(visible, key = { _, track -> "track:${track.id}" }) { index, track ->
         LiquidListItem {
-            LibraryTrackRow(track, library, downloads, playback, tracks, number = index + 1, showDuration = true)
+            LibraryTrackRow(
+                track, library, downloads, playback, queue,
+                number = index + 1, showDuration = true,
+                availabilityOverride = trackAvailability[track.id],
+            )
         }
     }
 }

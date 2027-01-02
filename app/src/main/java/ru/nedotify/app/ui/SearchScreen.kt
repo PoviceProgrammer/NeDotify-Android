@@ -20,7 +20,10 @@ import ru.nedotify.app.data.SearchHistoryKind
 import ru.nedotify.app.data.SearchPlaybackHints
 import ru.nedotify.app.data.SearchSection
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.TrackAvailability
 import ru.nedotify.app.data.extraTrackPage
+import ru.nedotify.app.data.isAvailabilityRecordFresh
+import ru.nedotify.app.data.resolveEffectiveTrackAvailability
 import ru.nedotify.app.data.youtubeWatchPage
 import ru.nedotify.app.ui.state.*
 
@@ -44,6 +47,41 @@ fun SearchScreen(
     val offline by model.offline.collectAsStateWithLifecycle()
     val tracks by library.tracks.collectAsStateWithLifecycle()
     val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val tracksById = remember(tracks) { tracks.associateBy(Track::id) }
+    val unavailableTrackIds = remember(tracksById, downloadStates, availabilityStates) {
+        val now = System.currentTimeMillis()
+        buildSet {
+            for ((id, record) in availabilityStates) {
+                if (downloadStates[id] == "complete") continue
+                val track = tracksById[id]
+                if (track != null) {
+                    if (resolveEffectiveTrackAvailability(track, false, downloadStates[id], record, now = now).first == TrackAvailability.UNAVAILABLE) {
+                        add(id)
+                    }
+                } else {
+                    val isLocal = record.isLocal || id.startsWith("local:") || id.startsWith("document:")
+                    if (record.status == TrackAvailability.UNAVAILABLE && (isLocal || isAvailabilityRecordFresh(record, now))) {
+                        add(id)
+                    }
+                }
+            }
+            for (track in tracksById.values) {
+                if (track.id in this || downloadStates[track.id] == "complete") continue
+                if (resolveEffectiveTrackAvailability(track, false, downloadStates[track.id], availabilityStates[track.id], now = now).first == TrackAvailability.UNAVAILABLE) {
+                    add(track.id)
+                }
+            }
+        }
+    }
+    val offlineReadyTrackIds = remember(tracks, downloadStates, unavailableTrackIds) {
+        buildSet {
+            downloadStates.forEach { (id, state) -> if (state == "complete") add(id) }
+            tracks.forEach { track ->
+                if (track.localUri.isNotBlank() && track.id !in unavailableTrackIds) add(track.id)
+            }
+        }
+    }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val openExternalPage = rememberExternalTrackPageOpener()
@@ -64,9 +102,9 @@ fun SearchScreen(
             }
         }
     }
-    val discoveries = remember(tracks, offline, downloadStates, localYandexIds) {
+    val discoveries = remember(tracks, offline, downloadStates, localYandexIds, unavailableTrackIds) {
         tracks.asSequence().filter { track ->
-            if (track.source in SearchPlaybackHints.yandexSources) track.id in localYandexIds
+            track.id !in unavailableTrackIds && if (track.source in SearchPlaybackHints.yandexSources) track.id in localYandexIds
             else track.localUri.isNotBlank() || downloadStates[track.id] == "complete" || !offline && track.source != "local"
         }.sortedByDescending { it.favorite }.distinctBy { it.id }.take(4).map {
             if (it.source in SearchPlaybackHints.yandexSources && it.coverUrl.startsWith("http", ignoreCase = true))
@@ -85,10 +123,21 @@ fun SearchScreen(
         closeKeyboard()
         playback.playFromSearch(track, queue, verifyBeforeSave)
     }
+    fun isHistoryEntryBlocked(entry: SearchHistoryEntry): Boolean {
+        if (entry.kind == SearchHistoryKind.QUERY) return false
+        val trackId = if (entry.kind == SearchHistoryKind.TRACK) entry.toTrack()?.id else null
+        val unavailable = trackId != null && trackId in unavailableTrackIds
+        val offlineBlocked = offline &&
+            entry.source.isNotBlank() &&
+            entry.source != "local" &&
+            (entry.kind != SearchHistoryKind.TRACK || trackId !in offlineReadyTrackIds)
+        return unavailable || offlineBlocked
+    }
     // A history row reopens its entity: record the selection first (moves it
     // to the front), then navigate. Deleted or unavailable entities fail in
     // the existing screens/playback paths exactly like a fresh selection.
     fun openHistoryEntry(entry: SearchHistoryEntry) {
+        if (isHistoryEntryBlocked(entry)) return
         when (entry.kind) {
             SearchHistoryKind.QUERY -> {
                 model.rememberSearch(entry.title)
@@ -101,10 +150,12 @@ fun SearchScreen(
                 entry.toTrack()?.let { track ->
                     // External-only selections opened the provider page when
                     // first chosen; repeat that instead of attempting playback.
-                    val page = if (entry.externalOnly && track.source !in SearchPlaybackHints.yandexSources) {
+                    val isExternal = entry.externalOnly || track.source == "hitmos"
+                    val page = if (isExternal && track.source !in SearchPlaybackHints.yandexSources) {
                         extraTrackPage(track.source, track.sourceId, track.sourceUrl)
                     } else ""
-                    if (page.isNotBlank()) openExternalPage(page) else playback.playFromSearch(track, listOf(track))
+                    if (page.isNotBlank()) openExternalPage(page)
+                    else if (track.source != "hitmos") playback.playFromSearch(track, listOf(track))
                 }
             }
             SearchHistoryKind.ARTIST, SearchHistoryKind.ALBUM -> {
@@ -122,7 +173,8 @@ fun SearchScreen(
     LiquidSearchContent(
         LiquidSearchState(query = query, section = section, result = result, history = history,
             historyEntries = visibleHistory, offline = offline,
-            discoveries = discoveries, lyricsOnly = lyricsOnly),
+            discoveries = discoveries, lyricsOnly = lyricsOnly,
+            unavailableTrackIds = unavailableTrackIds, offlineReadyTrackIds = offlineReadyTrackIds),
         LiquidSearchActions(
             query = model::setQuery,
             selectLyrics = model::setLyricsOnly,
@@ -166,16 +218,16 @@ fun SearchScreen(
                 val page = extraTrackPage(track.source, track.sourceId, track.sourceUrl)
                 if (page.isNotBlank()) {
                     model.rememberSearch(query)
-                    model.rememberTrack(track)
+                    model.rememberTrack(track, externalOnly = true)
                     closeKeyboard()
                     openExternalPage(page)
                 }
             },
         ),
         listState = listState,
-        trackRow = { track, queue, promoted, status, onPlay ->
+        trackRowWithAvailability = { track, queue, promoted, status, availabilityOverride, onPlay ->
             LibraryTrackRow(track, library, downloads, playback, queue, onPlay = onPlay,
-                showDuration = true, promoted = promoted, status = status)
+                showDuration = true, promoted = promoted, status = status, availabilityOverride = availabilityOverride)
         },
     )
 }

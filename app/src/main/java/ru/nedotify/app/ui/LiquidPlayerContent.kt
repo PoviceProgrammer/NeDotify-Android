@@ -19,7 +19,6 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -27,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -65,6 +67,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.Image as CoilImage
@@ -90,11 +94,14 @@ import ru.nedotify.app.data.GestureSlot
 import ru.nedotify.app.data.PlayerQueueStyle
 import ru.nedotify.app.data.PlayerStyle
 import ru.nedotify.app.data.PlayerTitleAlignment
+import ru.nedotify.app.data.TrackAvailability
 import ru.nedotify.app.data.WaveSettings
 import ru.nedotify.app.data.WaveStatus
 import ru.nedotify.app.data.artworkModel
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.tokens.DesignTokens
 
 internal fun playerTrackDirection(from: NowPlaying, to: NowPlaying): Int {
     if (from.activeIndex < 0 || to.activeIndex < 0 || from.id == to.id) return 0
@@ -157,13 +164,17 @@ internal fun LiquidPlayerContent(
     waveStatusMessage: String? = null,
     onOpenWaveSettings: (() -> Unit)? = null,
     onRetryWave: (() -> Unit)? = null,
+    availability: TrackAvailability? = null,
 ) {
     val frost = LocalPlayerFrost.current
+    val offline = LocalOffline.current
+    val downloadAllowed = !isDownloadActionBlocked(availability ?: trackActions.availability, offline)
     val resolvedSourceLabel = if (resolveSourceLabel) playerSourceLabel(source, now.id, frost != null) else sourceLabel
     val reduced = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
-    val menu = remember(now.id, active) { MutableTransitionState(false) }
+    val menu = remember { MutableTransitionState(false) }
+    LaunchedEffect(active) { if (!active) menu.targetState = false }
     val menuPresent = menu.currentState || menu.targetState
     val openYouTube = rememberYouTubeTrackOpener(now.id)
     val upcoming = remember(now.queue, now.activeIndex, now.repeat) { upcomingQueueRows(now) }
@@ -174,7 +185,7 @@ internal fun LiquidPlayerContent(
 
     BackHandler(enabled = active && menu.targetState) { menu.targetState = false }
 
-    val styleSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.78f, stiffness = 310f)
+    val styleSpring = if (reduced) snap<Float>() else BrandedMotion.runner<Float>()
     val largeProgressState = animateFloatAsState(
         targetValue = if (customization.style == PlayerStyle.LARGE) 1f else 0f,
         animationSpec = styleSpring,
@@ -248,6 +259,26 @@ internal fun LiquidPlayerContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val availabilityBadge = when {
+                    availability == TrackAvailability.UNAVAILABLE -> "Трек недоступен"
+                    availability == TrackAvailability.OFFLINE_UNAVAILABLE -> "Нет офлайн-копии"
+                    downloaded && LocalOffline.current -> "Офлайн"
+                    else -> null
+                }
+                if (availabilityBadge != null && now.error == null) {
+                    val isErrorBadge = availability == TrackAvailability.UNAVAILABLE || availability == TrackAvailability.OFFLINE_UNAVAILABLE
+                    Text(
+                        availabilityBadge,
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        color = if (availability == TrackAvailability.UNAVAILABLE) MaterialTheme.colorScheme.error
+                        else if (isErrorBadge) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 val showWaveStatus = waveActive &&
                     (waveStatus == WaveStatus.TEMPORARY_ERROR || waveStatus == WaveStatus.EXHAUSTED) &&
                     now.error == null
@@ -267,9 +298,10 @@ internal fun LiquidPlayerContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     ) {
-                        Text(
+                        FrostText(
                             text = waveErrorMessage,
-                            color = frost?.ink ?: MaterialTheme.colorScheme.error,
+                            colorState = frost?.inkState,
+                            fallbackColor = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -277,18 +309,16 @@ internal fun LiquidPlayerContent(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (onRetryWave != null) {
-                            TextButton(
+                            FrostTextButton(
+                                text = "Повторить",
+                                colorState = frost?.activeState,
+                                fallbackColor = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onRetryWave()
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = frost?.active ?: MaterialTheme.colorScheme.primary,
-                                ),
-                            ) {
-                                Text("Повторить", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            )
                         }
                     }
                 }
@@ -417,6 +447,7 @@ internal fun LiquidPlayerContent(
                         now.id.isNotBlank(), trackActions.onAddToPlaylist, onQueue, trackActions.onDownload,
                         downloaded, onLyrics, onSound, compact,
                         Modifier.padding(start = gutter, end = gutter, top = spacing, bottom = if (compact) 6.dp else 12.dp),
+                        downloadAllowed = downloadAllowed,
                     )
                 },
             )
@@ -465,6 +496,7 @@ internal fun LiquidPlayerContent(
                     now.id.isNotBlank(), trackActions.onAddToPlaylist, onQueue, trackActions.onDownload,
                     downloaded, onLyrics, onSound, compact,
                     Modifier.padding(start = gutter, end = gutter, top = spacing, bottom = if (compact) 6.dp else 12.dp),
+                    downloadAllowed = downloadAllowed,
                 )
             }
         }
@@ -632,20 +664,21 @@ private fun PlayerHeaderRow(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val titleSize = if (frost == null) MaterialTheme.typography.titleMedium.fontSize else if (largeText) 16.sp else 19.sp
-            Text(
-                if (waveActive) "Моя волна" else "Сейчас играет",
+            FrostText(
+                text = if (waveActive) "Моя волна" else "Сейчас играет",
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 fontSize = titleSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 autoSize = if (largeText) sonethHeadingAutoSize(titleSize, 12.sp) else null,
-                color = frost?.ink ?: MaterialTheme.colorScheme.onBackground,
+                colorState = frost?.inkState,
+                fallbackColor = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.SemiBold,
             )
             if (waveActive) {
                 val modeCaption = waveModeCaption(waveSettings)
-                val ink = frost?.ink ?: MaterialTheme.colorScheme.onSurface
+                val fallbackInk = MaterialTheme.colorScheme.onSurface
                 val clickMod = if (onOpenWaveSettings != null) {
                     Modifier.clickable(
                         role = Role.Button,
@@ -661,24 +694,29 @@ private fun PlayerHeaderRow(
                         .testTag("player-wave-mode-pill")
                         .heightIn(min = 32.dp)
                         .clip(CircleShape)
-                        .background(ink.copy(alpha = if (frost != null) 0.14f else 0.08f))
-                        .border(Dp.Hairline, ink.copy(alpha = 0.22f), CircleShape)
+                        .drawFrostSurface(
+                            frost = frost,
+                            fallbackInk = fallbackInk,
+                            fillAlpha = if (frost != null) 0.14f else 0.08f,
+                            borderAlpha = 0.22f,
+                        )
                         .then(clickMod)
                         .semantics { contentDescription = "Режим волны: $modeCaption" }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    AnimatedIcon(
+                    FrostIcon(
                         imageVector = LiquidIcons.Wave,
-                        contentDescription = null,
                         modifier = Modifier.size(12.dp),
-                        tint = ink,
+                        colorState = frost?.inkState,
+                        fallbackColor = fallbackInk,
                     )
-                    Text(
+                    FrostText(
                         text = modeCaption,
                         style = MaterialTheme.typography.labelMedium,
-                        color = ink,
+                        colorState = frost?.inkState,
+                        fallbackColor = fallbackInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -686,13 +724,14 @@ private fun PlayerHeaderRow(
                 }
             } else if (LocalShowPlatforms.current) {
                 sourceLabel?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        it,
+                    FrostText(
+                        text = it,
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = frost?.muted ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        colorState = frost?.mutedState,
+                        fallbackColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -743,6 +782,38 @@ private fun DrawScope.drawMorphBorder(widthPx: Float, color: Color, cornerRadius
     )
 }
 
+private class CachedCornerShape {
+    private var radiusPx = Float.NaN
+    private var shape = RoundedCornerShape(0f)
+
+    fun get(newRadiusPx: Float): RoundedCornerShape {
+        if (radiusPx.isNaN() || kotlin.math.abs(newRadiusPx - radiusPx) > 0.1f) {
+            radiusPx = newRadiusPx
+            shape = RoundedCornerShape(newRadiusPx)
+        }
+        return shape
+    }
+}
+
+private class CachedLargeFadeBrush {
+    private var lp = Float.NaN
+    private var brush: Brush? = null
+
+    fun get(newLp: Float): Brush {
+        val current = brush
+        if (current != null && !lp.isNaN() && kotlin.math.abs(newLp - lp) <= 0.001f) {
+            return current
+        }
+        lp = newLp
+        return Brush.verticalGradient(
+            0f to Color.Black,
+            0.56f to Color.Black,
+            0.82f to Color.Black.copy(alpha = 1f - 0.58f * newLp),
+            1f to Color.Black.copy(alpha = 1f - newLp),
+        ).also { brush = it }
+    }
+}
+
 /**
  * Single continuous morphing artwork view for STANDARD ↔ VINYL ↔ LARGE:
  * morphs corner radius, elevation, bottom gradient fade, vinyl groove/spindle overlay,
@@ -767,14 +838,16 @@ private fun PlayerMorphingArtwork(
     val reduced = LocalReduceMotion.current
     val standardCorner = if (frost == null) 24.dp else 28.dp
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    val borderInk = frost?.ink ?: MaterialTheme.colorScheme.onSurface
+    val fallbackBorderInk = MaterialTheme.colorScheme.onSurface
     val baseBorderAlpha = if (frost == null) .18f else .30f
+    val cornerShapeCache = remember { CachedCornerShape() }
+    val largeFadeBrushCache = remember { CachedLargeFadeBrush() }
     val shadowModifier = if (frost != null && !frost.lightweight) {
         Modifier.graphicsLayer {
             val lp = largeProgressState.value.coerceIn(0f, 1f)
             val vp = vinylProgressState.value.coerceIn(0f, 1f)
-            shape = RoundedCornerShape(
-                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp).toDp(),
+            shape = cornerShapeCache.get(
+                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp),
             )
             clip = false
             shadowElevation = ((1f - lp) * 10f).dp.toPx()
@@ -794,8 +867,8 @@ private fun PlayerMorphingArtwork(
         .graphicsLayer {
             val lp = largeProgressState.value.coerceIn(0f, 1f)
             val vp = vinylProgressState.value.coerceIn(0f, 1f)
-            shape = RoundedCornerShape(
-                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp).toDp(),
+            shape = cornerShapeCache.get(
+                morphCornerRadiusPx(size.minDimension, standardCorner.toPx(), lp, vp),
             )
             clip = true
             compositingStrategy = if (lp > 0.001f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
@@ -808,7 +881,7 @@ private fun PlayerMorphingArtwork(
             drawMorphBorder(
                 // Matches Modifier.border: Dp.Hairline is one physical pixel, not 0.dp.
                 widthPx = 1f,
-                color = borderInk.copy(alpha = baseBorderAlpha * (1f - lp) * (1f - vp)),
+                color = (frost?.inkState?.value ?: fallbackBorderInk).copy(alpha = baseBorderAlpha * (1f - lp) * (1f - vp)),
                 cornerRadiusPx = cornerRadiusPx,
             )
             drawMorphBorder(
@@ -818,12 +891,7 @@ private fun PlayerMorphingArtwork(
             )
             if (lp > 0.001f) {
                 drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.Black,
-                        0.56f to Color.Black,
-                        0.82f to Color.Black.copy(alpha = 1f - 0.58f * lp),
-                        1f to Color.Black.copy(alpha = 1f - lp),
-                    ),
+                    brush = largeFadeBrushCache.get(lp),
                     blendMode = BlendMode.DstIn,
                 )
             }
@@ -864,8 +932,8 @@ private fun PlayerMorphingArtwork(
         }
         AnimatedVisibility(
             visible = tapFeedbackIcon != null,
-            enter = if (reduced) EnterTransition.None else fadeIn(tween(110)) + scaleIn(tween(160, easing = LiquidEase), initialScale = .78f),
-            exit = if (reduced) ExitTransition.None else fadeOut(tween(180)) + scaleOut(tween(180), targetScale = .92f),
+            enter = if (reduced) EnterTransition.None else fadeIn(BrandedMotion.press(false)) + scaleIn(BrandedMotion.menu(false), initialScale = .78f),
+            exit = if (reduced) ExitTransition.None else fadeOut(BrandedMotion.state(false)) + scaleOut(BrandedMotion.state(false), targetScale = .92f),
         ) {
             var lastIcon by remember { mutableStateOf(tapFeedbackIcon) }
             if (tapFeedbackIcon != null) lastIcon = tapFeedbackIcon
@@ -966,7 +1034,7 @@ private fun PlayerCoverImage(now: NowPlaying, size: Dp, modifier: Modifier) {
             if (reduced) {
                 (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
             } else {
-                (fadeIn(tween(200, easing = LiquidEase)) togetherWith ExitTransition.KeepUntilTransitionsFinished)
+                (fadeIn(tween(BrandedMotion.CoverCrossfade, easing = LiquidEase)) togetherWith ExitTransition.KeepUntilTransitionsFinished)
                     .apply { targetContentZIndex = 1f }.using(null)
             }
         },
@@ -992,16 +1060,18 @@ private fun PlayerMiniCover(
     modifier: Modifier = Modifier,
 ) {
     val frost = LocalPlayerFrost.current
+    val fallbackInk = MaterialTheme.colorScheme.onSurface
     Box(
         modifier
             .size(size)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(
-                Dp.Hairline,
-                (frost?.ink ?: MaterialTheme.colorScheme.onSurface).copy(alpha = 0.22f),
-                shape,
-            ),
+            .drawWithContent {
+                drawContent()
+                val ink = frost?.inkState?.value ?: fallbackInk
+                val outline = shape.createOutline(this.size, layoutDirection, this)
+                drawOutline(outline, color = ink.copy(alpha = 0.22f), style = Stroke(width = 2f))
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (painter != null) {
@@ -1022,7 +1092,8 @@ private fun PlayerMiniCover(
 private fun PlayerMarqueeText(
     text: String,
     style: TextStyle,
-    color: Color,
+    fallbackColor: Color,
+    colorState: State<Color>?,
     alignmentBias: Float,
     fallbackLines: Int,
     modifier: Modifier = Modifier,
@@ -1090,11 +1161,12 @@ private fun PlayerMarqueeText(
             .then(fadeModifier),
         contentAlignment = BiasAlignment(alignmentBias, 0f),
     ) {
-        Text(
+        FrostText(
             text = text,
             style = style,
             fontWeight = fontWeight,
-            color = color,
+            colorState = colorState,
+            fallbackColor = fallbackColor,
             textAlign = textAlign,
             maxLines = if (reduced) fallbackLines else 1,
             overflow = if (reduced) TextOverflow.Ellipsis else TextOverflow.Clip,
@@ -1136,8 +1208,8 @@ private fun PlayerDetails(
         title.lineHeight.toDp() * titleLines + artist.lineHeight.toDp() + artistGap
     }.coerceAtLeast(48.dp)
 
-    val alignSpring = if (reduced) snap<Float>() else spring(dampingRatio = 0.78f, stiffness = 340f)
-    val paddingSpring = if (reduced) snap<Dp>() else spring(dampingRatio = 0.80f, stiffness = 340f)
+    val alignSpring = if (reduced) snap<Float>() else BrandedMotion.runner<Float>()
+    val paddingSpring = if (reduced) snap<Dp>() else BrandedMotion.runner<Dp>()
 
     val alignmentBias by animateFloatAsState(
         targetValue = when (titleAlignment) {
@@ -1175,14 +1247,14 @@ private fun PlayerDetails(
     val showMiniCover = coverInCover && now.id.isNotBlank()
     val miniShape = if (vinylStyle) CircleShape else RoundedCornerShape(8.dp)
     val miniEnter = if (reduced) EnterTransition.None else {
-        fadeIn(tween(220)) +
-            scaleIn(spring(dampingRatio = 0.65f, stiffness = 420f), initialScale = 0.65f) +
-            expandHorizontally(spring(dampingRatio = 0.80f, stiffness = 380f))
+        fadeIn(BrandedMotion.screen(false)) +
+            scaleIn(BrandedMotion.damped(), initialScale = 0.65f) +
+            expandHorizontally(BrandedMotion.damped())
     }
     val miniExit = if (reduced) ExitTransition.None else {
-        fadeOut(tween(150)) +
-            scaleOut(tween(180), targetScale = 0.65f) +
-            shrinkHorizontally(tween(200))
+        fadeOut(BrandedMotion.menu(false)) +
+            scaleOut(BrandedMotion.state(false), targetScale = 0.65f) +
+            shrinkHorizontally(BrandedMotion.dialog(false))
     }
 
     Box(
@@ -1233,7 +1305,8 @@ private fun PlayerDetails(
                         text = track.title.ifBlank { "Выберите трек" },
                         style = title,
                         fontWeight = FontWeight.SemiBold,
-                        color = frost?.ink ?: colors.onBackground,
+                        fallbackColor = colors.onBackground,
+                        colorState = frost?.inkState,
                         alignmentBias = alignmentBias,
                         fallbackLines = titleLines,
                     )
@@ -1263,10 +1336,11 @@ private fun PlayerDetails(
                             }
                         }
                         if (track.artist.isNotBlank()) {
-                            Text(
+                            FrostText(
                                 text = track.artist,
                                 style = artist,
-                                color = frost?.muted ?: colors.onSurfaceVariant,
+                                colorState = frost?.mutedState,
+                                fallbackColor = colors.onSurfaceVariant,
                                 textAlign = when (titleAlignment) {
                                     PlayerTitleAlignment.START -> TextAlign.Start
                                     PlayerTitleAlignment.CENTER -> TextAlign.Center
@@ -1303,12 +1377,14 @@ private fun PlayerDetails(
                 favorite == true,
                 onLike,
                 Modifier.align(BiasAlignment(likeBias, 0f)),
-                unselectedTint = frost?.ink ?: colors.onSurfaceVariant,
-                selectedTint = frost?.active ?: colors.primary,
+                unselectedTint = colors.onSurfaceVariant,
+                selectedTint = colors.primary,
                 unselectedIcon = LiquidIcons.Favorite,
                 selectedIcon = Icons.Filled.Favorite,
                 gentle = frost != null,
                 trackKey = now.id,
+                unselectedTintState = frost?.inkState,
+                selectedTintState = frost?.activeState,
             )
         }
     }
@@ -1326,15 +1402,15 @@ private fun PlayerQueueSection(
     val frost = LocalPlayerFrost.current
     val reduced = LocalReduceMotion.current
     val colors = MaterialTheme.colorScheme
-    val ink = frost?.ink ?: colors.onSurface
-    val muted = frost?.muted ?: colors.onSurfaceVariant
-    val active = frost?.active ?: colors.primary
+    val fallbackInk = colors.onSurface
+    val fallbackMuted = colors.onSurfaceVariant
+    val fallbackActive = colors.primary
 
     Box(
         Modifier
             .fillMaxWidth()
             .animateContentSize(
-                animationSpec = if (reduced) snap() else spring(dampingRatio = 0.80f, stiffness = 360f),
+                animationSpec = if (reduced) snap() else BrandedMotion.damped(),
             ),
     ) {
         AnimatedContent(
@@ -1344,8 +1420,8 @@ private fun PlayerQueueSection(
                 if (reduced) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    (fadeIn(tween(240, 40)) + expandVertically(spring(dampingRatio = 0.82f, stiffness = 360f))) togetherWith
-                        (fadeOut(tween(150)) + shrinkVertically(tween(200)))
+                    fadeIn(tween(DesignTokens.MotionBranded.screen, delayMillis = 40, easing = LiquidEase)) togetherWith
+                        fadeOut(BrandedMotion.menu(false))
                 }
             },
         ) { currentStyle ->
@@ -1365,8 +1441,12 @@ private fun PlayerQueueSection(
                                 Modifier
                                     .heightIn(min = if (extraCompact) 26.dp else 32.dp)
                                     .clip(CircleShape)
-                                    .background(ink.copy(alpha = 0.13f))
-                                    .border(Dp.Hairline, ink.copy(alpha = 0.18f), CircleShape)
+                                    .drawFrostSurface(
+                                        frost = frost,
+                                        fallbackInk = fallbackInk,
+                                        fillAlpha = 0.13f,
+                                        borderAlpha = 0.18f,
+                                    )
                                     .clickable(role = Role.Button, onClickLabel = "Открыть очередь", onClick = onOpenQueue)
                                     .padding(
                                         horizontal = if (extraCompact) 8.dp else 10.dp,
@@ -1377,13 +1457,14 @@ private fun PlayerQueueSection(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Cover(next.artwork, Modifier.size(if (extraCompact) 16.dp else 20.dp).clip(RoundedCornerShape(5.dp)))
-                                Text(
+                                FrostText(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontSize = if (extraCompact) 11.sp else 12.sp,
                                         fontWeight = FontWeight.Medium,
                                     ),
-                                    color = ink,
+                                    colorState = frost?.inkState,
+                                    fallbackColor = fallbackInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1398,8 +1479,13 @@ private fun PlayerQueueSection(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(ink.copy(alpha = 0.085f))
-                            .border(Dp.Hairline, ink.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
+                            .drawFrostSurface(
+                                frost = frost,
+                                fallbackInk = fallbackInk,
+                                fillAlpha = 0.085f,
+                                borderAlpha = 0.12f,
+                                cornerRadius = 18.dp,
+                            )
                             .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 8.dp)
                             .testTag("player-queue-expanded"),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1409,16 +1495,18 @@ private fun PlayerQueueSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
+                            FrostText(
                                 text = if (upcoming.isNotEmpty()) "Далее в очереди" else "Очередь",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = muted,
+                                colorState = frost?.mutedState,
+                                fallbackColor = fallbackMuted,
                                 maxLines = 1,
                             )
-                            Text(
+                            FrostText(
                                 text = if (upcoming.isNotEmpty()) "Все (${upcoming.size})" else "Открыть",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = active,
+                                colorState = frost?.activeState,
+                                fallbackColor = fallbackActive,
                                 maxLines = 1,
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -1427,10 +1515,11 @@ private fun PlayerQueueSection(
                             )
                         }
                         if (visibleItems.isEmpty()) {
-                            Text(
+                            FrostText(
                                 text = "Больше треков в очереди нет",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = muted,
+                                colorState = frost?.mutedState,
+                                fallbackColor = fallbackMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1457,18 +1546,20 @@ private fun PlayerQueueSection(
                                     ) {
                                         Cover(row.artwork, Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)))
                                         Column(Modifier.weight(1f)) {
-                                            Text(
+                                            FrostText(
                                                 text = row.title.ifBlank { "Без названия" },
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                                color = ink,
+                                                colorState = frost?.inkState,
+                                                fallbackColor = fallbackInk,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             if (row.artist.isNotBlank()) {
-                                                Text(
+                                                FrostText(
                                                     text = row.artist,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = muted,
+                                                    colorState = frost?.mutedState,
+                                                    fallbackColor = fallbackMuted,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -1501,10 +1592,19 @@ private fun PlayerActionCapsules(
     onSound: (() -> Unit)?,
     compact: Boolean,
     modifier: Modifier,
+    downloadAllowed: Boolean = true,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val ink = LocalPlayerFrost.current?.ink ?: colors.onSurface
-    val capsule = Modifier.background(ink.copy(alpha = .085f), CircleShape).padding(horizontal = 4.dp)
+    val frost = LocalPlayerFrost.current
+    val fallbackInk = MaterialTheme.colorScheme.onSurface
+    val capsule = Modifier
+        .drawBehind {
+            val radius = size.minDimension / 2f
+            drawRoundRect(
+                color = (frost?.inkState?.value ?: fallbackInk).copy(alpha = .085f),
+                cornerRadius = CornerRadius(radius, radius),
+            )
+        }
+        .padding(horizontal = 4.dp)
     BoxWithConstraints(modifier.widthIn(max = 488.dp).fillMaxWidth()) {
         val buttonWidth = ((maxWidth - 24.dp) / 5).coerceIn(0.dp, 48.dp)
         val buttonHeight = if (compact) 48.dp else 54.dp
@@ -1518,10 +1618,11 @@ private fun PlayerActionCapsules(
                     "Открыть очередь", LiquidIcons.Queue, onQueue,
                     enabled = true, width = buttonWidth, height = buttonHeight,
                 )
+                val canInvokeDownload = onDownload != null && (downloaded || downloadAllowed)
                 PlayerActionIcon(
                     if (downloaded) "Скачано на устройство" else "Скачать для офлайн",
-                    if (downloaded) LiquidIcons.Check else LiquidIcons.Download, { onDownload?.invoke() },
-                    enabled = onDownload != null, width = buttonWidth, height = buttonHeight,
+                    if (downloaded) LiquidIcons.Check else LiquidIcons.Download, { if (canInvokeDownload) onDownload?.invoke() },
+                    enabled = canInvokeDownload, width = buttonWidth, height = buttonHeight,
                 )
             }
             Row(capsule, verticalAlignment = Alignment.CenterVertically) {
@@ -1535,5 +1636,90 @@ private fun PlayerActionCapsules(
                 )
             }
         }
+    }
+}
+
+private fun Modifier.drawFrostSurface(
+    frost: PlayerFrostColors?,
+    fallbackInk: Color,
+    fillAlpha: Float,
+    borderAlpha: Float = 0f,
+    cornerRadius: Dp? = null,
+): Modifier = this
+    .drawBehind {
+        val ink = frost?.inkState?.value ?: fallbackInk
+        drawRect(ink.copy(alpha = fillAlpha))
+    }
+    .let { mod ->
+        if (borderAlpha <= 0f) mod
+        else mod.drawWithContent {
+            drawContent()
+            val ink = frost?.inkState?.value ?: fallbackInk
+            val radiusPx = cornerRadius?.toPx() ?: (size.minDimension / 2f)
+            drawMorphBorder(widthPx = 1f, color = ink.copy(alpha = borderAlpha), cornerRadiusPx = radiusPx)
+        }
+    }
+
+@Composable
+private fun FrostText(
+    text: String,
+    colorState: State<Color>?,
+    fallbackColor: Color,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    autoSize: TextAutoSize? = null,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = colorState?.value ?: fallbackColor,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        textAlign = textAlign,
+        overflow = overflow,
+        maxLines = maxLines,
+        autoSize = autoSize,
+        onTextLayout = onTextLayout,
+        style = style,
+    )
+}
+
+@Composable
+private fun FrostIcon(
+    imageVector: ImageVector,
+    colorState: State<Color>?,
+    fallbackColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedIcon(
+        imageVector = imageVector,
+        contentDescription = null,
+        modifier = modifier,
+        tint = colorState?.value ?: fallbackColor,
+    )
+}
+
+@Composable
+private fun FrostTextButton(
+    text: String,
+    colorState: State<Color>?,
+    fallbackColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = modifier,
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = colorState?.value ?: fallbackColor,
+        ),
+    ) {
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

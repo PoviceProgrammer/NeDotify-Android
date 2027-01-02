@@ -58,4 +58,12 @@ class PlayerErrorStateTest {
         errors.onCommandRefused("track","Аудиовыход занят. Повторите воспроизведение")
         assertEquals("Аудиовыход занят. Повторите воспроизведение",errors.errorFor("track",null))
     }
+
+    @Test fun `playback starting on the same track clears a stale session error banner`() {
+        val errors = PlayerErrorState()
+        errors.onCommandRefused("track", "Не удалось прочитать скачанный трек. Загрузите его повторно")
+        assertNotNull(errors.errorFor("track", null))
+        errors.onPlaybackStarted()
+        assertNull(errors.errorFor("track", null))
+    }
 }

@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -141,6 +143,35 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     LaunchedEffect(reset) {reset?.let {snack.showSnackbar(it.message());settings.acknowledgePreferenceReset(it)}}
     var openedMixId by rememberSaveable { mutableStateOf<String?>(null) }
     val dailyMixes by home.discovery.recommendation.collectAsStateWithLifecycle()
+    var recommendationsLoaded by remember {
+        mutableStateOf(
+            dailyMixes.dailyMixes.isNotEmpty() ||
+                dailyMixes.tracks.isNotEmpty() ||
+                dailyMixes.forYouCollections.isNotEmpty()
+        )
+    }
+    var sawRecommendationsLoading by remember { mutableStateOf(dailyMixes.loading) }
+    LaunchedEffect(dailyMixes.loading, dailyMixes.error, dailyMixes.dailyMixes, dailyMixes.tracks, dailyMixes.forYouCollections) {
+        if (dailyMixes.loading) {
+            sawRecommendationsLoading = true
+        } else if (
+            dailyMixes.error == null && (
+                sawRecommendationsLoading ||
+                    dailyMixes.dailyMixes.isNotEmpty() ||
+                    dailyMixes.tracks.isNotEmpty() ||
+                    dailyMixes.forYouCollections.isNotEmpty()
+            )
+        ) {
+            recommendationsLoaded = true
+        }
+    }
+    LaunchedEffect(recommendationsLoaded, dailyMixes.loading, dailyMixes.error, dailyMixes.dailyMixes, openedMixId) {
+        if (recommendationsLoaded && !dailyMixes.loading && dailyMixes.error == null &&
+            openedMixId != null && dailyMixes.dailyMixes.none { it.id == openedMixId }
+        ) {
+            openedMixId = null
+        }
+    }
     val mixOpen=destination.page==AppPage.HOME && dailyMixes.dailyMixes.any {it.id==openedMixId}
     fun goBack() {
         val currentNavigation = decodeNavigation(encodedNavigation).migrateLegacyProfile()
@@ -182,23 +213,26 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     val darkImmersionRoute = artistRoute || soundProfileRoute
     val darkPlayerRoute = navigation.playerOpen &&
         (playerTab == 2 || playerCustomization.backgroundStyle.usesDarkBackdrop(dark))
-    if (!dark && (darkImmersionRoute || darkPlayerRoute)) {
-        val view = LocalView.current
-        DisposableEffect(view) {
-            val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<Activity>().firstOrNull()
-            val controller = activity?.let { WindowCompat.getInsetsController(it.window, view) }
-            val lightStatus = controller?.isAppearanceLightStatusBars
-            val lightNavigation = controller?.isAppearanceLightNavigationBars
-            controller?.isAppearanceLightStatusBars = false
-            controller?.isAppearanceLightNavigationBars = false
-            onDispose {
-                if (controller != null && lightStatus != null && lightNavigation != null) {
-                    controller.isAppearanceLightStatusBars = lightStatus
-                    controller.isAppearanceLightNavigationBars = lightNavigation
-                }
-            }
+    val statusBarEntries = remember { mutableStateMapOf<Any, Pair<String, Boolean>>() }
+    val reportStatusBar: (Any, String, Boolean) -> Unit = remember {
+        { owner, routeKey, isDark ->
+            val entry = routeKey to isDark
+            if (statusBarEntries[owner] != entry) statusBarEntries[owner] = entry
         }
+    }
+    val clearStatusBar: (Any) -> Unit = remember {
+        { owner -> statusBarEntries.remove(owner) }
+    }
+    val currentStatusBarKey = statusBarRouteKey(destination, openedMixId.takeIf { mixOpen })
+    val playlistDarkStatus = !navigation.playerOpen &&
+        statusBarEntries.values.any { (key, isDark) -> key == currentStatusBarKey && isDark }
+    val view = LocalView.current
+    LaunchedEffect(view, dark, darkImmersionRoute, darkPlayerRoute, playlistDarkStatus) {
+        val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull() ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.isAppearanceLightStatusBars = !dark && !darkImmersionRoute && !darkPlayerRoute && !playlistDarkStatus
+        controller.isAppearanceLightNavigationBars = !dark && !darkImmersionRoute && !darkPlayerRoute
     }
     MusicAppTheme(playback, appearance, dark || darkImmersionRoute, powerSave) {
         TopNotificationTimeout(snack)
@@ -216,14 +250,25 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                     val reducedMotion = LocalReduceMotion.current
                     val routes = navigation.showPlayer(false)
                     val routeTransition = remember { SeekableTransitionState(routes) }
+                    val routeSettle = remember(routeTransition) { mutableStateOf<Job?>(null) }
                     val pageMotion = rememberLiquidBackTransition(routes, musicAppBackTarget(routes),
                         enabled = !playerOverlay && !mixOpen && !(libraryRootOpen && librarySearchOpen),
-                        label = "app-page", state = routeTransition, onBack = ::goBack)
+                        label = "app-page", state = routeTransition, settleJob = routeSettle, onBack = ::goBack)
+                    val playerBackPreviewing = remember { mutableStateOf(false) }
                     val playerVisibility = rememberLiquidBackTransition(playerOverlay, false,
-                        enabled = playerTab == 0, label = "player-overlay", onBack = ::goBack)
+                        enabled = playerTab == 0, label = "player-overlay",
+                        previewing = playerBackPreviewing, onBack = ::goBack)
+                    LaunchedEffect(playerVisibility.isRunning, playerVisibility.currentState, playerVisibility.targetState) {
+                        if (!playerVisibility.isRunning && playerVisibility.currentState == playerVisibility.targetState) {
+                            playerBackPreviewing.value = false
+                        }
+                    }
 
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).hazeSource(haze))
+                    val animatedPalette = LocalAnimatedPalette.current
+                    val bgColor = MaterialTheme.colorScheme.background
+                    Box(Modifier.fillMaxSize().drawBehind { drawRect(animatedPalette?.background?.value ?: bgColor) })
                     val onOpenPlayer:()->Unit={navigate(navigation.showPlayer())}
+                    CompositionLocalProvider(LocalChromeContentVisible provides !playerOverlay) {
                     LiquidAppChrome(navigation.selectedTab,
                         showHeader = false,
                         settingsSelected=destination.page.isBrandedProfile,
@@ -238,7 +283,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         modifier=if(playerOverlay)Modifier.semantics { hideFromAccessibility() } else Modifier,
                         miniPlayer={
                             MiniPlayerHost(playback,library,settings,onOpenPlayer,
-                                onQueue={playerTab=1;onOpenPlayer()},playerVisibility=playerVisibility,sharedMotion=playerMotion)
+                                onQueue={playerTab=1;onOpenPlayer()},playerVisibility=playerVisibility,
+                                sharedMotion=playerMotion,playerBackPreviewing=playerBackPreviewing)
                         },
                     ) {
                         BrandedPageInteraction {
@@ -246,7 +292,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                 enabled = !playerOverlay && !linkImportOpen && !newPlaylist && !mixOpen &&
                                     navigation.current.page != AppPage.PROFILE_MONTHLY &&
                                     navigation.current.page != AppPage.ARTIST &&
-                                    !(libraryRootOpen && librarySearchOpen), onNavigate = ::navigate)
+                                    !(libraryRootOpen && librarySearchOpen),
+                                settleJob = routeSettle, onNavigate = ::navigate)
                             pageMotion.LiquidSwap(routes, pageModifier, direction = ::chromeNavigationDirection,
                                 contentKey = { it.current }, motion = ::chromeNavigationMotion) { pageNavigation ->
                                 val destination = pageNavigation.current
@@ -288,8 +335,18 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                             } else null)
                                     }
                                 }) {
-                                    CompositionLocalProvider(LocalLibraryGestureSurface provides
-                                        (destination.isLibrarySection || destination.page == AppPage.LIBRARY || destination.page == AppPage.COLLECTION)) {
+                                    val pageStatusBarKey = statusBarRouteKey(
+                                        destination,
+                                        openedMixId.takeIf { destination.page == AppPage.HOME && dailyMixes.dailyMixes.any { mix -> mix.id == openedMixId } },
+                                    )
+                                    val statusBarHost = remember(pageStatusBarKey) {
+                                        RouteStatusBarHost(pageStatusBarKey, reportStatusBar, clearStatusBar)
+                                    }
+                                    CompositionLocalProvider(
+                                        LocalLibraryGestureSurface provides
+                                            (destination.isLibrarySection || destination.page == AppPage.LIBRARY || destination.page == AppPage.COLLECTION),
+                                        LocalRouteStatusBar provides statusBarHost,
+                                    ) {
                                     screenStates.SaveableStateProvider(key) {
                                         when(destination.page) {
                                             AppPage.HOME -> HomeScreen(home, library, downloads, playback, onImport,
@@ -338,10 +395,14 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                                 if (destination.page == AppPage.LIBRARY && destination.filter.isBlank()) {
                                                     val playlists by library.playlists.collectAsStateWithLifecycle()
                                                     val covers by library.playlistCovers.collectAsStateWithLifecycle()
-                                                    val cards = remember(playlists, covers) {
+                                                    val summaries by library.playlistAvailabilitySummaries.collectAsStateWithLifecycle()
+                                                    val cards = remember(playlists, covers, summaries) {
                                                         playlists.map {
+                                                            val summary = summaries[it.playlist.id]
                                                             LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count,
-                                                                covers[it.playlist.id].orEmpty())
+                                                                covers[it.playlist.id].orEmpty(),
+                                                                unavailableCount = summary?.unavailableCount ?: 0,
+                                                                offlineCount = summary?.offlineCount ?: 0)
                                                         }
                                                     }
                                                     val searchTracks = if (librarySearchOpen) {
@@ -415,6 +476,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                             }
                         }
                     }
+                    }
                     val playerOrigin=TransformOrigin(.5f,.95f)
                     playerVisibility.AnimatedVisibility(visible = { it }, modifier = Modifier.fillMaxSize(),
                         enter = if (reducedMotion) EnterTransition.None else slideInVertically(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase)) { it / 8 } +
@@ -434,7 +496,9 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                             }.orEmpty(),
                             appearance.offline, retainWhileLoading = frostedPlayer,
                         )
-                        val expandedMotion=PlayerSharedMotion(playerMotion,this,playerVisibility.targetState)
+                        val expandedMotion = remember(playerMotion, this, playerVisibility.targetState) {
+                            PlayerSharedMotion(playerMotion, this, playerVisibility.targetState)
+                        }.takeUnless { playerBackPreviewing.value }
                         NeDotifyTheme(appearance,dark,null) {
                             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                                 awaitPointerEventScope { while (true) awaitPointerEvent() }
@@ -502,6 +566,18 @@ private fun MusicAppTheme(
     NeDotifyTheme(appearance, dark, artworkColor = artworkColor, powerSave = powerSave, content = content)
 }
 
+internal class RouteStatusBarHost(
+    val routeKey: String,
+    val report: (owner: Any, routeKey: String, isDark: Boolean) -> Unit,
+    val clear: (owner: Any) -> Unit,
+)
+
+internal val LocalRouteStatusBar = compositionLocalOf<RouteStatusBarHost?> { null }
+
+private fun statusBarRouteKey(destination: AppDestination, mixId: String? = null): String =
+    if (destination.page == AppPage.HOME && mixId != null) "${destination.page}:mix:$mixId"
+    else "${destination.page}:${destination.itemId}:${destination.filter}"
+
 private fun musicAppBackTarget(navigation: AppNavigationState): AppNavigationState =
     if (!navigation.playerOpen && navigation.current.page == AppPage.LIBRARY && navigation.current.filter.isNotBlank())
         navigation.openTabRoot(RootTab.LIBRARY) else navigation.back()
@@ -567,14 +643,14 @@ internal fun PlayerAtmosphere(
                     extraBlurPx = LocalGlassStyle.current.backgroundBlurPx,
                     playing = playing,
                 ),
-                backdropModifier = Modifier.hazeSource(backdrop),
+                backdropModifier = Modifier,
                 content = content,
             )
         } else {
             Box(Modifier.fillMaxSize()) {
                 LiquidBackdrop(
                     atmosphere,
-                    Modifier.fillMaxSize().hazeSource(backdrop),
+                    Modifier.fillMaxSize(),
                     enabled = enabled,
                     prominentArtwork = true,
                 )
@@ -586,7 +662,7 @@ internal fun PlayerAtmosphere(
 
 @Composable
 private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,settings:SettingsViewModel,onOpen:()->Unit,onQueue:()->Unit,
-    playerVisibility:Transition<Boolean>,sharedMotion:SharedTransitionScope) {
+    playerVisibility:Transition<Boolean>,sharedMotion:SharedTransitionScope,playerBackPreviewing:State<Boolean>) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val config by settings.miniPlayerConfig.collectAsStateWithLifecycle()
     var lastTrack by remember {mutableStateOf(now)}
@@ -595,19 +671,20 @@ private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,
     AnimatedVisibility(now.id.isNotBlank(),
         enter = if (reducedMotion) EnterTransition.None else
             expandVertically(tween(MINI_PLAYER_SHOW_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
-                fadeIn(tween(MINI_PLAYER_SHOW_FADE_MILLIS, easing = LiquidEase)) +
-                slideInVertically(tween(MINI_PLAYER_SHOW_MILLIS, easing = LiquidEase)) { it / 6 },
+                fadeIn(tween(MINI_PLAYER_SHOW_FADE_MILLIS, easing = LiquidEase)),
         exit = if (reducedMotion) ExitTransition.None else
             shrinkVertically(tween(MINI_PLAYER_HIDE_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
-                fadeOut(tween(MINI_PLAYER_HIDE_FADE_MILLIS)) +
-                slideOutVertically(tween(MINI_PLAYER_HIDE_MILLIS, easing = LiquidEase)) { it / 6 }) {
+                fadeOut(tween(MINI_PLAYER_HIDE_FADE_MILLIS, easing = LiquidEase))) {
         // The 6dp gap belongs to the animated height; LiquidAppChrome gets miniPlayerGap = 0.dp here.
         playerVisibility.AnimatedVisibility(visible = { !it },
             enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(PLAYER_CLOSE_MILLIS, easing = LiquidEase)),
             exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase))) {
             val miniVisibility = this
             Column {
-                CompositionLocalProvider(LocalPlayerSharedMotion provides PlayerSharedMotion(sharedMotion, miniVisibility, playerVisibility.targetState)) {
+                val miniMotion = remember(sharedMotion, miniVisibility, playerVisibility.targetState) {
+                    PlayerSharedMotion(sharedMotion, miniVisibility, playerVisibility.targetState)
+                }.takeUnless { playerBackPreviewing.value }
+                CompositionLocalProvider(LocalPlayerSharedMotion provides miniMotion) {
                     val shown = if (now.id.isBlank()) lastTrack else now
                     val active by remember(library, shown.id) {
                         library.trackIndex.map { it[shown.id] }.distinctUntilChanged()

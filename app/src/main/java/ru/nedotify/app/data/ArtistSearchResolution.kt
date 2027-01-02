@@ -19,7 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Verdict for a catalog artist's track availability and identity reliability
  * in search Best Result resolution.
  */
-internal enum class ArtistCatalogVerdict {
+enum class ArtistCatalogVerdict {
     /** Artist page exists and exposes playable tracks (and passed identity checks if fallback). */
     AVAILABLE,
     /** Artist page loaded cleanly but has zero playable tracks. */

@@ -1,5 +1,7 @@
 package ru.nedotify.app.downloads
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -20,6 +22,28 @@ import ru.nedotify.app.MainActivity
 import ru.nedotify.app.NeDotifyApp
 import ru.nedotify.app.R
 import ru.nedotify.app.data.SourceFailure
+import java.io.IOException
+
+internal const val MAX_EXPORT_RETRIES = 3
+
+internal fun shouldRetryAudioExport(
+    error: Throwable,
+    runAttemptCount: Int,
+    maxRetries: Int = MAX_EXPORT_RETRIES,
+): Boolean {
+    if (runAttemptCount >= maxRetries) return false
+    if (error is CancellationException) return false
+    if (isDiskFull(error)) return false
+    val chain = generateSequence(error) { it.cause }.take(12).toList()
+    if (chain.any {
+            it is FreeSpaceUnknownException ||
+                it is DeterministicAudioDefect ||
+                it is SourceFailure ||
+                it is SecurityException
+        }
+    ) return false
+    return chain.any { it is IOException }
+}
 
 @UnstableApi
 class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -33,6 +57,9 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
                     override val repository get() = real.repository
                 }
             }
+
+    private val progressNotificationId: Int
+        get() = (id.hashCode() and 0x3fffffff) + 50_000
 
     override suspend fun doWork(): Result {
         val trackId = inputData.getString("trackId") ?: return Result.failure()
@@ -72,21 +99,32 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
                     app.downloads.syncPendingExports()
                 }
                 app.downloads.exportSlot.withPermit {
+                    val foregroundSession = DownloadForegroundSession(
+                        startForeground = { label, _ -> setForeground(notification(label)) },
+                        notifyProgress = { _, _ -> Unit },
+                        cancelNotification = ::cancelProgressNotification,
+                    )
                     try {
-                        tryDownloadForeground { setForeground(notification(title)) }
+                        foregroundSession.ensureStarted(title)
                         setProgress(workDataOf("exporting" to true))
                         app.downloads.exportAudioFile(trackId, id)
                         finish("Аудиофайл сохранён в Music/NeDotify", success = true)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        val userMessage = when {
-                            isDiskFull(error) -> DISK_FULL_MESSAGE
-                            error is FreeSpaceUnknownException -> error.message?.takeIf(String::isNotBlank)?.take(240)
-                            error is SourceFailure -> error.message?.takeIf(String::isNotBlank)?.take(240)
-                            else -> null
+                        if (shouldRetryAudioExport(error, runAttemptCount)) {
+                            Result.retry()
+                        } else {
+                            val userMessage = when {
+                                isDiskFull(error) -> DISK_FULL_MESSAGE
+                                error is FreeSpaceUnknownException -> error.message?.takeIf(String::isNotBlank)?.take(240)
+                                error is SourceFailure -> error.message?.takeIf(String::isNotBlank)?.take(240)
+                                else -> null
+                            }
+                            finish(userMessage ?: "Не удалось сохранить аудиофайл", success = false)
                         }
-                        finish(userMessage ?: "Не удалось сохранить аудиофайл", success = false)
+                    } finally {
+                        foregroundSession.clear()
                     }
                 }
             }
@@ -104,14 +142,20 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
-    private fun notification(title: String): ForegroundInfo {
+    private fun cancelProgressNotification() {
+        runCatching {
+            applicationContext.getSystemService(NotificationManager::class.java)?.cancel(progressNotificationId)
+        }
+    }
+
+    private fun buildProgressNotification(title: String): Notification {
         val open = PendingIntent.getActivity(
             applicationContext,
             0,
             Intent(applicationContext, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notification = NotificationCompat.Builder(applicationContext, "music-audio-exports")
+        return NotificationCompat.Builder(applicationContext, "music-audio-exports")
             .setSmallIcon(R.drawable.ic_nedotify)
             .setContentTitle("Сохранение аудиофайла")
             .setContentText(title)
@@ -120,7 +164,8 @@ class ExportAudioWorker(context: Context, params: WorkerParameters) : CoroutineW
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
-        val notificationId = (id.hashCode() and 0x3fffffff) + 50_000
-        return ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
+
+    private fun notification(title: String): ForegroundInfo =
+        ForegroundInfo(progressNotificationId, buildProgressNotification(title), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 }

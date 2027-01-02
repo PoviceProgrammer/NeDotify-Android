@@ -147,7 +147,7 @@ class LibraryMigrationJvmTest {
     }
 
     @Test fun everyReleasedSchemaMigratesWithoutLosingLibraryData() {
-        for(version in 1..8) {
+        for(version in 1..10) {
             DriverManager.getConnection("jdbc:sqlite::memory:").use {db->
                 execute(db,"PRAGMA foreign_keys=ON")
                 createSchema(db,version)
@@ -170,10 +170,11 @@ class LibraryMigrationJvmTest {
                 if(version<=6)LibraryDatabase.MIGRATION_6_7.migrate(adapter)
                 if(version<=7)LibraryDatabase.MIGRATION_7_8.migrate(adapter)
                 if(version<=8)LibraryDatabase.MIGRATION_8_9.migrate(adapter)
-                LibraryDatabase.MIGRATION_9_10.migrate(adapter)
+                if(version<=9)LibraryDatabase.MIGRATION_9_10.migrate(adapter)
+                LibraryDatabase.MIGRATION_10_11.migrate(adapter)
                 DriverManager.getConnection("jdbc:sqlite::memory:").use {fresh->
-                    createSchema(fresh,10)
-                    assertEquals("schema v$version → v10",signature(fresh),signature(db))
+                    createSchema(fresh,11)
+                    assertEquals("schema v$version → v11",signature(fresh),signature(db))
                 }
                 assertEquals(listOf(listOf("content://retained","1","0","0","0")),
                     query(db,"SELECT localUri,favorite,importedPlayCount,importedLastPlayed,importedDownloaded FROM tracks"))
@@ -182,6 +183,9 @@ class LibraryMigrationJvmTest {
                 assertEquals("the playlist entry of the track survives","playlist",
                     query(db,"SELECT playlistId FROM playlist_tracks").single().single())
                 assertEquals("0",query(db,"SELECT savedByUser FROM playlist_tracks").single().single())
+                assertNull(query(db,"SELECT availability FROM playlist_tracks").single().single())
+                execute(db,"INSERT INTO track_availability VALUES('track','available','',123)")
+                assertEquals("available",query(db,"SELECT status FROM track_availability WHERE trackId='track'").single().single())
                 if(version>=2)assertEquals("the offline download of the track survives","complete",
                     query(db,"SELECT state FROM offline_downloads").single().single())
                 if(version>=3)assertEquals("the smart playlist survives","Мой выбор",
@@ -210,7 +214,7 @@ class LibraryMigrationJvmTest {
      */
     @Test fun theExportedSchemaDescribesTheEntitiesOfTheModule() {
         val entities=entityColumns(source("ru/nedotify/app/data/Models.kt"))
-        val exported=schema(9).getJSONArray("entities")
+        val exported=schema(11).getJSONArray("entities")
         val tables=mutableSetOf<String>()
         for(index in 0 until exported.length()) {
             val entity=exported.getJSONObject(index)

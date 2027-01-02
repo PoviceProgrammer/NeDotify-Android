@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -293,6 +294,15 @@ internal fun playlistLinkHelp(platform: PlaylistPlatform): String = when (platfo
 private fun PlaylistPreviewStep(preview: ParsedPlaylistPreview, error: String?, model: ConnectionsViewModel, close: (() -> Unit)?) {
     val options by model.transferOptions.collectAsStateWithLifecycle()
     val playlists by model.transferPlaylists.collectAsStateWithLifecycle()
+    val linkState by model.playlistLink.collectAsStateWithLifecycle()
+    val availabilityMap = linkState.previewAvailability
+    var showTracks by rememberSaveable(preview.provider, preview.title, preview.tracks.size) { mutableStateOf(false) }
+    val unavailableCount = remember(preview.tracks, availabilityMap) {
+        preview.tracks.count { (availabilityMap[it.key] ?: it.availability) == TrackAvailability.UNAVAILABLE }
+    }
+    val availableCount = remember(preview.tracks, availabilityMap) {
+        preview.tracks.count { (availabilityMap[it.key] ?: it.availability) == TrackAvailability.AVAILABLE }
+    }
     val cover = preview.coverUrl.ifBlank { preview.tracks.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty() }
     val service = PlaylistPlatform.entries.firstOrNull { preview.provider.startsWith(it.name.lowercase()) }?.label
         ?: preview.provider
@@ -303,9 +313,65 @@ private fun PlaylistPreviewStep(preview: ParsedPlaylistPreview, error: String?, 
                 Text(preview.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (preview.author.isNotBlank()) TransferNote(preview.author)
                 TransferNote("$service · ${trackCountLabel(preview.tracks.size)}")
+                if (unavailableCount > 0 || availableCount > 0) {
+                    val statusSummary = buildList {
+                        if (availableCount > 0) add("доступно $availableCount")
+                        if (unavailableCount > 0) add("недоступно $unavailableCount")
+                    }.joinToString(" · ")
+                    Text(
+                        statusSummary.replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (unavailableCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         preview.warning?.let { TransferNote(it) }
+        if (preview.tracks.isNotEmpty()) {
+            BrandedTextButton({ showTracks = !showTracks }) {
+                Text(if (showTracks) "Скрыть треки" else "Показать треки")
+                AnimatedIcon(
+                    if (showTracks) AppIcons.ArrowUp else AppIcons.ArrowDown,
+                    null,
+                    Modifier.padding(start = 4.dp).size(16.dp),
+                )
+            }
+            LiquidReveal(showTracks) {
+                val previewRows = remember(preview.tracks) { preview.tracks.take(100) }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(previewRows, key = { it.key }) { item ->
+                        val status = availabilityMap[item.key] ?: item.availability
+                        val unavailable = status == TrackAvailability.UNAVAILABLE
+                        val badge = when (status) {
+                            TrackAvailability.AVAILABLE -> "Доступен"
+                            TrackAvailability.UNAVAILABLE -> "Недоступен"
+                            TrackAvailability.PENDING -> "Проверяется"
+                            else -> null
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().alpha(if (unavailable) 0.56f else 1f).padding(vertical = 4.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                                if (item.artist.isNotBlank()) {
+                                    Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            badge?.let { label ->
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("Куда перенести музыку?", style = MaterialTheme.typography.titleSmall)
         val shape = RoundedCornerShape(10.dp)

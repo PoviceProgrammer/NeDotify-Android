@@ -204,6 +204,9 @@ class PlaybackConnection(private val app:NeDotifyApp) {
             // A refusal of the previous track must not follow the user.
             playerErrors.onTrackChanged(id)
         }
+        if (player.playerError == null && (player.isPlaying || (player.playbackState == Player.STATE_READY && player.playWhenReady))) {
+            playerErrors.onPlaybackStarted()
+        }
         _positionMs.value=player.currentPosition.coerceAtLeast(0)
         val mediaError=player.playerError?.let {playbackFailureMessage(it)}
         val speed=player.playbackParameters.speed.takeIf {it.isFinite() && it>0f}?:1f
@@ -280,16 +283,45 @@ class PlaybackConnection(private val app:NeDotifyApp) {
         }
     }
     fun playCollection(tracks:List<Track>,shuffled:Boolean=false) {
-        val queue = if (shuffled) tracks.shuffled() else tracks
-        val start = queue.firstOrNull() ?: return
-        commands.run(PlaybackCommand.SELECT) { playSelected(start, queue, ordered = true) }
+        if (tracks.isEmpty()) return
+        val startGeneration = playbackStartIntent.generation
+        playRequests.submit(
+            load = {
+                app.awaitUiBootstrap()
+                val available = repository.filterAvailableTracks(tracks)
+                if (available.isEmpty()) {
+                    val offline = repository.preferences.appearance.first().offline
+                    throw SourceFailure(if (offline) "Нет доступных офлайн-треков" else "Нет доступных треков")
+                }
+                val queue = if (shuffled) available.shuffled() else available
+                val start = queue.first()
+                preparePlayback(start, queue, startGeneration, ordered = true).copy(openYouTubeOnFailure = false)
+            },
+            onReady = ::startPrepared,
+            onFailure = { error ->
+                app.uiEvents.postMessage(error.message ?: "Не удалось начать воспроизведение")
+            },
+        )
     }
     private suspend fun preparePlayback(
         track:Track,queue:List<Track>,startGeneration:Long,ordered:Boolean=false,verifyBeforeSave:Boolean=false,
         searchSelectedAt: Long? = null,
     ):PreparedPlayback {
         app.awaitUiBootstrap()
-        val requested = playbackQueue(track, queue)
+        val offline = repository.preferences.appearance.first().offline
+        val raw = playbackQueue(track, queue)
+        val completedIds = repository.intactCompletedDownloadIds(raw.map(Track::id))
+        val requested = raw.filter { candidate ->
+            if (candidate.id == track.id) true
+            else if (candidate.id in completedIds) true
+            else if (candidate.source == "local") {
+                candidate.localUri.isNotBlank() && !repository.availability.isKnownUnavailable(candidate.id)
+            } else if (offline) {
+                candidate.localUri.isNotBlank() && !repository.availability.isKnownUnavailable(candidate.id)
+            } else {
+                !repository.availability.isKnownUnavailable(candidate.id)
+            }
+        }
         val fromSearch = searchSelectedAt != null
         val eligible = if (fromSearch) {
             requested.filter { searchLocalYandexAvailable(app, it) }.also {

@@ -2,6 +2,7 @@ package ru.nedotify.app.data
 
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.StringReader
 import java.security.MessageDigest
@@ -35,6 +36,18 @@ object YandexDownloadInfo {
         return url
     }
     fun select(rows:List<JSONObject>):YandexDownloadVariant = fullVariants(rows).first()
+
+    internal suspend fun fetchDownloadInfoXml(http: ProviderHttp, url: String): String {
+        val initial = trustedUrl(url)
+        val request = Request.Builder().url(initial).build()
+        return http.textWithValidatedRedirects(
+            request = request,
+            maxBytes = 64 * 1024,
+            maxRedirects = 4,
+        ) { next ->
+            trustedUrl(next.toString())
+        }
+    }
 
     internal fun matchesTrackDuration(expectedMs: Long, actualMs: Long?): Boolean =
         matchesRecordingDuration(expectedMs, actualMs)

@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -21,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.DailyListening
 import ru.nedotify.app.data.ReportPeriod
+import ru.nedotify.app.ui.tokens.DesignTokens
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -85,9 +90,15 @@ internal fun ListeningChart(daily:List<DailyListening>,modifier:Modifier=Modifie
     val description=days.joinToString("; ") {"${format.format(it.date)}: ${listeningTime(it.listenedMs)}"}
     val max=days.maxOf {it.listenedMs}.coerceAtLeast(1L)
     val reduced = LocalReduceMotion.current
-    val reveal = remember(days.first().date, days.last().date) { Animatable(0f) }
+    var animatedOnce by rememberSaveable { mutableStateOf(false) }
+    val reveal = remember(days.first().date, days.last().date) { Animatable(if (animatedOnce || reduced) 1f else 0f) }
     LaunchedEffect(reveal, reduced) {
-        if (reduced) reveal.snapTo(1f) else reveal.animateTo(1f, tween(460, easing = LiquidEase))
+        if (reduced || animatedOnce) {
+            reveal.snapTo(1f)
+        } else {
+            reveal.animateTo(1f, tween(DesignTokens.MotionBranded.palette, easing = LiquidEase))
+        }
+        animatedOnce = true
     }
     Column(modifier.fillMaxWidth()) {
         if (showLabel) Text(if(daily.size>maxDays)"Последние $maxDays дней" else "По дням",style=MaterialTheme.typography.labelMedium)

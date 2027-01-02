@@ -83,6 +83,44 @@ internal suspend fun publishAudioExportAtomically(
     }
 }
 
+internal suspend fun reapExportJournalEntries(
+    entries: Map<String, Any?>,
+    isFinished: suspend (UUID) -> Boolean,
+    isPending: (String) -> Boolean?,
+    deleteUri: (String) -> Int,
+    deleteTempFiles: (UUID) -> Unit,
+    removeJournalKey: (String) -> Unit,
+) {
+    for ((key, value) in entries) {
+        try {
+            if (key.startsWith(TRACK_PUBLICATION_PREFIX) || key.startsWith(PENDING_EXPORT_PREFIX)) continue
+            val entry = value as? String ?: continue
+            val separator = entry.indexOf('|')
+            if (separator <= 0) continue
+            val operationId = runCatching { UUID.fromString(entry.substring(0, separator)) }.getOrNull() ?: continue
+            if (!isFinished(operationId)) continue
+            val uriText = entry.substring(separator + 1)
+            val confirmedRemoved = if (uriText.isBlank()) {
+                true
+            } else {
+                when (isPending(uriText)) {
+                    null, false -> true
+                    true -> deleteUri(uriText) > 0 || isPending(uriText) == null
+                }
+            }
+            deleteTempFiles(operationId)
+            if (confirmedRemoved) {
+                removeJournalKey(key)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Preserve the journal entry across transient ContentResolver or IO failures
+            // so a subsequent reap pass can clean up an orphaned IS_PENDING MediaStore row.
+        }
+    }
+}
+
 @UnstableApi
 internal class AudioFileExporter(private val context: Context) {
     private val journal get() = context.getSharedPreferences("audio-export-publications", Context.MODE_PRIVATE)
@@ -108,24 +146,17 @@ internal class AudioFileExporter(private val context: Context) {
 
     suspend fun reapPublications(isFinished: suspend (UUID) -> Boolean) {
         val exportDir = File(context.cacheDir, AUDIO_EXPORTS_CACHE_DIR)
-        for ((key, value) in journal.all) {
-            try {
-                if (key.startsWith(TRACK_PUBLICATION_PREFIX) || key.startsWith(PENDING_EXPORT_PREFIX)) continue
-                val entry = value as? String ?: continue
-                val operationId = runCatching { UUID.fromString(entry.substringBefore('|')) }.getOrNull() ?: continue
-                if (isFinished(operationId)) {
-                    val uri = entry.substringAfter('|').toUri()
-                    if (pending(uri) == true) context.contentResolver.delete(uri, null, null)
-                    File(exportDir, "audio-export-$operationId.m4a").delete()
-                    File(context.cacheDir, "audio-export-$operationId.m4a").delete()
-                    journal.edit { remove(key) }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                journal.edit { remove(key) }
-            }
-        }
+        reapExportJournalEntries(
+            entries = journal.all,
+            isFinished = isFinished,
+            isPending = { uriText -> pending(uriText.toUri()) },
+            deleteUri = { uriText -> context.contentResolver.delete(uriText.toUri(), null, null) },
+            deleteTempFiles = { operationId ->
+                File(exportDir, "audio-export-$operationId.m4a").delete()
+                File(context.cacheDir, "audio-export-$operationId.m4a").delete()
+            },
+            removeJournalKey = { key -> journal.edit(commit = true) { remove(key) } },
+        )
         for (dir in listOf(exportDir, context.cacheDir)) {
             for (file in dir.listFiles().orEmpty()) {
                 val name = file.name

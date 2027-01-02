@@ -22,10 +22,10 @@ internal object DownloadAndPlaybackPolicy {
     }
 
     private val routes: Map<String, SourceRoute> = mapOf(
-        "spotify" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud")),
-        "deezer" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud")),
-        "itunes" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud")),
-        "musicbrainz" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud")),
+        "spotify" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud", "lmusic")),
+        "deezer" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud", "lmusic")),
+        "itunes" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud", "lmusic")),
+        "musicbrainz" to SourceRoute(directSource = null, fallbackSources = listOf("youtube", "soundcloud", "lmusic")),
         "yandex" to SourceRoute(directSource = "yandex", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
         "yandex-public" to SourceRoute(directSource = "yandex", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
         "vk" to SourceRoute(directSource = "vk", fallbackSources = listOf("soundcloud", "youtube", "lmusic")),
@@ -42,6 +42,9 @@ internal object DownloadAndPlaybackPolicy {
         source == "yandex-public" -> "yandex"
         else -> source
     }
+
+    fun isKnownSource(source: String, sourceId: String = ""): Boolean =
+        canonicalSource(source, sourceId) in routes
 
     /** Returns the unified source chain for [source] under [scenario]. */
     fun route(

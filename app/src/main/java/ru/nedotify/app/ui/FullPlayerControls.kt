@@ -3,17 +3,12 @@ package ru.nedotify.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -28,18 +23,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -53,6 +50,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.nedotify.app.data.PlayerPlayButtonShape
 import ru.nedotify.app.ui.style.BrandedMotion
+import ru.nedotify.app.ui.style.controls.BrandedSpinner
 import ru.nedotify.app.ui.style.rememberBrandedIndication
 
 @Composable
@@ -141,7 +139,9 @@ internal fun PlayerPlayToggle(
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
-    val ink = frost?.ink ?: palette.onSurface
+    val paletteOnSurface = palette.onSurface
+    val palettePrimary = palette.primary
+    val paletteOnPrimary = palette.onPrimary
     val pauseState = playing || (buffering && playWhenReady)
 
     val targetCorner = when (shape) {
@@ -149,42 +149,59 @@ internal fun PlayerPlayToggle(
         PlayerPlayButtonShape.SQUARE -> if (compact || size < 58.dp) 16.dp else 20.dp
         PlayerPlayButtonShape.CLEAN -> size / 2f
     }
-    val targetContainerColor = when (shape) {
-        PlayerPlayButtonShape.CLEAN -> Color.Transparent
-        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (hasTrack) {
-            frost?.ink ?: palette.primary
-        } else {
-            ink.copy(alpha = 0.14f)
-        }
-    }
-    val targetGlyphTint = when (shape) {
-        PlayerPlayButtonShape.CLEAN -> ink.copy(alpha = if (hasTrack) 1f else .38f)
-        PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (!hasTrack) {
-            ink.copy(alpha = .38f)
-        } else if (frost != null) {
-            val preferred = if (targetContainerColor.luminance() > 0.5f) Color(0xFF14151A) else Color(0xFFFFFDF7)
-            contrastInk(targetContainerColor, preferred)
-        } else {
-            palette.onPrimary
-        }
-    }
     val targetGlyphSize = when (shape) {
         PlayerPlayButtonShape.CLEAN -> if (compact || size < 58.dp) 35.dp else 43.dp
         PlayerPlayButtonShape.CIRCLE, PlayerPlayButtonShape.SQUARE -> if (compact || size < 58.dp) 26.dp else 30.dp
     }
 
-    val morphSpringDp = if (reduced) snap<Dp>() else spring(dampingRatio = 0.72f, stiffness = 360f)
-    val morphColorSpec = if (reduced) snap<Color>() else tween(260, easing = LiquidEase)
+    val morphSpringDp = if (reduced) snap<Dp>() else BrandedMotion.damped()
+    val morphFractionSpec = BrandedMotion.screen<Float>(reduced)
 
     val cornerRadius by animateDpAsState(targetCorner, morphSpringDp, label = "play-button-corner")
-    val containerColor by animateColorAsState(targetContainerColor, morphColorSpec, label = "play-button-bg")
-    val glyphTint by animateColorAsState(targetGlyphTint, morphColorSpec, label = "play-button-tint")
+    val cleanFraction = animateFloatAsState(
+        if (shape == PlayerPlayButtonShape.CLEAN) 1f else 0f,
+        morphFractionSpec,
+        label = "play-button-clean",
+    )
+    val enabledFraction = animateFloatAsState(
+        if (hasTrack) 1f else 0f,
+        morphFractionSpec,
+        label = "play-button-enabled",
+    )
     val glyphSize by animateDpAsState(targetGlyphSize, morphSpringDp, label = "play-button-glyph-size")
     val ringSize by animateDpAsState(
         if (shape == PlayerPlayButtonShape.CLEAN) 48.dp else 38.dp,
         morphSpringDp,
         label = "play-button-ring-size",
     )
+
+    // Read animated frost colors strictly inside draw phase (zero recomposition on track change).
+    val containerColorProvider = remember(frost, paletteOnSurface, palettePrimary, cleanFraction, enabledFraction) {
+        {
+            val ink = frost?.inkState?.value ?: paletteOnSurface
+            val activeBg = frost?.inkState?.value ?: palettePrimary
+            val solidBg = lerp(ink.copy(alpha = 0.14f), activeBg, enabledFraction.value.coerceIn(0f, 1f))
+            solidBg.copy(alpha = solidBg.alpha * (1f - cleanFraction.value.coerceIn(0f, 1f)))
+        }
+    }
+    val glyphTintProvider = remember(frost, paletteOnSurface, paletteOnPrimary, cleanFraction, enabledFraction) {
+        {
+            val ink = frost?.inkState?.value ?: paletteOnSurface
+            val disabledInk = ink.copy(alpha = .38f)
+            val enabledT = enabledFraction.value.coerceIn(0f, 1f)
+            val cleanT = cleanFraction.value.coerceIn(0f, 1f)
+            val cleanTint = lerp(disabledInk, ink, enabledT)
+            val activeFilledTint = if (frost != null) {
+                val bg = frost.inkState.value
+                val preferred = if (bg.luminance() > 0.5f) Color(0xFF14151A) else Color(0xFFFFFDF7)
+                contrastInk(bg, preferred)
+            } else {
+                paletteOnPrimary
+            }
+            val filledTint = lerp(disabledInk, activeFilledTint, enabledT)
+            lerp(filledTint, cleanTint, cleanT)
+        }
+    }
 
     val playInteraction = remember { MutableInteractionSource() }
     val animatedShape = RoundedCornerShape(cornerRadius)
@@ -207,7 +224,7 @@ internal fun PlayerPlayToggle(
         modifier
             .size(size)
             .clip(animatedShape)
-            .background(containerColor)
+            .drawBehind { drawRect(containerColorProvider()) }
             .semantics {
                 contentDescription = toggleLabel(playing, buffering, playWhenReady)
                 if (buffering) stateDescription = "Буферизация"
@@ -219,7 +236,7 @@ internal fun PlayerPlayToggle(
         MorphingPlayPauseGlyph(
             pause = pauseState,
             buffering = buffering,
-            tint = glyphTint,
+            tintProvider = glyphTintProvider,
             size = glyphSize,
             ring = ringSize,
         )
@@ -238,13 +255,27 @@ internal fun MorphingPlayPauseGlyph(
     size: Dp,
     ring: Dp,
 ) {
+    MorphingPlayPauseGlyph(
+        pause = pause,
+        buffering = buffering,
+        tintProvider = { tint },
+        size = size,
+        ring = ring,
+    )
+}
+
+@Composable
+internal fun MorphingPlayPauseGlyph(
+    pause: Boolean,
+    buffering: Boolean,
+    tintProvider: () -> Color,
+    size: Dp,
+    ring: Dp,
+) {
     val reduced = LocalReduceMotion.current
     val morph = animateFloatAsState(
         targetValue = if (pause) 1f else 0f,
-        animationSpec = if (reduced) snap() else spring(
-            dampingRatio = 0.72f,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = if (reduced) snap() else BrandedMotion.runner(),
         label = "play-pause-morph",
     )
     val leftPath = remember { Path() }
@@ -254,10 +285,10 @@ internal fun MorphingPlayPauseGlyph(
         Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
             AnimatedVisibility(
                 visible = buffering,
-                enter = if (reduced) EnterTransition.None else fadeIn(tween(160)),
-                exit = if (reduced) ExitTransition.None else fadeOut(tween(130)),
+                enter = if (reduced) EnterTransition.None else fadeIn(BrandedMotion.menu(false)),
+                exit = if (reduced) ExitTransition.None else fadeOut(BrandedMotion.menu(false)),
             ) {
-                CircularProgressIndicator(Modifier.size(ring), color = tint, strokeWidth = 1.6.dp)
+                BufferingRing(ring = ring, tintProvider = tintProvider)
             }
         }
         Canvas(Modifier.size(size)) {
@@ -265,6 +296,7 @@ internal fun MorphingPlayPauseGlyph(
             val h = this.size.height
             if (w <= 0f || h <= 0f) return@Canvas
             val t = morph.value.coerceIn(0f, 1f)
+            val tint = tintProvider()
 
             fun lerpF(a: Float, b: Float): Float = a + (b - a) * t
 
@@ -291,6 +323,11 @@ internal fun MorphingPlayPauseGlyph(
 }
 
 @Composable
+private fun BufferingRing(ring: Dp, tintProvider: () -> Color) {
+    BrandedSpinner(size = ring, color = tintProvider(), strokeWidth = 1.6.dp)
+}
+
+@Composable
 internal fun PlayerActionIcon(
     label: String,
     icon: ImageVector,
@@ -309,13 +346,16 @@ internal fun PlayerActionIcon(
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
-    val ink = frost?.ink ?: palette.onSurface
-    val targetTint = when {
-        !enabled -> ink.copy(alpha = .38f)
-        active -> frost?.active ?: palette.primary
-        else -> ink
-    }
-    val tint by animateColorAsState(targetTint, BrandedMotion.state(reduced), label = "player-action-tint")
+    val activeFraction = animateFloatAsState(
+        if (enabled && active) 1f else 0f,
+        BrandedMotion.state(reduced),
+        label = "player-action-active",
+    )
+    val enabledAlpha = animateFloatAsState(
+        if (enabled) 1f else .38f,
+        BrandedMotion.state(reduced),
+        label = "player-action-alpha",
+    )
     val interaction = remember { MutableInteractionSource() }
     val clickAction: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -337,6 +377,36 @@ internal fun PlayerActionIcon(
             .then(clickMod),
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedIcon(icon, null, iconModifier.size(iconSize), tint, stateKey = iconState, enabled = enabled)
+        FrostActionGlyph(
+            icon = icon,
+            modifier = iconModifier.size(iconSize),
+            frost = frost,
+            fallbackInk = palette.onSurface,
+            fallbackActive = palette.primary,
+            activeFraction = activeFraction,
+            enabledAlpha = enabledAlpha,
+            iconState = iconState,
+            enabled = enabled,
+        )
     }
+}
+
+@Composable
+private fun FrostActionGlyph(
+    icon: ImageVector,
+    modifier: Modifier,
+    frost: PlayerFrostColors?,
+    fallbackInk: Color,
+    fallbackActive: Color,
+    activeFraction: State<Float>,
+    enabledAlpha: State<Float>,
+    iconState: Any?,
+    enabled: Boolean,
+) {
+    val ink = frost?.inkState?.value ?: fallbackInk
+    val activeColor = frost?.activeState?.value ?: fallbackActive
+    val tint = lerp(ink, activeColor, activeFraction.value.coerceIn(0f, 1f)).let {
+        it.copy(alpha = it.alpha * enabledAlpha.value.coerceIn(0f, 1f))
+    }
+    AnimatedIcon(icon, null, modifier, tint, stateKey = iconState, enabled = enabled)
 }

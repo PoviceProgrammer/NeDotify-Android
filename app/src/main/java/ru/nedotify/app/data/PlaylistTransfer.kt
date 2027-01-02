@@ -6,16 +6,23 @@ import java.io.File
 internal fun playlistTransferResultJournal(context: Context): CatalogImportJournal =
     FileCatalogImportJournal(File(context.filesDir, "playlist-transfer-result.json"))
 
-internal suspend fun LibraryDao.commitTransferredTrack(request: CatalogImportCheckpoint, track: Track) {
+internal suspend fun LibraryDao.commitTransferredTrack(
+    request: CatalogImportCheckpoint,
+    track: Track,
+    availability: String? = null,
+) {
     val options = request.options
     val destination = request.destinationPlaylistId
     val playlist = Playlist(request.playlistId, request.title, request.createdAt)
     when {
-        options == null -> importPlaylist(playlist, listOf(track))
+        options == null -> {
+            importPlaylist(playlist, listOf(track))
+            if (availability != null) setPlaylistTrackAvailability(playlist.id, track.id, availability)
+        }
         destination == null -> addTransferredFavorite(
             if (options.preserveOrder) track.copy(addedAt = request.createdAt - request.next) else track,
         )
-        else -> appendTransferredTrack(destination, track, playlist.takeIf { options.target == PlaylistTransferTarget.NewPlaylist })
+        else -> appendTransferredTrack(destination, track, playlist.takeIf { options.target == PlaylistTransferTarget.NewPlaylist }, availability)
     }
 }
 

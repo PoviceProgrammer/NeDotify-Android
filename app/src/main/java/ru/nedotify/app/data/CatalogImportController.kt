@@ -269,6 +269,7 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
         currentCoroutineContext().ensureActive();null
     } catch(error:CancellationException) {throw error}
     catch(error:CatalogImportBlocked) {throw error}
+    catch(_:ProviderRequestRejectedFailure) {null}
     catch(error:SourceFailure) {if(error.httpCode in setOf(401,403,429))throw error;null}
     catch(_:Exception) {null}
 
@@ -295,16 +296,42 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                         soundCloud = repository.soundCloud::search,
                         lmusic = { q -> repository.searchExtra("lmusic", q) },
                     )
-                    when (route.directSource) {
-                        "yandex" -> repository.prepareYandexCatalogTrack(item)
-                        "youtube", "soundcloud" -> item.directPlaylistTrack()
-                        "vk" -> repository.vk.playableOrNull(item) ?: CatalogMatcher.resolve(
-                            item,
-                            searchers,
-                        ) { repository.probePlaylistTrack(it) }
-                        else -> CatalogMatcher.resolve(item, searchers) { repository.probePlaylistTrack(it) }
+                    val resolved = try {
+                        when (route.directSource) {
+                            "yandex" -> repository.prepareYandexCatalogTrack(item)
+                            "youtube", "soundcloud" -> item.directPlaylistTrack()
+                            "vk" -> repository.vk.playableOrNull(item) ?: CatalogMatcher.resolve(
+                                item,
+                                searchers,
+                            ) { repository.probePlaylistTrack(it) }
+                            else -> CatalogMatcher.resolve(item, searchers) { repository.probePlaylistTrack(it) }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: CatalogImportBlocked) {
+                        throw error
+                    } catch (error: Exception) {
+                        val availabilityKey = catalogAvailabilityTrackId(item)
+                        if (availabilityKey != null &&
+                            classifyAvailabilityFailure(error, offline = false) == TrackAvailability.UNAVAILABLE
+                        ) {
+                            repository.availability.recordPlaybackOutcome(
+                                availabilityKey,
+                                TrackAvailability.UNAVAILABLE,
+                                "Не найден при переносе",
+                            )
+                        }
+                        throw error
                     }
-                },commit={request,track->repository.dao.commitTransferredTrack(request,track)},
+                    if (route.directSource != "youtube" && route.directSource != "soundcloud") {
+                        repository.availability.recordPlaybackOutcome(resolved.id, TrackAvailability.AVAILABLE)
+                    }
+                    resolved
+                },commit={request,track->
+                    val status = repository.availability.currentStatus(track.id)?.status
+                        ?.takeIf { it == TrackAvailability.AVAILABLE || it == TrackAvailability.UNAVAILABLE }?.wire
+                    repository.dao.commitTransferredTrack(request, track, status)
+                },
                 blocker={provider->
                     if(repository.preferences.appearance.first().offline)"Включён офлайн-режим. Импорт приостановлен"
                     else if(provider=="yandex" && !repository.providers.status.value.yandexConnected)"Подключите Яндекс Музыку в настройках. Импорт приостановлен"
@@ -313,6 +340,12 @@ class CatalogImportController internal constructor(private val scope:CoroutineSc
                 resultJournal=playlistTransferResultJournal(repository.context))
         }
     }
+}
+
+internal fun catalogAvailabilityTrackId(item: CatalogTrack): String? {
+    val canonical = DownloadAndPlaybackPolicy.canonicalSource(item.provider, item.id)
+    if (canonical !in setOf("youtube", "soundcloud", "yandex", "vk")) return null
+    return if (item.provider == "yandex-public") "yandex:${item.id}" else item.key
 }
 
 internal fun CatalogTrack.directPlaylistTrack(): Track {

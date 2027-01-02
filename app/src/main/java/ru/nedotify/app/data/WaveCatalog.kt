@@ -3,12 +3,10 @@ package ru.nedotify.app.data
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
-import ru.nedotify.app.downloads.retryAfterTime
 
 internal data class WaveCatalogTrack(val track: Track, val affinity: Double, val mbid: String? = null,
     val isrc: String? = null, val origin: String = track.source, val anchor: String? = null, val indirect: Boolean = false)
@@ -36,8 +34,7 @@ internal class WaveCatalog(
     private val artistIds = HashMap<String, String?>()
     private val moodTags = WaveTagRotation()
     private val playlistOffsets = mutableMapOf<String, Int>()
-    private val brainz = Mutex()
-    private val brainzNext = mutableMapOf<String, Long>()
+    private val artistIdsLock = Mutex()
     private val numericId = Regex("[1-9][0-9]{0,19}")
     private val mbidPattern = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
     private val isrcPattern = Regex("[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
@@ -52,9 +49,13 @@ internal class WaveCatalog(
     suspend fun listenBrainz(artist: String, secondHop: Boolean = false): List<WaveCatalogTrack> {
         val cleaned = cleanArtistName(artist)
         if (cleaned.isBlank()) return emptyList()
-        val seedId = brainz.withLock {
-            val name = catalogArtistKey(cleaned)
-            if (artistIds.containsKey(name)) return@withLock artistIds[name]
+        val name = catalogArtistKey(cleaned)
+        val cachedSeed = artistIdsLock.withLock {
+            if (artistIds.containsKey(name)) true to artistIds[name] else false to null
+        }
+        val seedId = if (cachedSeed.first) {
+            cachedSeed.second
+        } else {
             val literal = cleaned.replace("\\", "\\\\").replace("\"", "\\\"")
             val result = brainzGet("https://musicbrainz.org/ws/2/artist/", mapOf(
                 "query" to "artist:\"$literal\" OR alias:\"$literal\"", "fmt" to "json", "limit" to "30",
@@ -72,17 +73,19 @@ internal class WaveCatalog(
                 compareByDescending<Triple<String, Boolean, Int>> { it.second }
                     .thenByDescending { it.third },
             ).firstOrNull()?.first
-            if (artistIds.size >= 100) artistIds.clear()
-            artistIds[name] = id
+            artistIdsLock.withLock {
+                if (artistIds.size >= 100) artistIds.clear()
+                artistIds[name] = id
+            }
             id
         } ?: return emptyList()
 
-        suspend fun radio(id: String): List<JSONObject> = brainz.withLock {
+        suspend fun radio(id: String): List<JSONObject> {
             val row = brainzGet("https://api.listenbrainz.org/1/lb-radio/artist/$id", mapOf(
                 "mode" to "easy", "max_similar_artists" to "6", "max_recordings_per_artist" to "4",
                 "pop_begin" to "0", "pop_end" to "100",
             ))
-            row.keys().asSequence().flatMap { row.optJSONArray(it)?.objects().orEmpty().asSequence() }
+            return row.keys().asSequence().flatMap { row.optJSONArray(it)?.objects().orEmpty().asSequence() }
                 .filter { it.optText("similar_artist_mbid") != id }.toList()
         }
         val firstHop = radio(seedId)
@@ -93,11 +96,9 @@ internal class WaveCatalog(
         } else firstHop
         val ids = records.map { it.optText("recording_mbid") }.filter(mbidPattern::matches).distinct().take(24)
         if (ids.isEmpty()) return emptyList()
-        val metadata = brainz.withLock {
-            brainzGet("https://api.listenbrainz.org/1/metadata/recording/", mapOf(
-                "recording_mbids" to ids.joinToString(","), "inc" to "artist",
-            ))
-        }
+        val metadata = brainzGet("https://api.listenbrainz.org/1/metadata/recording/", mapOf(
+            "recording_mbids" to ids.joinToString(","), "inc" to "artist",
+        ))
         return ids.mapNotNull { id ->
             val item = metadata.optJSONObject(id) ?: return@mapNotNull null
             val recording = item.optJSONObject("recording") ?: return@mapNotNull null
@@ -183,24 +184,8 @@ internal class WaveCatalog(
             root
         }
 
-    private suspend fun brainzGet(base: String, params: Map<String, String>): JSONObject {
-        val host = base.toHttpUrl().host
-        delay(((brainzNext[host] ?: 0L) - System.currentTimeMillis()).coerceAtLeast(0))
-        brainzNext[host] = System.currentTimeMillis() + 1_100
-        return try {
-            val response = network.waveCatalogResponse(url(base, params))
-            if (response.remaining == 0 && response.resetInSeconds != null) {
-                brainzNext[host] = maxOf(brainzNext.getValue(host), System.currentTimeMillis() + response.resetInSeconds * 1_000)
-            }
-            response.json
-        } catch (failure: SourceFailure) {
-            if (failure.requestsDelay()) {
-                val now = System.currentTimeMillis()
-                brainzNext[host] = failure.retryAfter?.let { retryAfterTime(it, now) } ?: (now + 5_000)
-            }
-            throw failure
-        }
-    }
+    private suspend fun brainzGet(base: String, params: Map<String, String>): JSONObject =
+        network.waveCatalogResponse(url(base, params)).json
 
     private fun url(base: String, params: Map<String, String>): String =
         base.toHttpUrl().newBuilder().apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }.build().toString()

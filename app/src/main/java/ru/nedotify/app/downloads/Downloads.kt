@@ -1,6 +1,8 @@
 package ru.nedotify.app.downloads
 
 import android.content.Context
+import android.os.Environment
+import android.os.StatFs
 import androidx.core.content.edit
 import kotlinx.coroutines.channels.Channel
 import androidx.media3.common.util.UnstableApi
@@ -28,6 +30,105 @@ internal fun slotEnqueuePolicy(states: Collection<WorkInfo.State>): ExistingWork
     states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED } -> null
     states.any { it == WorkInfo.State.RUNNING } -> ExistingWorkPolicy.APPEND_OR_REPLACE
     else -> ExistingWorkPolicy.REPLACE
+}
+
+internal enum class SlotConstraintRescheduleAction {
+    NONE,
+    REPLACE_UNIQUE,
+    UPDATE_QUEUED_WORKERS,
+}
+
+internal fun slotConstraintRescheduleAction(
+    hasActiveSlotWorker: Boolean,
+    states: Collection<WorkInfo.State>,
+): SlotConstraintRescheduleAction {
+    val hasPending = states.any { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }
+    if (!hasPending) return SlotConstraintRescheduleAction.NONE
+    val hasRunning = hasActiveSlotWorker || states.any { it == WorkInfo.State.RUNNING }
+    return if (hasRunning) SlotConstraintRescheduleAction.UPDATE_QUEUED_WORKERS
+    else SlotConstraintRescheduleAction.REPLACE_UNIQUE
+}
+
+internal fun validateAudioExportPreconditions(
+    saved: OfflineDownload,
+    isPackageIntact: () -> Boolean,
+    internalFreeBytes: () -> Long?,
+    externalFreeBytes: () -> Long? = { null },
+) {
+    if (!isPackageIntact()) {
+        throw SourceFailure(Downloads.MISSING_OFFLINE_PACKAGE_MESSAGE)
+    }
+    val requiredBytes = maxOf(MIN_FREE_BYTES, saved.bytes * 2)
+    val internalFree = internalFreeBytes() ?: throw FreeSpaceUnknownException()
+    if (!freeSpaceSufficient(internalFree, requiredBytes)) throw diskFullFailure()
+    val externalFree = externalFreeBytes()
+    if (externalFree != null && !freeSpaceSufficient(externalFree, requiredBytes)) {
+        throw diskFullFailure()
+    }
+}
+
+internal suspend fun enqueueTracksBatch(
+    candidates: List<Track>,
+    isOffline: suspend () -> Boolean,
+    withTrackCommandLock: suspend (String, suspend () -> Unit) -> Unit,
+    scheduleLockedTrack: suspend (Track) -> OfflineDownload?,
+    ensureSlots: suspend () -> Unit,
+    pauseScheduledTrack: suspend (String) -> Unit,
+    failScheduledTracks: suspend (List<OfflineDownload>, Exception) -> Unit,
+) {
+    val scheduled = mutableListOf<OfflineDownload>()
+    var slotsHandled = false
+    var stoppedByOffline = false
+    try {
+        for (track in candidates) {
+            withTrackCommandLock(track.id) {
+                if (isOffline()) {
+                    stoppedByOffline = true
+                    return@withTrackCommandLock
+                }
+                val record = scheduleLockedTrack(track)
+                if (record != null) scheduled += record
+            }
+            if (stoppedByOffline) break
+        }
+        if (stoppedByOffline || isOffline()) {
+            slotsHandled = true
+            withContext(NonCancellable) {
+                for (record in scheduled) {
+                    pauseScheduledTrack(record.trackId)
+                }
+            }
+            return
+        }
+        if (scheduled.isNotEmpty()) {
+            slotsHandled = true
+            try {
+                withContext(NonCancellable) { ensureSlots() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                withContext(NonCancellable) { failScheduledTracks(scheduled, error) }
+                throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
+            }
+        }
+    } finally {
+        if (!slotsHandled && scheduled.isNotEmpty()) {
+            withContext(NonCancellable) {
+                val offlineNow = runCatching { isOffline() }.getOrDefault(false)
+                if (offlineNow) {
+                    for (record in scheduled) {
+                        runCatching { pauseScheduledTrack(record.trackId) }
+                    }
+                } else {
+                    try {
+                        ensureSlots()
+                    } catch (error: Exception) {
+                        failScheduledTracks(scheduled, error)
+                    }
+                }
+            }
+        }
+    }
 }
 
 internal fun buildQueuedRecord(trackId: String, old: OfflineDownload?, diskBytes: Long): OfflineDownload {
@@ -334,9 +435,11 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
 
     internal suspend fun invalidateCorruptedOfflineCopy(id: String, generation: String, reason: String) =
         withContext(Dispatchers.IO) {
+            var invalidated = false
             commandLocks.withLock(id) {
                 trackLocks.withLock(id) {
                     if (dao.failAndResetDownload(id, generation, reason) > 0) {
+                        invalidated = true
                         runCatching {
                             offlineReads.withRemoval(id, timeoutMs = 3_000L) {
                                 storage.remove(id)
@@ -344,6 +447,9 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
                         }
                     }
                 }
+            }
+            if (invalidated) {
+                repository.availability.clearTrackAvailability(id)
             }
         }
 
@@ -394,8 +500,9 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
             .setRequiresStorageNotLow(true)
             .build()
 
-    private fun slotRequest(slot: Int, wifiOnly: Boolean): OneTimeWorkRequest =
+    private fun slotRequest(slot: Int, wifiOnly: Boolean, id: UUID? = null): OneTimeWorkRequest =
         OneTimeWorkRequestBuilder<TrackDownloadWorker>()
+            .apply { if (id != null) setId(id) }
             .setInputData(workDataOf(TrackDownloadWorker.KEY_SLOT_WORKER to true, TrackDownloadWorker.KEY_SLOT_INDEX to slot))
             .addTag(TAG)
             .addTag(SLOT_TAG)
@@ -424,15 +531,25 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
         if (wifiOnly) deferActiveTracksForMeteredNetwork()
         slotDispatchLock.withLock {
             for (slot in 0 until SLOT_COUNT) {
-                if (activeSlotWorkers.containsKey(slot)) continue
                 val unique = slotName(slot)
                 val infos = work.getWorkInfosForUniqueWork(unique).awaitResult()
-                if (infos.any { it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }) {
-                    work.enqueueUniqueWork(unique, ExistingWorkPolicy.REPLACE, slotRequest(slot, wifiOnly))
-                        .result.awaitResult()
+                when (slotConstraintRescheduleAction(activeSlotWorkers.containsKey(slot), infos.map { it.state })) {
+                    SlotConstraintRescheduleAction.NONE -> Unit
+                    SlotConstraintRescheduleAction.REPLACE_UNIQUE -> {
+                        work.enqueueUniqueWork(unique, ExistingWorkPolicy.REPLACE, slotRequest(slot, wifiOnly))
+                            .result.awaitResult()
+                    }
+                    SlotConstraintRescheduleAction.UPDATE_QUEUED_WORKERS -> {
+                        for (info in infos) {
+                            if (info.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED)) {
+                                work.updateWork(slotRequest(slot, wifiOnly, id = info.id)).awaitResult()
+                            }
+                        }
+                    }
                 }
             }
         }
+        if (!wifiOnly) ensureSlotWorkers()
         val now = System.currentTimeMillis()
         for (record in dao.incompleteDownloads()) {
             if (record.state == "queued" && record.retryNotBefore > now) {
@@ -740,93 +857,69 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
             canScheduleDownload(row?.state) || (row?.state == "complete" && !storage.isCompletePackageIntact(row))
         }
         if (candidates.isEmpty()) {
-            ensureSlotWorkers()
+            if (!repository.preferences.appearance.first().offline) ensureSlotWorkers()
             return@withContext
         }
-        retryLedger.clearAll(candidates.map(Track::id))
-        val scheduled = mutableListOf<OfflineDownload>()
-        var slotsScheduled = false
-        try {
-            for (track in candidates) {
-                commandLocks.withLock(track.id) {
-                    reconcileTrackLocked(track.id)
-                    val old = dao.download(track.id)
-                    if (!canScheduleDownload(old?.state)) return@withLock
-                    if (old != null && old.retryNotBefore > 0L) {
-                        workScheduleLocks.withLock(track.id) {
-                            work.cancelUniqueWork(name(track.id)).result.awaitResult()
-                        }
-                    }
-                    val isNewTrack = dao.track(track.id) == null
-                    if (isNewTrack) transientDownloads.mark(track.id)
-                    var persisted = false
-                    try {
-                        repository.prepareDownload(track)
-                        val record = buildQueuedRecord(track.id, old, storage.bytes(track.id))
-                        withContext(NonCancellable) {
-                            packageIndexLock.withLock { dao.putDownload(record) }
-                        }
-                        persisted = true
-                        scheduled += record
-                    } catch (cancelled: CancellationException) {
-                        if (isNewTrack && !persisted) {
-                            cleanupTransientTrack(track.id, requireNoDownload = true)
-                        }
-                        throw cancelled
-                    } catch (_: android.database.sqlite.SQLiteConstraintException) {
-                        if (isNewTrack) {
-                            cleanupTransientTrack(track.id, requireNoDownload = false)
-                        }
-                    } catch (_: SourceFailure) {
-                        if (isNewTrack && !persisted) {
-                            cleanupTransientTrack(track.id, requireNoDownload = true)
-                        }
-                    } catch (error: Exception) {
-                        if (isNewTrack && !persisted) {
-                            cleanupTransientTrack(track.id, requireNoDownload = true)
-                        }
-                        throw error
+        enqueueTracksBatch(
+            candidates = candidates,
+            isOffline = { repository.preferences.appearance.first().offline },
+            withTrackCommandLock = { id, block -> commandLocks.withLock(id) { block() } },
+            scheduleLockedTrack = { track ->
+                reconcileTrackLocked(track.id)
+                val old = dao.download(track.id)
+                if (!canScheduleDownload(old?.state)) return@enqueueTracksBatch null
+                retryLedger.clear(track.id)
+                if (old != null && old.retryNotBefore > 0L) {
+                    workScheduleLocks.withLock(track.id) {
+                        work.cancelUniqueWork(name(track.id)).result.awaitResult()
                     }
                 }
-            }
-            if (scheduled.isNotEmpty()) {
-                slotsScheduled = true
+                val isNewTrack = dao.track(track.id) == null
+                if (isNewTrack) transientDownloads.mark(track.id)
+                var persisted = false
                 try {
-                    withContext(NonCancellable) { ensureSlotWorkers() }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
+                    repository.prepareDownload(track)
+                    val record = buildQueuedRecord(track.id, old, storage.bytes(track.id))
                     withContext(NonCancellable) {
-                        for (record in scheduled) {
-                            dao.downloadState(
-                                record.trackId,
-                                record.generation,
-                                "failed",
-                                "Не удалось запланировать загрузку. Нажмите «Повторить»",
-                            )
-                        }
+                        packageIndexLock.withLock { dao.putDownload(record) }
                     }
-                    throw SourceFailure("Не удалось запланировать загрузку. Нажмите «Повторить»").also { it.initCause(error) }
-                }
-            }
-        } finally {
-            if (!slotsScheduled && scheduled.isNotEmpty()) {
-                withContext(NonCancellable) {
-                    try {
-                        ensureSlotWorkers()
-                    } catch (error: Exception) {
-                        for (record in scheduled) {
-                            dao.downloadState(
-                                record.trackId,
-                                record.generation,
-                                "failed",
-                                "Не удалось запланировать загрузку. Нажмите «Повторить»",
-                            )
-                        }
+                    persisted = true
+                    record
+                } catch (cancelled: CancellationException) {
+                    if (isNewTrack && !persisted) {
+                        cleanupTransientTrack(track.id, requireNoDownload = true)
                     }
+                    throw cancelled
+                } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                    if (isNewTrack) {
+                        cleanupTransientTrack(track.id, requireNoDownload = false)
+                    }
+                    null
+                } catch (_: SourceFailure) {
+                    if (isNewTrack && !persisted) {
+                        cleanupTransientTrack(track.id, requireNoDownload = true)
+                    }
+                    null
+                } catch (error: Exception) {
+                    if (isNewTrack && !persisted) {
+                        cleanupTransientTrack(track.id, requireNoDownload = true)
+                    }
+                    throw error
                 }
-            }
-        }
+            },
+            ensureSlots = { ensureSlotWorkers() },
+            pauseScheduledTrack = { id -> pause(id) },
+            failScheduledTracks = { failedRecords, _ ->
+                for (record in failedRecords) {
+                    dao.downloadState(
+                        record.trackId,
+                        record.generation,
+                        "failed",
+                        "Не удалось запланировать загрузку. Нажмите «Повторить»",
+                    )
+                }
+            },
+        )
     }
 
     suspend fun pause(id: String) = withContext(Dispatchers.IO) { commandLocks.withLock(id) { pauseLocked(id) } }
@@ -841,14 +934,30 @@ class Downloads(private val context:Context,val repository:LibraryRepository,pri
             .filter { it.state in setOf("queued", "preparing", "downloading") }
             .forEach { pause(it.trackId) }
     }
+    private fun externalPrimaryFreeBytes(): Long? {
+        val dir = runCatching {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                ?.takeIf { it.exists() || it.parentFile?.exists() == true }
+                ?: Environment.getExternalStorageDirectory()
+        }.getOrNull() ?: return null
+        val target = if (dir.exists()) dir else dir.parentFile ?: return null
+        return runCatching { StatFs(target.absolutePath).availableBytes }.getOrNull()
+    }
+
     internal suspend fun exportAudioFile(id: String, operationId: UUID) = trackLocks.withLock(id) {
         val saved = dao.download(id)?.takeIf { it.state == "complete" && it.uri.isNotBlank() }
             ?: throw SourceFailure("Сначала скачайте трек для офлайн-прослушивания")
         val track = dao.track(id) ?: throw SourceFailure("Трек отсутствует")
         val offline = repository.preferences.appearance.first().offline
         val disk = withContext(Dispatchers.IO) { storage }
-        val free = withContext(Dispatchers.IO) { disk.freeBytes() } ?: throw FreeSpaceUnknownException()
-        if (!freeSpaceSufficient(free, maxOf(MIN_FREE_BYTES, saved.bytes * 2))) throw diskFullFailure()
+        withContext(Dispatchers.IO) {
+            validateAudioExportPreconditions(
+                saved = saved,
+                isPackageIntact = { disk.isCompletePackageIntact(saved) },
+                internalFreeBytes = { disk.freeBytes() },
+                externalFreeBytes = ::externalPrimaryFreeBytes,
+            )
+        }
         AudioFileExporter(context).export(track, OfflineAsset(id, saved.uri, saved.mimeType, saved.generation), disk, offline, operationId)
     }
     suspend fun resume(id:String) {val track=dao.track(id)?:throw SourceFailure("Трек отсутствует");enqueue(track)}

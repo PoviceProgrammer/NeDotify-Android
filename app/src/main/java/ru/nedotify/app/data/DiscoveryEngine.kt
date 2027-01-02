@@ -76,6 +76,7 @@ object DiscoveryRanking {
         now: Long,
         offline: Boolean,
         artistFrequencies: Map<String, ArtistTasteFrequency> = emptyMap(),
+        unavailableIds: Set<String> = emptySet(),
     ): List<Track> {
         if (limit <= 0) return emptyList()
         fun artist(track: Track): String = artistKey(track.artist)
@@ -85,7 +86,9 @@ object DiscoveryRanking {
         val pool = candidates.distinctBy { it.track.id }.filter { row ->
             val waveKey = HomeRecordingIdentity.artistKey(row.track)
             artistFrequencies[waveKey] != ArtistTasteFrequency.NEVER &&
-                row.track.id !in excluding && (row.track.localUri.isNotBlank() || row.downloaded ||
+                row.track.id !in excluding &&
+                row.track.id !in unavailableIds &&
+                (row.track.localUri.isNotBlank() || row.downloaded ||
                 (!offline && row.track.source in playableRemoteTrackSources))
         }.map { row ->
             val name = artist(row.track)
@@ -124,6 +127,7 @@ class DiscoveryEngine internal constructor(
     private val shelfCache: HomeShelfCache? = null,
     private val hasTaste: suspend () -> Boolean? = { null },
     private val artistFrequencies: suspend () -> Map<String, ArtistTasteFrequency> = { emptyMap() },
+    private val isTrackUnavailable: (String) -> Boolean = { false },
 ) {
     constructor(repository: LibraryRepository) : this(
         loadCandidates = { now -> repository.dao.allDiscoveryCandidates(now) },
@@ -134,6 +138,7 @@ class DiscoveryEngine internal constructor(
         shelfCache = HomeShelfCache(java.io.File(repository.context.cacheDir, "home-recommendations-v1.json")),
         hasTaste = { repository.dao.observeHomeTasteAvailable().first() },
         artistFrequencies = { repository.preferences.tasteArtistFrequencies.first() },
+        isTrackUnavailable = repository.availability::isKnownUnavailable,
     )
 
     private val riff = RiffDiscoveryEngine(gateway)
@@ -189,19 +194,32 @@ class DiscoveryEngine internal constructor(
     suspend fun selectFlow(excluding: Set<String>, limit: Int): List<Track> = withContext(Dispatchers.IO) {
         val now = clockNow()
         val offline = isOffline()
-        val candidates = loadBoundedCandidates(now)
+        val candidates = loadBoundedCandidates(now).filterNot { isTrackUnavailable(it.track.id) }
         val frequencies = artistFrequencies()
         val local = DiscoveryRanking.select(candidates, excluding, limit, now, offline, frequencies)
         if (local.isNotEmpty() || offline || limit <= 0) return@withContext local
         val artists = favoriteArtists()
         if (artists.isEmpty()) return@withContext local
         val known = KnownRecordings(candidates)
-        starterTracks(artists).filterNot { it.id in excluding || known.contains(it) }.take(limit)
+        starterTracks(artists).filterNot { it.id in excluding || known.contains(it) || isTrackUnavailable(it.id) }.take(limit)
     }
 
     internal suspend fun cachedRecommendations(): DiscoveryState? = withContext(Dispatchers.IO) {
-        homeCacheLock.withLock { readShelf()?.state }
+        homeCacheLock.withLock { readShelf()?.state?.withoutUnavailable() }
     }
+
+    private fun DiscoveryState.withoutUnavailable(): DiscoveryState = copy(
+        tracks = tracks.filterNot { isTrackUnavailable(it.id) },
+        discoveries = discoveries.filterNot { it.track != null && isTrackUnavailable(it.track.id) },
+        dailyMixes = dailyMixes.map { mix ->
+            val available = mix.tracks.filterNot { isTrackUnavailable(it.id) }
+            if (available.size == mix.tracks.size || available.isEmpty()) mix else mix.copy(tracks = available)
+        },
+        forYouCollections = forYouCollections.map { col ->
+            val available = col.tracks.filterNot { isTrackUnavailable(it.id) }
+            if (available.size == col.tracks.size || available.isEmpty()) col else col.copy(tracks = available)
+        },
+    )
 
     private fun readShelf(): HomeShelf? = shelf ?: shelfCache?.read()?.also { shelf = it }
 
@@ -209,7 +227,7 @@ class DiscoveryEngine internal constructor(
         homeCacheLock.withLock {
             val previous = readShelf()
             val offline = isOffline()
-            if (offline && previous != null) return@withLock previous.state.copy(
+            if (offline && previous != null) return@withLock previous.state.withoutUnavailable().copy(
                 description = "Сохранённая подборка. Для треков без загрузки нужен интернет.",
             )
             val day = todayKey()
@@ -217,7 +235,7 @@ class DiscoveryEngine internal constructor(
             if (!offline && !forceRefresh && previous?.day == day && previous.artistSettings == artists) {
                 val tasteAvailable = hasTaste()
                 if (tasteAvailable == null || tasteAvailable == (previous.state.basis == RecommendationBasis.LISTENING))
-                    return@withLock previous.state
+                    return@withLock previous.state.withoutUnavailable()
             }
 
             val now = clockNow()
@@ -230,7 +248,7 @@ class DiscoveryEngine internal constructor(
             val hasData = heard.isNotEmpty() || artists.isNotEmpty() || rows.any { it.playlistLinked }
             fun local(): DiscoveryState {
                 val excluded = HomeRecordingIndex(heard + skipped)
-                val eligible = rows.filterNot { excluded.contains(it.track) }
+                val eligible = rows.filterNot { excluded.contains(it.track) || isTrackUnavailable(it.track.id) }
                 val tracks = DiscoveryRanking.select(eligible, emptySet(), 40, now, offline, frequencies).filter { track ->
                     excluded.add(track)
                 }.take(20)
@@ -300,7 +318,7 @@ class DiscoveryEngine internal constructor(
                 val deezer = homeSourceCall { gateway.popular() }
                 val chart = deezer.ifEmpty { homeSourceCall { gateway.appleChart() } }
                 val origin = RiffTasteSeed("chart", "", "", "", "", 1.0, false)
-                val ranked = HomeRanking.select(chart.mapIndexed { i, t -> HomeCandidate(t, origin, i, HomeRelation.RADIO) },
+                val ranked = HomeRanking.select(chart.filterNot { isTrackUnavailable(it.id) }.mapIndexed { i, t -> HomeCandidate(t, origin, i, HomeRelation.RADIO) },
                     blocked, shown, skipped, earlierShown = earlier)
                 val chartPickTracks = ranked.take(10)
                 val chartCovers = chartPickTracks.map { it.coverUrl }.filter(String::isNotBlank).distinct()
@@ -318,7 +336,7 @@ class DiscoveryEngine internal constructor(
                 val coldUsed = HomeRecordingIndex(coldCollections.flatMap { it.tracks })
                 val coldBlocked = HomeRecordingIndex(blocked + skipped + recentPlayed)
                 val coldDiscoveries = (chart + ranked)
-                    .filterNot { coldUsed.contains(it) || coldBlocked.contains(it) }
+                    .filterNot { coldUsed.contains(it) || coldBlocked.contains(it) || isTrackUnavailable(it.id) }
                     .distinctBy { HomeRecordingIdentity.artistKey(it).ifBlank { it.id } }
                     .take(10)
                     .map { tr ->
@@ -384,13 +402,13 @@ class DiscoveryEngine internal constructor(
         val recentPlayed = HomeRecordingIndex(recentPlayedTracks)
         val muted = artistFrequencies.filterValues { it == ArtistTasteFrequency.NEVER }.keys
         fun isMuted(track: Track) = muted.isNotEmpty() && HomeRecordingIdentity.artistKey(track) in muted
-        val pool = collectHomeCandidates(gateway, seeds).filterNot { known.contains(it.track) || isMuted(it.track) }.toMutableList()
+        val pool = collectHomeCandidates(gateway, seeds).filterNot { known.contains(it.track) || isMuted(it.track) || isTrackUnavailable(it.track.id) }.toMutableList()
         val origins = seeds.distinctBy { artistKey(it.artist) }
         val basis = if (chosenArtistsOnly) RecommendationBasis.CHOSEN_ARTISTS else RecommendationBasis.LISTENING
         val description = if (chosenArtistsOnly) "По выбранным артистам" else "По вашим прослушиваниям и сохранённой музыке"
         if (chosenArtistsOnly && pool.isEmpty() && starters.isNotEmpty()) {
             val recent = HomeRecordingIndex(shown)
-            val fallbackTracks = starters.filterNot { known.contains(it) || rejected.contains(it) }
+            val fallbackTracks = starters.filterNot { known.contains(it) || rejected.contains(it) || isTrackUnavailable(it.id) }
                 .sortedBy(recent::contains).take(20)
             val fallbackCovers = fallbackTracks.map { it.coverUrl }.filter(String::isNotBlank).distinct()
             val fallbackCollections = if (fallbackTracks.size < 3) emptyList() else listOf(
@@ -431,7 +449,7 @@ class DiscoveryEngine internal constructor(
             else -> starterTracks(sparse.map { it.artist })
         }
         val byArtist = origins.associateBy { RiffTrackIdentity.normalizedPrimaryArtist(it.artist) }
-        artistHits.filterNot(known::contains).forEachIndexed { index, track ->
+        artistHits.filterNot { known.contains(it) || isTrackUnavailable(it.id) }.forEachIndexed { index, track ->
             byArtist[RiffTrackIdentity.normalizedPrimaryArtist(track.artist)]?.let { seed ->
                 pool += HomeCandidate(track, seed, index, HomeRelation.ARTIST)
             }
@@ -622,10 +640,10 @@ class DiscoveryEngine internal constructor(
                     itemArtistKey in favoriteArtistKeys -> "Новый релиз любимого исполнителя"
                     else -> "По вашему вкусу"
                 }
-                val sample = item.sampleTrack
-                    ?: existing?.sampleTrack
-                    ?: poolByAlbum[key]?.firstOrNull()
-                    ?: poolByArtist[itemArtistKey]?.firstOrNull()
+                val sample = item.sampleTrack?.takeUnless { isTrackUnavailable(it.id) }
+                    ?: existing?.sampleTrack?.takeUnless { isTrackUnavailable(it.id) }
+                    ?: poolByAlbum[key]?.firstOrNull { !isTrackUnavailable(it.id) }
+                    ?: poolByArtist[itemArtistKey]?.firstOrNull { !isTrackUnavailable(it.id) }
                 val merged = if (existingKey != null && existingKey != key && existing != null) {
                     item.copy(
                         artist = existing.artist,
@@ -669,20 +687,21 @@ class DiscoveryEngine internal constructor(
             val filtered = cachedAdditions.filter { row ->
                 val t = row.track
                 t.id !in existingIds &&
+                    !isTrackUnavailable(t.id) &&
                     RiffTrackIdentity.normalizedKey(t.artist, t.title) !in heardKeys &&
                     heardTracks.none { RiffTrackIdentity.isDuplicateOrVariant(it, t) }
             }
             return@withContext localCandidates + filtered
         }
         val combined = riff.expandSmartCandidates(rules, localCandidates, evaluatedAt, offline = false)
-        val additions = combined.drop(localCandidates.size)
+        val additions = combined.drop(localCandidates.size).filterNot { isTrackUnavailable(it.track.id) }
         if (additions.isNotEmpty()) {
             smartCacheLock.withLock {
                 smartOnlineCache[key] = additions
                 while (smartOnlineCache.size > 24) smartOnlineCache.remove(smartOnlineCache.keys.first())
             }
         }
-        combined
+        localCandidates + additions
     }
 }
 

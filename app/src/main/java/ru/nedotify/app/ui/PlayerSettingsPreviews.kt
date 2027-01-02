@@ -9,13 +9,10 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -53,10 +51,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,7 +70,6 @@ import ru.nedotify.app.data.PlayerSeekBarStyle
 import ru.nedotify.app.data.PlayerStyle
 import ru.nedotify.app.data.PlayerTitleAlignment
 import ru.nedotify.app.ui.style.BrandedMotion
-import ru.nedotify.app.ui.tokens.DesignTokens
 
 /**
  * Miniature layout thumbnail for Section 1 («Стиль плеера»).
@@ -617,9 +618,9 @@ private fun PlayerSettingsPreviewContent(
 ) {
     val frost = LocalPlayerFrost.current
     val colors = MaterialTheme.colorScheme
-    val ink = frost?.ink ?: colors.onSurface
-    val muted = frost?.muted ?: colors.onSurfaceVariant
-    val accent = frost?.active ?: colors.primary
+    val fallbackInk = colors.onSurface
+    val fallbackMuted = colors.onSurfaceVariant
+    val fallbackAccent = colors.primary
     val track = previewState.track
 
     val alignSpec = if (animated) BrandedMotion.runner<Float>() else snap<Float>()
@@ -652,8 +653,9 @@ private fun PlayerSettingsPreviewContent(
         PlayerSettingsPreviewArtwork(
             style = state.style,
             track = track,
-            ink = ink,
-            accent = accent,
+            frost = frost,
+            fallbackInk = fallbackInk,
+            fallbackAccent = fallbackAccent,
             animated = animated,
             vinylAngle = vinylAngle,
             modifier = Modifier.testTag("player-preview-artwork-${state.style.storageKey}"),
@@ -670,17 +672,18 @@ private fun PlayerSettingsPreviewContent(
         ) {
             Crossfade(
                 targetState = track.title,
-                animationSpec = if (animated) tween(DesignTokens.Motion.normal) else snap(),
+                animationSpec = BrandedMotion.screen(!animated),
                 label = "player-settings-preview-title",
             ) { title ->
-                Text(
+                PreviewFrostText(
                     text = title,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontSize = 15.sp,
                         lineHeight = 19.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
-                    color = ink,
+                    colorState = frost?.inkState,
+                    fallbackColor = fallbackInk,
                     textAlign = titleAlign,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -707,8 +710,9 @@ private fun PlayerSettingsPreviewContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlayerSettingsPreviewMiniCover(
                         track = track,
-                        accent = accent,
-                        ink = ink,
+                        frost = frost,
+                        fallbackAccent = fallbackAccent,
+                        fallbackInk = fallbackInk,
                         vinylStyle = state.style == PlayerStyle.VINYL,
                         modifier = Modifier.testTag("player-preview-cover-in-cover"),
                     )
@@ -717,13 +721,14 @@ private fun PlayerSettingsPreviewContent(
             }
             Crossfade(
                 targetState = track.artist,
-                animationSpec = if (animated) tween(DesignTokens.Motion.normal) else snap(),
+                animationSpec = BrandedMotion.screen(!animated),
                 label = "player-settings-preview-artist",
             ) { artist ->
-                Text(
+                PreviewFrostText(
                     text = artist,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
-                    color = muted,
+                    colorState = frost?.mutedState,
+                    fallbackColor = fallbackMuted,
                     textAlign = titleAlign,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -757,10 +762,8 @@ private fun PlayerSettingsPreviewContent(
                 if (!animated) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    (fadeIn(tween(DesignTokens.MotionBranded.state, easing = LiquidEase)) +
-                        expandVertically(BrandedMotion.runner())) togetherWith
-                        (fadeOut(tween(DesignTokens.Motion.fast)) +
-                            shrinkVertically(tween(DesignTokens.MotionBranded.menu, easing = LiquidEase)))
+                    (fadeIn(BrandedMotion.state(false)) togetherWith
+                        fadeOut(BrandedMotion.menu(false))).using(null)
                 }
             },
             modifier = Modifier.fillMaxWidth(),
@@ -783,13 +786,14 @@ private fun PlayerSettingsPreviewContent(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedIcon(
-                LiquidIcons.SkipDouble,
-                null,
-                Modifier
+            PreviewFrostIcon(
+                imageVector = LiquidIcons.SkipDouble,
+                modifier = Modifier
                     .size(17.dp)
                     .scale(-1f, 1f),
-                tint = ink.copy(alpha = 0.68f),
+                colorState = frost?.inkState,
+                fallbackColor = fallbackInk,
+                alpha = 0.68f,
             )
             Spacer(Modifier.width(18.dp))
             PlayerPlayToggle(
@@ -806,11 +810,12 @@ private fun PlayerSettingsPreviewContent(
                 shapeTestTag = "player-preview-play-shape-${state.playButtonShape.storageKey}",
             )
             Spacer(Modifier.width(18.dp))
-            AnimatedIcon(
-                LiquidIcons.SkipDouble,
-                null,
-                Modifier.size(17.dp),
-                tint = ink.copy(alpha = 0.68f),
+            PreviewFrostIcon(
+                imageVector = LiquidIcons.SkipDouble,
+                modifier = Modifier.size(17.dp),
+                colorState = frost?.inkState,
+                fallbackColor = fallbackInk,
+                alpha = 0.68f,
             )
         }
     }
@@ -820,8 +825,9 @@ private fun PlayerSettingsPreviewContent(
 private fun PlayerSettingsPreviewArtwork(
     style: PlayerStyle,
     track: MiniPlayerPreviewTrack,
-    ink: Color,
-    accent: Color,
+    frost: PlayerFrostColors?,
+    fallbackInk: Color,
+    fallbackAccent: Color,
     animated: Boolean,
     vinylAngle: State<Float>,
     modifier: Modifier = Modifier,
@@ -837,27 +843,32 @@ private fun PlayerSettingsPreviewArtwork(
     ) {
         val targetWidth = if (style == PlayerStyle.LARGE) maxWidth else 56.dp
         val targetHeight = if (style == PlayerStyle.LARGE) 68.dp else 56.dp
-        val width by animateDpAsState(targetWidth, motionSpec, label = "player-preview-artwork-width")
-        val height by animateDpAsState(targetHeight, motionSpec, label = "player-preview-artwork-height")
+        val widthState = animateDpAsState(targetWidth, motionSpec, label = "player-preview-artwork-width")
+        val heightState = animateDpAsState(targetHeight, motionSpec, label = "player-preview-artwork-height")
         val corner by animateDpAsState(
             targetValue = if (style == PlayerStyle.VINYL) 28.dp else 14.dp,
             animationSpec = motionSpec,
             label = "player-preview-artwork-corner",
         )
+        val artworkShape = remember(corner) { RoundedCornerShape(corner) }
 
         Box(
             modifier = Modifier
-                .width(width)
-                .height(height)
+                .layout { measurable, constraints ->
+                    val widthPx = widthState.value.roundToPx().coerceIn(0, constraints.maxWidth)
+                    val heightPx = heightState.value.roundToPx().coerceIn(0, constraints.maxHeight)
+                    val placeable = measurable.measure(Constraints.fixed(widthPx, heightPx))
+                    layout(widthPx, heightPx) { placeable.placeRelative(0, 0) }
+                }
                 .graphicsLayer {
                     rotationZ = if (style == PlayerStyle.VINYL) vinylAngle.value else 0f
                 }
-                .clip(RoundedCornerShape(corner))
-                .background(ink.copy(alpha = 0.10f)),
+                .clip(artworkShape)
+                .drawBehind { drawRect((frost?.inkState?.value ?: fallbackInk).copy(alpha = 0.10f)) },
         ) {
             Crossfade(
                 targetState = if (track.hasTrack) track.artwork else "",
-                animationSpec = if (animated) tween(DesignTokens.Motion.player) else snap(),
+                animationSpec = BrandedMotion.screen(!animated),
                 label = "player-preview-artwork-crossfade",
             ) { artwork ->
                 if (track.hasTrack && artwork.isNotBlank()) {
@@ -866,7 +877,11 @@ private fun PlayerSettingsPreviewArtwork(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    PlayerSettingsPreviewArtworkFallback(accent = accent, ink = ink)
+                    PlayerSettingsPreviewArtworkFallback(
+                        frost = frost,
+                        fallbackAccent = fallbackAccent,
+                        fallbackInk = fallbackInk,
+                    )
                 }
             }
             if (style == PlayerStyle.VINYL) {
@@ -905,27 +920,29 @@ private fun PlayerSettingsPreviewArtwork(
 
 @Composable
 private fun PlayerSettingsPreviewArtworkFallback(
-    accent: Color,
-    ink: Color,
+    frost: PlayerFrostColors?,
+    fallbackAccent: Color,
+    fallbackInk: Color,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ink.copy(alpha = 0.12f)),
+            .drawBehind { drawRect((frost?.inkState?.value ?: fallbackInk).copy(alpha = 0.12f)) },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize(0.78f)
                 .clip(CircleShape)
-                .background(accent.copy(alpha = 0.20f)),
+                .drawBehind { drawRect((frost?.activeState?.value ?: fallbackAccent).copy(alpha = 0.20f)) },
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedIcon(
-                AppIcons.Music,
-                null,
-                Modifier.size(20.dp),
-                tint = accent.copy(alpha = 0.86f),
+            PreviewFrostIcon(
+                imageVector = AppIcons.Music,
+                modifier = Modifier.size(20.dp),
+                colorState = frost?.activeState,
+                fallbackColor = fallbackAccent,
+                alpha = 0.86f,
             )
         }
     }
@@ -934,8 +951,9 @@ private fun PlayerSettingsPreviewArtworkFallback(
 @Composable
 private fun PlayerSettingsPreviewMiniCover(
     track: MiniPlayerPreviewTrack,
-    accent: Color,
-    ink: Color,
+    frost: PlayerFrostColors?,
+    fallbackAccent: Color,
+    fallbackInk: Color,
     vinylStyle: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -944,7 +962,7 @@ private fun PlayerSettingsPreviewMiniCover(
         modifier = modifier
             .size(16.dp)
             .clip(shape)
-            .background(ink.copy(alpha = 0.14f)),
+            .drawBehind { drawRect((frost?.inkState?.value ?: fallbackInk).copy(alpha = 0.14f)) },
         contentAlignment = Alignment.Center,
     ) {
         if (track.hasTrack && track.artwork.isNotBlank()) {
@@ -953,12 +971,49 @@ private fun PlayerSettingsPreviewMiniCover(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            AnimatedIcon(
-                AppIcons.Music,
-                null,
-                Modifier.size(9.dp),
-                tint = accent.copy(alpha = 0.86f),
+            PreviewFrostIcon(
+                imageVector = AppIcons.Music,
+                modifier = Modifier.size(9.dp),
+                colorState = frost?.activeState,
+                fallbackColor = fallbackAccent,
+                alpha = 0.86f,
             )
         }
     }
+}
+
+@Composable
+private fun PreviewFrostText(
+    text: String,
+    style: TextStyle,
+    colorState: State<Color>?,
+    fallbackColor: Color,
+    textAlign: TextAlign,
+    maxLines: Int,
+    overflow: TextOverflow,
+) {
+    Text(
+        text = text,
+        style = style,
+        color = colorState?.value ?: fallbackColor,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
+@Composable
+private fun PreviewFrostIcon(
+    imageVector: ImageVector,
+    modifier: Modifier,
+    colorState: State<Color>?,
+    fallbackColor: Color,
+    alpha: Float = 1f,
+) {
+    AnimatedIcon(
+        imageVector = imageVector,
+        contentDescription = null,
+        modifier = modifier,
+        tint = (colorState?.value ?: fallbackColor).copy(alpha = alpha),
+    )
 }

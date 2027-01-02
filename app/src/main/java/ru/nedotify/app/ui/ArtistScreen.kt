@@ -28,13 +28,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Job
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -49,11 +55,14 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import java.text.Collator
 import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ru.nedotify.app.data.ArtistPage
 import ru.nedotify.app.data.CatalogAlbum
 import ru.nedotify.app.data.CatalogKey
 import ru.nedotify.app.data.ReleaseType
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.TrackAvailability
+import ru.nedotify.app.data.resolveEffectiveTrackAvailability
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
@@ -99,11 +108,45 @@ internal fun ArtistScreen(
     val profile = rememberCatalogLoad(key) { model.artist(key) }
     val page = profile.data
     val releases = rememberCatalogLoad(key, page != null) { model.artistReleases(key) }
-    val recordings = rememberCatalogLoad(key, page != null && key.source != "local") { model.artistTracks(key) }
+    val recordingsLoad = rememberCatalogLoad(key, page != null && key.source != "local") { model.artistTracksWithAvailability(key) }
+    val recordings = remember(recordingsLoad) {
+        CatalogLoad(recordingsLoad.data?.first, recordingsLoad.error, recordingsLoad.retry)
+    }
+    val recordingAvailability = recordingsLoad.data?.second.orEmpty()
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
+    val offline = LocalOffline.current
+    val combinedAvailability = remember(page?.trackAvailability, recordingAvailability) {
+        LinkedHashMap<String, TrackAvailability>().apply {
+            page?.trackAvailability?.let(::putAll)
+            putAll(recordingAvailability)
+        }
+    }
+    val allTracks = remember(page?.tracks, recordings.data) {
+        (page?.tracks.orEmpty() + recordings.data.orEmpty()).distinctBy(Track::id)
+    }
+    val allTrackIds = remember(allTracks) { allTracks.map(Track::id) }
+    var probeJob by remember(key) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(key, allTrackIds, offline) {
+        if (allTracks.isNotEmpty()) probeJob = library.probeTrackList("artist:$key", allTracks)
+    }
+    DisposableEffect(key) {
+        onDispose { library.cancelAvailabilityScope("artist:$key", probeJob) }
+    }
     WithTrackRowSources(library, downloads, playback) {
         ArtistProfileContent(profile, releases, recordings, active, onBack, onAlbum) { track, queue, explicit ->
-            LibraryTrackRow(track, library, downloads, playback, queue, playlistLayout = true, coverSize = 48.dp,
-                explicit = explicit, verticalMenu = true)
+            val playableQueue = queue.filter { candidate ->
+                val status = resolveEffectiveTrackAvailability(
+                    candidate, offline, downloadStates[candidate.id],
+                    availabilityStates[candidate.id], combinedAvailability[candidate.id],
+                ).first
+                status == null || status.isPlayable
+            }
+            LibraryTrackRow(
+                track, library, downloads, playback, playableQueue, playlistLayout = true, coverSize = 48.dp,
+                explicit = explicit, verticalMenu = true,
+                availabilityOverride = combinedAvailability[track.id],
+            )
         }
     }
 }
@@ -129,6 +172,7 @@ internal fun ArtistProfileContent(
     val photos = remember(page) { (page?.banners.orEmpty() + page?.artist?.artwork.orEmpty()).filter(String::isNotBlank).distinct() }
     var selectedPhoto by rememberSaveable { mutableIntStateOf(0) }
     val reduced = LocalReduceMotion.current
+    val offline = LocalOffline.current
     val albums = remember(releases.data) { releases.data.orEmpty().filter {
         it.type != ReleaseType.SINGLE && (it.trackCount == null || it.trackCount > 1)
     } }
@@ -201,6 +245,16 @@ internal fun ArtistProfileContent(
                                         ArtistTrackToolbar(searchOpen, query, sort,
                                             onSearch = { searchOpen = !searchOpen; if (!searchOpen) query = "" },
                                             onQuery = { query = it }, onSort = { sort = it })
+                                    }
+                                }
+                                if (offline) {
+                                    item("offline-banner") {
+                                        Text(
+                                            "Офлайн-режим · доступны только скачанные и локальные треки",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = liquidItemMotion().fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                                        )
                                     }
                                 }
                                 if (popular.isNotEmpty() && page.artist.key.source != "local") {
@@ -326,18 +380,32 @@ private fun ArtistProfileHero(
                 verticalAlignment = Alignment.CenterVertically) {
                 photos.indices.forEach { index ->
                     val selected = pager.currentPage == index
-                    val touchW by animateDpAsState(if (selected) 24.dp else 15.dp,
-                        if (reducedArtist) snap() else tween(200, easing = LiquidEase), label = "artist-dot-touch")
-                    val dotW by animateDpAsState(if (selected) 18.dp else 7.dp,
-                        if (reducedArtist) snap() else tween(200, easing = LiquidEase), label = "artist-dot-w")
-                    val dotAlpha by animateFloatAsState(if (selected) 1f else .45f,
-                        if (reducedArtist) snap() else tween(200, easing = LiquidEase), label = "artist-dot-a")
-                    Box(Modifier.height(32.dp).width(touchW).clickable(
-                        role = Role.Button, onClickLabel = "Фото ${index + 1}") { onPhoto(index) },
-                        contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(dotW, 7.dp)
-                            .background(Color.White.copy(alpha = dotAlpha), CircleShape))
-                    }
+                    val progress = animateFloatAsState(
+                        if (selected) 1f else 0f,
+                        if (reducedArtist) snap() else tween(200, easing = LiquidEase),
+                        label = "artist-dot",
+                    )
+                    Box(
+                        Modifier
+                            .height(32.dp)
+                            .width(20.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Фото ${index + 1}",
+                            ) { onPhoto(index) }
+                            .drawBehind {
+                                val p = progress.value
+                                val h = 7.dp.toPx()
+                                val w = h + 11.dp.toPx() * p
+                                val alpha = 0.45f + 0.55f * p
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = alpha),
+                                    topLeft = Offset((size.width - w) / 2f, (size.height - h) / 2f),
+                                    size = Size(w, h),
+                                    cornerRadius = CornerRadius(h / 2f, h / 2f),
+                                )
+                            },
+                    )
                 }
             }
         }
@@ -461,13 +529,29 @@ private fun LazyListScope.artistTrackRows(
 
 @Composable
 private fun ArtistAlbumCard(album: CatalogAlbum, artist: String, modifier: Modifier, onOpen: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onOpen),
+    val offline = LocalOffline.current
+    val unavailable = album.availability == TrackAvailability.UNAVAILABLE
+    val offlineBlocked = offline && album.key.source != "local"
+    val note = when {
+        unavailable -> "Недоступен"
+        offlineBlocked -> "Нужен интернет"
+        album.availableTrackCount != null && album.trackCount != null && album.unavailableTrackCount > 0 ->
+            "Доступно ${album.availableTrackCount} из ${album.trackCount}"
+        else -> null
+    }
+    Column(modifier.graphicsLayer { alpha = if (unavailable || offlineBlocked) 0.58f else 1f }
+        .clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onOpen),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Cover(album.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
         Text(album.title, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(album.artistLabel.ifBlank { artist }, color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        note?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall,
+                color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

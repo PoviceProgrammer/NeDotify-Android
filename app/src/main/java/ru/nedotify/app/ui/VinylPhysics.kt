@@ -74,10 +74,11 @@ internal fun rememberVinylRotationAngle(
     val reduced = LocalReduceMotion.current
     val powerSave = LocalPowerSave.current
     val lifecycleStarted = rememberLifecycleStarted()
+    val effectiveVisible = visible && LocalChromeContentVisible.current
     val angle = rememberSaveable(saveKey) { mutableFloatStateOf(0f) }
     val holder = remember(saveKey) { VinylPhysicsHolder(angle.floatValue) }
 
-    val canAnimate = enabled && visible && lifecycleStarted && !reduced && !powerSave
+    val canAnimate = enabled && effectiveVisible && lifecycleStarted && !reduced && !powerSave
     val activeSpin = canAnimate && playing
     LaunchedEffect(canAnimate, activeSpin, saveKey) {
         if (!canAnimate) {

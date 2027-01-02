@@ -204,7 +204,7 @@ private fun TypographyAuditContent(screen: String) {
             TypographyAuditTrack(track, explicit)
         }
         "album" -> Column(Modifier.padding(16.dp)) {
-            AlbumIdentity(album) {}
+            AlbumIdentity(album, onArtist = {})
             LiquidSectionHeading("Треки")
             tracks.take(3).forEach { TypographyAuditTrack(it) }
         }

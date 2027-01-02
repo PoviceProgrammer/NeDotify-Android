@@ -29,8 +29,8 @@ class ExtraTrackSourcesTest {
         assertEquals("spotify:itunes_52", itunes.id)
         assertEquals("https://music.apple.com/song/52", itunes.sourceUrl)
         assertEquals("https://is1-ssl.mzstatic.com/600x600bb.jpg", itunes.coverUrl)
-        assertEquals(listOf("youtube", "soundcloud"), catalogueAudioSources(deezer.source))
-        assertEquals(listOf("youtube", "soundcloud"), catalogueAudioSources(itunes.source))
+        assertEquals(listOf("youtube", "soundcloud", "lmusic"), catalogueAudioSources(deezer.source))
+        assertEquals(listOf("youtube", "soundcloud", "lmusic"), catalogueAudioSources(itunes.source))
     }
 
     @Test fun webSearchValidatesPageOriginAndKeepsHitmosExternal() {
@@ -158,5 +158,53 @@ class ExtraTrackSourcesTest {
             caught = failure
         }
         assertTrue(caught is SourceConnectionFailure)
+    }
+
+    @Test fun `resolveLMusic verifies HTTP 200 MP3 in one request and rejects HTTP 200 HTML in one request`() = kotlinx.coroutines.runBlocking {
+        var mp3Calls = 0
+        var htmlCalls = 0
+        val media = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            when (path) {
+                "/api/stream/467822" -> {
+                    mp3Calls++
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "audio/mpeg")
+                        .body("ID3\u0003\u0000\u0000\u0000\u0000\u0000\u0000audio-bytes".toResponseBody("audio/mpeg".toMediaType()))
+                        .build()
+                }
+                "/api/stream/999999" -> {
+                    htmlCalls++
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "audio/mpeg")
+                        .body("<html><body>Not audio</body></html>".toResponseBody("audio/mpeg".toMediaType()))
+                        .build()
+                }
+                else -> error("Unexpected path $path")
+            }
+        }.build()
+        val store = object : ProviderSecretStore {
+            override fun read(key: String): String? = null
+            override fun write(key: String, value: String) = Unit
+            override fun remove(key: String) = Unit
+        }
+        val network = MusicNetwork(mediaHttp = media)
+        val sources = ExtraTrackSources(network, ProviderConnections(store, network.http))
+
+        val stream = sources.resolveLMusic("467822", 146_000L)
+        assertEquals("https://lmusic.kz/api/stream/467822", stream.url)
+        assertEquals("HTTP 200 MP3 must be verified in a single request without a second probeMp3 call", 1, mp3Calls)
+
+        val err = runCatching { sources.resolveLMusic("999999", 146_000L) }.exceptionOrNull()
+        assertTrue(err is SourceFailure)
+        assertEquals("HTTP 200 HTML must be rejected in a single request without a second probeMp3 call", 1, htmlCalls)
     }
 }

@@ -38,9 +38,11 @@ import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
+import ru.nedotify.app.ui.style.controls.BrandedSpinner
 
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 
@@ -74,9 +76,20 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     var showAudioTools by remember(tab, handleBack) { mutableStateOf(false) }
     val downloadStates = downloads?.downloadStates?.collectAsStateWithLifecycle(initialValue = emptyMap())
     val downloadState by remember(now.id, downloadStates) { derivedStateOf { downloadStates?.value?.get(now.id) } }
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val offline = LocalOffline.current
+    val currentAvailability = current?.let { track ->
+        resolveEffectiveTrackAvailability(track, offline, downloadState, availabilityStates[track.id]).first
+    }
     val addToPlaylist: (() -> Unit)? = current?.let { { choosePlaylist = true } }
     val dislike: (() -> Unit)? = current?.let { track -> { library.dislikeForWave(track) } }
-    val download: (() -> Unit)? = if (downloads != null && current != null && canScheduleDownload(current, downloadState)) {
+    val downloadBlocked = isDownloadActionBlocked(currentAvailability, offline)
+    val download: (() -> Unit)? = if (
+        downloads != null &&
+        current != null &&
+        !downloadBlocked &&
+        canScheduleDownload(current, downloadState)
+    ) {
         { downloads.download(current) }
     } else null
     fun openArtistPicker() {
@@ -91,6 +104,10 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
         onArtist = if (now.id.isNotBlank() && names.isNotEmpty()) ::openArtistPicker else null,
         onDownload = download,
         onShare = rememberTrackSharer(now, current),
+        availability = currentAvailability,
+        onRecheckAvailability = current
+            ?.takeIf { !offline || it.source == "local" }
+            ?.let { track -> { library.recheckTrackAvailability(track) } },
     )
     fun dismissArtistDialog() {
         artistDialog = false
@@ -182,7 +199,8 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     waveStatus = waveStatus,
                     waveStatusMessage = waveStatusMessage,
                     onOpenWaveSettings = { waveSettingsSheetOpen = true },
-                    onRetryWave = playback::retryWave)
+                    onRetryWave = playback::retryWave,
+                    availability = currentAvailability)
                 }
             } else if(page==2) {
                 PlayerLyricsTab(playback, lyricsModel, settings, now, contentInsets,
@@ -191,7 +209,8 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
                     trackActions = trackActions, onTab = onTab, onClose = onClose)
             } else {
                 PlayerQueueTab(playback, library, now, handleBack && tab == page, contentInsets, onTab, onClose,
-                    onOpenWaveSettings = { waveSettingsSheetOpen = true })
+                    onOpenWaveSettings = { waveSettingsSheetOpen = true },
+                    downloads = downloads)
             }
         }
     }
@@ -254,8 +273,12 @@ private fun PlayerQueueTab(
     onTab: (Int) -> Unit,
     onClose: () -> Unit,
     onOpenWaveSettings: () -> Unit = {},
+    downloads: DownloadsViewModel? = null,
 ) {
     val trackIndex by library.trackIndex.collectAsStateWithLifecycle()
+    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val downloadStates = downloads?.downloadStates?.collectAsStateWithLifecycle(initialValue = emptyMap())?.value.orEmpty()
+    val offline = LocalOffline.current
     val waveActive by playback.waveActive.collectAsStateWithLifecycle()
     val waveStatus by playback.waveStatus.collectAsStateWithLifecycle()
     val waveStatusMessage by playback.waveStatusMessage.collectAsStateWithLifecycle()
@@ -362,7 +385,7 @@ private fun PlayerQueueTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (isBusy) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        BrandedSpinner(size = 14.dp, strokeWidth = 2.dp)
                     }
                     Text(
                         bannerText,
@@ -397,7 +420,18 @@ private fun PlayerQueueTab(
                     playback::toggle, trackIndex[item.id]?.let { track -> { library.favorite(track) } }) +
                     (GestureAction.REMOVE to remove)
                 GestureSwipeRow(itemKey, GestureSlot.QUEUE_LEFT, GestureSlot.QUEUE_RIGHT, queueActions) {
-                Row(liquidItemMotion().fillMaxWidth().heightIn(min=76.dp).semantics {selected=active}
+                val trackRecord = trackIndex[item.id]
+                val itemAvailability = resolveQueueItemAvailability(
+                    itemId = item.id,
+                    trackRecord = trackRecord,
+                    offline = offline,
+                    downloadState = downloadStates[item.id],
+                    stored = availabilityStates[item.id],
+                )
+                val itemUnavailable = itemAvailability == TrackAvailability.UNAVAILABLE ||
+                    itemAvailability == TrackAvailability.OFFLINE_UNAVAILABLE ||
+                    itemAvailability == TrackAvailability.EXTERNAL_ONLY
+                Row(liquidItemMotion().fillMaxWidth().heightIn(min=76.dp).alpha(if (itemUnavailable) 0.52f else 1f).semantics {selected=active}
                     .background(highlight,
                         androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).clickable(onClickLabel="Слушать "+item.title){playback.queueIndex(index)}.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -410,6 +444,15 @@ private fun PlayerQueueTab(
                             Text(item.title.ifBlank {"Без названия"},maxLines=2,overflow=TextOverflow.Ellipsis,
                                 color=if(active)Blue else MaterialTheme.colorScheme.onSurface,style=MaterialTheme.typography.bodyMedium)
                             Text(item.artist,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (itemUnavailable) {
+                                Text(
+                                    availabilityDisplayLabel(itemAvailability) ?: "Недоступен",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (itemAvailability == TrackAvailability.UNAVAILABLE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             (item.durationMs.takeIf {it>0}?:trackIndex[item.id]?.durationMs)?.takeIf {it>0}?.let {
                                 Text(clock(it),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -491,6 +534,32 @@ internal fun PlaybackQueueList(
 private val playerArtistSeparator = Regex("(?i)[,;]|\\s+(?:feat(?:uring)?\\.?|ft\\.?)\\s+")
 private val unknownPlayerArtists = setOf("", "неизвестный исполнитель", "unknown artist", "<unknown>")
 
+internal fun resolveQueueItemAvailability(
+    itemId: String,
+    trackRecord: Track?,
+    offline: Boolean,
+    downloadState: String?,
+    stored: TrackAvailabilityRecord?,
+    now: Long = System.currentTimeMillis(),
+): TrackAvailability? {
+    if (trackRecord != null) {
+        return resolveEffectiveTrackAvailability(trackRecord, offline, downloadState, stored, now = now).first
+    }
+    if (downloadState == "complete") return TrackAvailability.AVAILABLE
+    val isLocal = stored?.isLocal == true || itemId.startsWith("local:") || itemId.startsWith("document:")
+    if (isLocal) {
+        return when (stored?.status) {
+            TrackAvailability.AVAILABLE -> TrackAvailability.AVAILABLE
+            TrackAvailability.UNAVAILABLE -> TrackAvailability.UNAVAILABLE
+            TrackAvailability.PENDING -> if (isAvailabilityRecordFresh(stored, now)) TrackAvailability.PENDING else null
+            else -> null
+        }
+    }
+    if (offline) return TrackAvailability.OFFLINE_UNAVAILABLE
+    if (itemId.substringBefore(':', "") == "hitmos") return TrackAvailability.EXTERNAL_ONLY
+    return stored?.takeIf { isAvailabilityRecordFresh(it, now) }?.status
+}
+
 internal fun playerSourceLabel(source: String?, id: String, frosted: Boolean): String? {
     val provider = source ?: id.substringBefore(':').takeIf { frosted && ':' in id } ?: return null
     val resolvedId = id.substringAfter(':', "")
@@ -541,11 +610,12 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
 @Composable
 internal fun rememberReducedMotion():Boolean {
     val resolver=LocalContext.current.contentResolver
-    fun read()=runCatching {Settings.Global.getFloat(resolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f}.getOrDefault(false)
+    fun read()=runCatching {Settings.Global.getFloat(resolver,Settings.Global.ANIMATOR_DURATION_SCALE,1f)<=0f}.getOrDefault(false)
     var disabled by remember(resolver) {mutableStateOf(read())}
     DisposableEffect(resolver) {
         val observer=object:ContentObserver(Handler(Looper.getMainLooper())) {override fun onChange(selfChange:Boolean) {disabled=read()}}
         val registered=runCatching {resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),false,observer)}.isSuccess
+        if (registered) disabled = read()
         onDispose {if(registered)resolver.unregisterContentObserver(observer)}
     }
     return disabled
@@ -583,6 +653,9 @@ internal fun PlayerTimelineContent(
 ) {
     val frost = LocalPlayerFrost.current
     val palette = MaterialTheme.colorScheme
+    val frostTrackColor = remember(frost) {
+        frost?.let { derivedStateOf { it.inkState.value.copy(alpha = .25f) } }
+    }
     val seek = remember(trackId) { PlaybackSeekState() }
     ObservePlaybackSeek(seek) { position.value }
     val renderedPosition = rememberPlaybackDisplayPosition(
@@ -592,9 +665,12 @@ internal fun PlayerTimelineContent(
     )
     PlaybackSeekBar(
         durationMs, renderedPosition, seek, onSeek,
-        fillColor = frost?.ink ?: palette.primary,
-        trackColor = (frost?.ink ?: palette.onSurface).copy(alpha = .25f),
-        timeColor = frost?.muted ?: palette.onSurfaceVariant,
+        fillColor = palette.primary,
+        trackColor = palette.onSurface.copy(alpha = .25f),
+        timeColor = palette.onSurfaceVariant,
+        fillColorState = frost?.inkState,
+        trackColorState = frostTrackColor,
+        timeColorState = frost?.mutedState,
         style = seekBarStyle,
         playing = playing,
     )

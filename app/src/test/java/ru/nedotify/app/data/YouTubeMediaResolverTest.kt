@@ -114,21 +114,25 @@ class YouTubeMediaResolverTest {
                         """.trimIndent()
                     }
                 }
-                "ANDROID_VR" -> {
-                    200 to """{"responseContext":{"visitorData":"Cg1GSVJTVF9WSVNJVE9S"},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
-                }
                 "IOS" -> {
                     assertEquals(YouTubeClientProfile.IOS.userAgent, request.header("User-Agent"))
                     assertEquals(YouTubeClientProfile.IOS.clientHeaderId, request.header("X-YouTube-Client-Name"))
                     assertEquals("Cg1GSVJTVF9WSVNJVE9S", bodyVisitor)
                     assertEquals("Cg1GSVJTVF9WSVNJVE9S", headerVisitor)
-                    200 to """
-                        {
-                          "responseContext":{"visitorData":"Cg1GSVJTVF9WSVNJVE9S"},
-                          "playabilityStatus":{"status":"OK"},
-                          "streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","bitrate":128000,"url":"https://rr2---sn-test.googlevideo.com/videoplayback?id=1&itag=140&c=IOS&expire=2000000000"}]}
-                        }
-                    """.trimIndent()
+                    200 to """{"responseContext":{"visitorData":"Cg1GSVJTVF9WSVNJVE9S"},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+                }
+                "ANDROID_VR" -> {
+                    if (request.url.host == "music.youtube.com") {
+                        200 to """{"responseContext":{"visitorData":"Cg1GSVJTVF9WSVNJVE9S"},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+                    } else {
+                        200 to """
+                            {
+                              "responseContext":{"visitorData":"Cg1GSVJTVF9WSVNJVE9S"},
+                              "playabilityStatus":{"status":"OK"},
+                              "streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","bitrate":128000,"url":"https://rr2---sn-test.googlevideo.com/videoplayback?id=1&itag=140&c=ANDROID_VR&expire=2000000000"}]}
+                            }
+                        """.trimIndent()
+                    }
                 }
                 else -> error("Unexpected client $clientName")
             }
@@ -136,9 +140,9 @@ class YouTubeMediaResolverTest {
 
         val resolver = YouTubeMediaResolver.createForTest(network) { clockMs }
         val first = resolver.resolve(sampleTrack)
-        assertTrue(first.url.contains("c=IOS"))
+        assertTrue(first.url.contains("c=ANDROID_VR"))
         assertEquals(1, visitorFetches)
-        assertEquals(listOf("VISIONOS", "ANDROID_VR", "ANDROID_VR", "IOS"), calls.map { it.first })
+        assertEquals(listOf("VISIONOS", "IOS", "ANDROID_VR", "ANDROID_VR"), calls.map { it.first })
 
         // Second call within TTL reuses cached visitorData on the very first request without re-fetching visitor_id.
         allowPrimary = true
@@ -192,13 +196,13 @@ class YouTubeMediaResolverTest {
             val profile = payload.getJSONObject("context").getJSONObject("client").getString("clientName")
             seen += "${request.url.host}:$profile"
             if (profile == "VISIONOS") throw java.io.IOException("Timeout")
-            assertEquals("ANDROID_VR", profile)
+            assertEquals("IOS", profile)
             200 to """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","url":"https://rr1.googlevideo.com/videoplayback?id=recording"}]}}"""
         }
         val resolved = YouTubeMediaResolver(network).resolve(sampleTrack)
         assertTrue(resolved.url.contains("id=recording"))
         assertEquals(
-            listOf("www.youtube.com:VISIONOS", "music.youtube.com:VISIONOS", "music.youtube.com:ANDROID_VR"),
+            listOf("www.youtube.com:VISIONOS", "music.youtube.com:VISIONOS", "www.youtube.com:IOS"),
             seen,
         )
     }
@@ -277,7 +281,8 @@ class YouTubeMediaResolverTest {
               "streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":128000,"contentLength":"57600000","url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=vod&itag=251&expire=2000000000"}]}
             }
         """.trimIndent()
-        val resolved = YouTubeMediaResolver(resolverNetwork { 200 to vodArchive }).resolve(sampleTrack)
+        val resolved = YouTubeMediaResolver(resolverNetwork { 200 to vodArchive })
+            .resolve(sampleTrack.copy(durationMs = 3_600_000L))
         assertTrue(resolved.url.contains("id=vod"))
     }
 
@@ -295,7 +300,7 @@ class YouTubeMediaResolverTest {
         """.trimIndent()
         val archiveStream = YouTubeMediaResolver(resolverNetwork { request ->
             if (request.url.encodedPath == "/youtubei/v1/visitor_id") 200 to "{}" else 200 to vodArchiveWithHls
-        }).resolve(sampleTrack)
+        }).resolve(sampleTrack.copy(durationMs = 3_600_000L))
         assertTrue(archiveStream.url.contains("id=vod2"))
 
         var attempts = 0
@@ -320,7 +325,7 @@ class YouTubeMediaResolverTest {
                     }
                 """.trimIndent()
             }
-        }).resolve(sampleTrack)
+        }).resolve(sampleTrack.copy(durationMs = 210_000L))
         assertTrue(attempts >= 2)
         assertTrue(cascaded.url.contains("id=fallback-vod"))
     }
@@ -339,8 +344,9 @@ class YouTubeMediaResolverTest {
             playerCalls++
             when (playerCalls) {
                 1 -> 200 to """{"responseContext":{"visitorData":"Cg1XQVJNRURfVklTSVRPUg=="},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
-                2 -> 500 to "server error"
-                3 -> 200 to "not-json"
+                2 -> 200 to """{"responseContext":{"visitorData":"Cg1XQVJNRURfVklTSVRPUg=="},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+                3 -> 500 to "server error"
+                4 -> 200 to "not-json"
                 else -> 200 to """
                     {
                       "responseContext":{"visitorData":"Cg1XQVJNRURfVklTSVRPUg=="},
@@ -353,8 +359,8 @@ class YouTubeMediaResolverTest {
         val stream = YouTubeMediaResolver(network).resolve(sampleTrack)
         assertTrue(stream.url.contains("id=survived"))
         assertEquals("Cg1XQVJNRURfVklTSVRPUg==", seen.first().third)
-        assertEquals("www.youtube.com", seen[2].first)
-        assertEquals("ANDROID_VR", seen[2].second)
+        assertEquals("www.youtube.com", seen[3].first)
+        assertEquals("ANDROID_VR", seen[3].second)
     }
 
     @Test
@@ -463,7 +469,13 @@ class YouTubeMediaResolverTest {
         assertTrue(mediaIdentity(first).startsWith("https://googlevideo.com/videoplayback?"))
 
         assertNotEquals(mediaIdentity(first), mediaIdentity(first.replace("itag=140", "itag=251")))
-        assertNotEquals(mediaIdentity(first), mediaIdentity(first.replace("id=o-ABC", "id=o-XYZ")))
+        // [D-10] Rotating session id=o-... preserves identity when stable itag+lmt+clen tuple is present,
+        // while legacy stripGoogleVideoSessionId=false retains it for backward-compatible offline cache reads.
+        assertEquals(mediaIdentity(first), mediaIdentity(first.replace("id=o-ABC", "id=o-XYZ")))
+        assertNotEquals(
+            mediaIdentity(first, stripGoogleVideoSessionId = false),
+            mediaIdentity(first.replace("id=o-ABC", "id=o-XYZ"), stripGoogleVideoSessionId = false),
+        )
         assertNotEquals(mediaIdentity(first), mediaIdentity(first.replace("clen=500000", "clen=500001")))
         assertNotEquals(mediaIdentity(first), mediaIdentity(first.replace("lmt=1700", "lmt=1701")))
 
@@ -554,5 +566,179 @@ class YouTubeMediaResolverTest {
         assertTrue(stream.url.contains("c=VISIONOS"))
         assertEquals(listOf("music.youtube.com", "www.youtube.com"), visitorHosts)
         assertEquals("Cg1GQUxMQkFDS19WSVNJVA==", firstPlayerVisitor)
+    }
+
+    @Test
+    fun visionOsConnectionFailureIsNotMaskedByLegacyClientLoginRequired() = runBlocking {
+        val seen = mutableListOf<String>()
+        val network = resolverNetwork { request ->
+            if (request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@resolverNetwork 200 to """{"responseContext":{"visitorData":"Cg1LRUNIX1ZJU0lUT1JfMQ=="}}"""
+            }
+            val client = requestJson(request).getJSONObject("context").getJSONObject("client").getString("clientName")
+            seen += "${request.url.host}:$client"
+            when (client) {
+                "VISIONOS" -> throw java.io.IOException("TLS handshake timeout")
+                "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> 403 to "{}"
+                else -> 200 to """{"responseContext":{"visitorData":"Cg1LRUNIX1ZJU0lUT1JfMQ=="},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+            }
+        }
+
+        val resolver = YouTubeMediaResolver(network)
+        val failure = try {
+            resolver.resolve(sampleTrack)
+            null
+        } catch (error: SourceFailure) {
+            error
+        }
+
+        assertTrue("Expected SourceConnectionFailure but got $failure", failure is SourceConnectionFailure)
+        assertEquals("Cg1LRUNIX1ZJU0lUT1JfMQ==", resolver.currentVisitorData())
+        assertTrue(seen.contains("www.youtube.com:VISIONOS"))
+        assertTrue(seen.contains("music.youtube.com:VISIONOS"))
+    }
+
+    @Test
+    fun rotatedVisitorDataOnGuestUnavailableRetriesPrimaryProfileOnce() = runBlocking {
+        val seen = mutableListOf<Pair<String, String?>>()
+        val network = resolverNetwork { request ->
+            val body = requestJson(request)
+            val client = body.getJSONObject("context").getJSONObject("client")
+            val clientName = client.getString("clientName")
+            val visitor = client.optString("visitorData").ifBlank { null }
+            seen += clientName to visitor
+            if (seen.size == 1) {
+                200 to """{"responseContext":{"visitorData":"Cg1GUkVTSF9WSVNJVE9SXzI="},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+            } else {
+                200 to """
+                    {
+                      "responseContext":{"visitorData":"Cg1GUkVTSF9WSVNJVE9SXzI="},
+                      "playabilityStatus":{"status":"OK"},
+                      "streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm; codecs=\"opus\"","bitrate":132000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=rot&itag=251&c=VISIONOS&expire=2000000000"}]}
+                    }
+                """.trimIndent()
+            }
+        }
+
+        val resolver = YouTubeMediaResolver(network)
+        resolver.recordVisitorData("Cg1TVEFMRV9WSVNJVE9SXzE=")
+        val stream = resolver.resolve(sampleTrack)
+        assertTrue(stream.url.contains("id=rot"))
+        assertEquals(
+            listOf(
+                "VISIONOS" to "Cg1TVEFMRV9WSVNJVE9SXzE=",
+                "VISIONOS" to "Cg1GUkVTSF9WSVNJVE9SXzI=",
+            ),
+            seen,
+        )
+    }
+
+    @Test
+    fun visitorIdFallsBackToMainYouTubeHostWhenMusicHostStalls() = runBlocking {
+        val visitorHosts = mutableListOf<String>()
+        var playerVisitor: String? = null
+        val network = resolverNetwork { request ->
+            if (request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                visitorHosts += request.url.host
+                if (request.url.host == "music.youtube.com") {
+                    Thread.sleep(2_200L)
+                    return@resolverNetwork 500 to "slow"
+                }
+                return@resolverNetwork 200 to """{"responseContext":{"visitorData":"Cg1XWVdfVklTSVRPUl9GQUxM"}}"""
+            }
+            playerVisitor = request.header("X-Goog-Visitor-Id")
+            200 to """
+                {
+                  "responseContext":{"visitorData":"Cg1XWVdfVklTSVRPUl9GQUxM"},
+                  "playabilityStatus":{"status":"OK"},
+                  "streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":128000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=1&itag=251&c=VISIONOS&expire=2000000000"}]}
+                }
+            """.trimIndent()
+        }
+
+        val stream = YouTubeMediaResolver(network).resolve(sampleTrack)
+        assertTrue(stream.url.contains("c=VISIONOS"))
+        assertEquals(listOf("music.youtube.com", "www.youtube.com"), visitorHosts)
+        assertEquals("Cg1XWVdfVklTSVRPUl9GQUxM", playerVisitor)
+    }
+
+    @Test
+    fun acceptsLongProtobufVisitorDataOver512Chars() = runBlocking {
+        val longVisitor = "Cg" + "A".repeat(620) + "=="
+        val seenVisitors = mutableListOf<String?>()
+        val network = resolverNetwork { request ->
+            if (request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@resolverNetwork 200 to """{"responseContext":{"visitorData":"$longVisitor"}}"""
+            }
+            seenVisitors += request.header("X-Goog-Visitor-Id")
+            200 to """
+                {
+                  "responseContext":{"visitorData":"$longVisitor"},
+                  "playabilityStatus":{"status":"OK"},
+                  "streamingData":{"adaptiveFormats":[{"mimeType":"audio/webm","bitrate":128000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=longvd&itag=251&c=VISIONOS&expire=2000000000"}]}
+                }
+            """.trimIndent()
+        }
+
+        val resolver = YouTubeMediaResolver(network)
+        val stream = resolver.resolve(sampleTrack)
+        assertTrue(stream.url.contains("id=longvd"))
+        assertEquals(longVisitor, resolver.currentVisitorData())
+        assertEquals(listOf(longVisitor), seenVisitors)
+    }
+
+    @Test
+    fun iosRunsImmediatelyAfterVisionOsBeforeLegacyAndroidVr() = runBlocking {
+        val clients = mutableListOf<String>()
+        val network = resolverNetwork { request ->
+            if (request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@resolverNetwork 200 to """{"responseContext":{"visitorData":"Cg1JT1NfRkFMTEJBQ0s="}}"""
+            }
+            val client = requestJson(request).getJSONObject("context").getJSONObject("client").getString("clientName")
+            clients += client
+            when (client) {
+                "VISIONOS" -> 200 to """{"responseContext":{"visitorData":"Cg1JT1NfRkFMTEJBQ0s="},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+                "IOS" -> 200 to """
+                    {
+                      "responseContext":{"visitorData":"Cg1JT1NfRkFMTEJBQ0s="},
+                      "playabilityStatus":{"status":"OK"},
+                      "streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4","bitrate":128000,"url":"https://rr1---sn-test.googlevideo.com/videoplayback?id=ios2&itag=140&c=IOS&expire=2000000000"}]}
+                    }
+                """.trimIndent()
+                else -> error("Should reach IOS before legacy client $client")
+            }
+        }
+
+        val stream = YouTubeMediaResolver(network).resolve(sampleTrack)
+        assertTrue(stream.url.contains("id=ios2"))
+        assertEquals(listOf("VISIONOS", "IOS"), clients)
+    }
+
+    @Test
+    fun fallsBackToVodHlsManifestOnlyWhenNoClientYieldsDirectAudio() = runBlocking {
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/2000000000/c/VISIONOS/file/index.m3u8"
+        val network = resolverNetwork { request ->
+            if (request.url.encodedPath == "/youtubei/v1/visitor_id") {
+                return@resolverNetwork 200 to """{"responseContext":{"visitorData":"Cg1ITFNfVk9EX0ZBTExC"}}"""
+            }
+            val client = requestJson(request).getJSONObject("context").getJSONObject("client").getString("clientName")
+            if (client == "VISIONOS") {
+                200 to """
+                    {
+                      "responseContext":{"visitorData":"Cg1ITFNfVk9EX0ZBTExC"},
+                      "playabilityStatus":{"status":"OK"},
+                      "videoDetails":{"videoId":"TW9d8vYrVFQ","isLive":false,"isUpcoming":false,"isLiveContent":false,"lengthSeconds":"236"},
+                      "streamingData":{"hlsManifestUrl":"$hlsUrl"}
+                    }
+                """.trimIndent()
+            } else {
+                200 to """{"responseContext":{"visitorData":"Cg1ITFNfVk9EX0ZBTExC"},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+            }
+        }
+
+        val stream = YouTubeMediaResolver(network).resolve(sampleTrack)
+        assertEquals(hlsUrl, stream.url)
+        assertEquals("application/x-mpegURL", stream.mimeType)
+        assertEquals(YouTubeClientProfile.VISIONOS.userAgent, stream.userAgent)
     }
 }

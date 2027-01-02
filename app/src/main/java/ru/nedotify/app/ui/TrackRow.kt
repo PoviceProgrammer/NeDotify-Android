@@ -2,10 +2,13 @@ package ru.nedotify.app.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -26,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
@@ -41,11 +45,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import ru.nedotify.app.data.PlaylistWithCount
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.TrackAvailability
+import ru.nedotify.app.data.TrackAvailabilityRecord
+import ru.nedotify.app.data.availabilityDisplayLabel
 import ru.nedotify.app.data.canDownloadTrack
+import ru.nedotify.app.data.resolveEffectiveTrackAvailability
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.DownloadsViewModel
 import ru.nedotify.app.ui.state.LibraryViewModel
 import ru.nedotify.app.ui.state.PlaybackConnection
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 import kotlin.math.sin
@@ -54,7 +63,8 @@ data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlist
     val downloadState:String?=null,val number:Int?=null,val showDuration:Boolean=false,val promoted:Boolean=false,
     val status: String? = null, val playlistLayout: Boolean = false, val playing: Boolean = false,
     val coverSize: Dp? = null, val downloadPercent: Float? = null,
-    val explicit: Boolean = false, val verticalMenu: Boolean = false)
+    val explicit: Boolean = false, val verticalMenu: Boolean = false,
+    val availability: TrackAvailability? = null, val availabilityReason: String? = null)
 data class TrackRowActions(
     val play:()->Unit,val favorite:()->Unit,val addToPlaylist:(String)->Unit,
     val download:(()->Unit)?=null,val chooseLocalFile:(()->Unit)?=null,
@@ -62,6 +72,7 @@ data class TrackRowActions(
     val downloadFile:(()->Unit)?=null,val playNext:(()->Unit)?=null,
     val dislikeForWave: (() -> Unit)? = null,
     val addToQueue: (() -> Unit)? = null,
+    val recheckAvailability: (() -> Unit)? = null,
 )
 
 private class TrackRowSources(
@@ -69,6 +80,8 @@ private class TrackRowSources(
     val tracks: State<Map<String, Track>>,
     val downloads: State<Map<String, String>>,
     val percentages: State<Map<String, Float>>,
+    val availability: State<Map<String, TrackAvailabilityRecord>>,
+    val offline: State<Boolean>,
 )
 
 private val LocalTrackRowSources = staticCompositionLocalOf<TrackRowSources?> { null }
@@ -79,7 +92,11 @@ private fun trackRowSources(library: LibraryViewModel, downloads: DownloadsViewM
     val tracks = library.trackIndex.collectAsStateWithLifecycle()
     val statuses = downloads.downloadStates.collectAsStateWithLifecycle()
     val percentages = downloads.downloadProgress.collectAsStateWithLifecycle()
-    return remember(now, tracks, statuses, percentages) { TrackRowSources(now, tracks, statuses, percentages) }
+    val availability = library.availabilityStates.collectAsStateWithLifecycle()
+    val offline = rememberUpdatedState(LocalOffline.current)
+    return remember(now, tracks, statuses, percentages, availability, offline) {
+        TrackRowSources(now, tracks, statuses, percentages, availability, offline)
+    }
 }
 
 @Composable
@@ -97,33 +114,57 @@ internal fun WithTrackRowSources(
 fun LibraryTrackRow(track:Track,library:LibraryViewModel,downloads:DownloadsViewModel,playback:PlaybackConnection,
     queue:List<Track>,onPlay:(()->Unit)?=null,onRemoveFromPlaylist:(()->Unit)?=null,allowDelete:Boolean=false,number:Int?=null,
     showDuration:Boolean=false,promoted:Boolean=false,status: String? = null, playlistLayout: Boolean = false,
-    coverSize: Dp? = null, swipeToQueue: Boolean = true, explicit: Boolean = false, verticalMenu: Boolean = false) {
+    coverSize: Dp? = null, swipeToQueue: Boolean = true, explicit: Boolean = false, verticalMenu: Boolean = false,
+    availabilityOverride: TrackAvailability? = null, availabilityReason: String? = null, playlistId: String? = null) {
     val sources = LocalTrackRowSources.current ?: trackRowSources(library, downloads, playback)
-    val row by remember(sources, track, number, showDuration, promoted, status, playlistLayout, coverSize, explicit, verticalMenu) {
+    val row by remember(sources, track, number, showDuration, promoted, status, playlistLayout, coverSize, explicit, verticalMenu, availabilityOverride, availabilityReason) {
         derivedStateOf(structuralEqualityPolicy()) {
             val now = sources.playback.value
             val active = now.id == track.id
             val favorite = sources.tracks.value[track.id]?.favorite ?: track.favorite
             val download = sources.downloads.value[track.id]
+            val (effectiveStatus, effectiveReason) = resolveEffectiveTrackAvailability(
+                track = track,
+                offline = sources.offline.value,
+                downloadState = download,
+                stored = sources.availability.value[track.id],
+                override = availabilityOverride,
+            )
             TrackRowUiState(
                 if (favorite == track.favorite) track else track.copy(favorite = favorite),
                 active, downloadState = download, number = number, showDuration = showDuration, promoted = promoted,
                 status = status, playlistLayout = playlistLayout, playing = active && playlistLayout && now.playing,
                 coverSize = coverSize, downloadPercent = if (download == "downloading") sources.percentages.value[track.id] else null,
                 explicit = explicit, verticalMenu = verticalMenu,
+                availability = effectiveStatus,
+                availabilityReason = availabilityReason?.takeIf(String::isNotBlank) ?: effectiveReason,
             )
         }
     }
+    val blocked = row.availability == TrackAvailability.UNAVAILABLE ||
+        row.availability == TrackAvailability.OFFLINE_UNAVAILABLE ||
+        row.availability == TrackAvailability.EXTERNAL_ONLY
+    val resolvedPlay: () -> Unit = when {
+        row.availability == TrackAvailability.OFFLINE_UNAVAILABLE -> ({ library.reportUnavailableTrack(track, "Трек недоступен в офлайн-режиме") })
+        row.availability == TrackAvailability.EXTERNAL_ONLY -> onPlay ?: ({ library.reportUnavailableTrack(track, "Трек доступен только на сайте источника") })
+        row.availability == TrackAvailability.UNAVAILABLE && track.source == "local" && track.localUri.isBlank() -> ({ library.selectLocalFile(track) })
+        row.availability == TrackAvailability.UNAVAILABLE -> ({ library.reportUnavailableTrack(track, row.availabilityReason) })
+        else -> onPlay ?: ({ playback.play(track, queue) })
+    }
+    val canQueue = !blocked && (track.source != "local" || track.localUri.isNotBlank())
+    val canDownload = !blocked && canDownloadTrack(track)
+    val canRecheck = (!sources.offline.value && track.source != "local") || track.source == "local"
     TrackRowContent(row,TrackRowActions(
-        play=onPlay?:{playback.play(track,queue)},favorite={library.favorite(track)},addToPlaylist={library.addToPlaylist(it,track)},
-        download=if(canDownloadTrack(track))({downloads.download(track)}) else null,
+        play=resolvedPlay,favorite={library.favorite(track)},addToPlaylist={library.addToPlaylist(it,track)},
+        download=if(canDownload)({downloads.download(track)}) else null,
         chooseLocalFile=if(track.source=="local")({library.selectLocalFile(track)}) else null,
         removeFromPlaylist=onRemoveFromPlaylist,delete=if(allowDelete)({library.deleteTrack(track)}) else null,
-        downloadFile=if(canDownloadTrack(track))({downloads.downloadAudioFile(track)}) else null,
-        playNext=if(track.source!="local" || track.localUri.isNotBlank()) ({playback.playNext(track)}) else null,
+        downloadFile=if(canDownload)({downloads.downloadAudioFile(track)}) else null,
+        playNext=if(canQueue) ({playback.playNext(track)}) else null,
         dislikeForWave = { library.dislikeForWave(track) },
-        addToQueue=if(track.source!="local" || track.localUri.isNotBlank()) ({playback.addToQueue(track)}) else null,
-    ),playlistsFlow=library.playlists, swipeToQueue=swipeToQueue)
+        addToQueue=if(canQueue) ({playback.addToQueue(track)}) else null,
+        recheckAvailability=if(canRecheck) ({library.recheckTrackAvailability(track, playlistId)}) else null,
+    ),playlistsFlow=library.playlists, swipeToQueue=swipeToQueue && !blocked)
 }
 
 internal fun trackPlatformLabel(source: String): String? = when (source.lowercase()) {
@@ -146,11 +187,12 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
     var choosePlaylist by rememberSaveable(track.id) {mutableStateOf(false)}
     var confirmDelete by rememberSaveable(track.id) {mutableStateOf(false)}
     val palette = MaterialTheme.colorScheme
-    val duration = if (LocalReduceMotion.current) 0 else DesignTokens.Motion.fast
+    val reduced = LocalReduceMotion.current
+    val colorSpec = BrandedMotion.state<Color>(reduced)
     val highlight by animateColorAsState(palette.onSurface.copy(alpha = if (state.active) .065f else 0f),
-        tween(duration, easing = LiquidEase), label = "track-highlight")
+        colorSpec, label = "track-highlight")
     val titleColor by animateColorAsState(if (state.active) palette.primary else palette.onSurface,
-        tween(duration, easing = LiquidEase), label = "track-title")
+        colorSpec, label = "track-title")
     val card = if (state.promoted) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .72f))
         .padding(start = 9.dp) else Modifier
     val minHeight = if (state.playlistLayout) 56.dp else 60.dp
@@ -165,10 +207,23 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
         val start = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - thickness
         drawRect(palette.primary, Offset(start, (size.height - lineHeight) / 2), Size(thickness, lineHeight))
     } else Modifier
-    LibraryTrackSwipe(track.id, swipeToQueue, actions.playNext, actions.addToQueue, actions.favorite) {
+    val dimmed = state.availability == TrackAvailability.UNAVAILABLE || state.availability == TrackAvailability.OFFLINE_UNAVAILABLE
+    val blockingAvailability = state.availability == TrackAvailability.UNAVAILABLE ||
+        state.availability == TrackAvailability.OFFLINE_UNAVAILABLE ||
+        state.availability == TrackAvailability.EXTERNAL_ONLY
+    val blockingCaption = if (blockingAvailability) {
+        availabilityDisplayLabel(state.availability, state.availabilityReason)
+    } else {
+        null
+    }
+    val shownStatus = if (blockingCaption == null) state.status else null
+    val availabilityCaption = blockingCaption
+        ?: if (shownStatus == null) availabilityDisplayLabel(state.availability, state.availabilityReason) else null
+    LibraryTrackSwipe(track.id, swipeToQueue && !dimmed, actions.playNext, actions.addToQueue, actions.favorite) {
         Row(Modifier.fillMaxWidth().heightIn(min=minHeight).clip(RoundedCornerShape(DesignTokens.Radius.small.dp))
             .then(card).background(highlight).then(accentLine).semantics { if (state.active) selected = true },verticalAlignment=Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min=minHeight).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=actions.play)
+            Row(Modifier.weight(1f).heightIn(min=minHeight).graphicsLayer { alpha = if (dimmed) 0.52f else 1f }
+                .clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=actions.play)
                 .padding(vertical=if (state.playlistLayout) 6.dp else 8.dp),verticalAlignment=Alignment.CenterVertically) {
                 state.number?.let { number ->
                     Box(Modifier.width(if (state.playlistLayout) 32.dp else 24.dp),
@@ -191,8 +246,8 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                         Text(track.title, maxLines=if (state.playlistLayout) 1 else 2, overflow=TextOverflow.Ellipsis, modifier=Modifier.weight(1f,fill=false),
                             color=titleColor, style=MaterialTheme.typography.titleSmall)
                         if (!state.playlistLayout) AnimatedVisibility(track.favorite,
-                            enter=expandHorizontally(tween(duration,easing=LiquidEase))+fadeIn(tween(duration)),
-                            exit=shrinkHorizontally(tween(duration,easing=LiquidEase))+fadeOut(tween(duration))) {
+                            enter = if (reduced) EnterTransition.None else expandHorizontally(BrandedMotion.state(false)) + fadeIn(BrandedMotion.state(false)),
+                            exit = if (reduced) ExitTransition.None else shrinkHorizontally(BrandedMotion.switch(false)) + fadeOut(BrandedMotion.switch(false))) {
                             AnimatedIcon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
                         }
                     }
@@ -217,7 +272,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                             }
                         }
                     }
-                    state.status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant) }
+                    shownStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant) }
                     if (state.promoted) Text(if (track.durationMs > 0) "Трек · ${clock(track.durationMs)}" else "Трек",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val downloadLabel = when (state.downloadState) {
@@ -241,7 +296,17 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                             color = if (state.downloadState in setOf("failed", "remove_failed")) palette.error else palette.onSurfaceVariant,
                         )
                     }
-                    if(track.source=="local" && track.localUri.isBlank())Text("Нужно выбрать аудиофайл",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (availabilityCaption != null) {
+                        Text(
+                            availabilityCaption,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.availability == TrackAvailability.UNAVAILABLE) palette.error else palette.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (track.source=="local" && track.localUri.isBlank()) {
+                        Text("Нужно выбрать аудиофайл",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 if (state.showDuration && !state.promoted && track.durationMs > 0) Text(clock(track.durationMs), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
@@ -267,6 +332,9 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                     LiquidMenuAction("Добавить в плейлист", { choosePlaylist=true;menu=false }, AppIcons.AddToQueue)
                     actions.dislikeForWave?.let { block ->
                         LiquidMenuAction("Не предлагать в Моей волне", { menu = false; block() }, AppIcons.Hide)
+                    }
+                    actions.recheckAvailability?.let { recheck ->
+                        LiquidMenuAction("Проверить доступность", { menu = false; recheck() }, AppIcons.Refresh)
                     }
                     actions.removeFromPlaylist?.let { remove ->
                         LiquidMenuAction("Убрать из плейлиста", { menu=false;remove() }, AppIcons.Remove)
@@ -311,7 +379,7 @@ internal fun TrackPlaylistPicker(playlists: List<PlaylistWithCount>, onDismiss: 
             Column(Modifier.fillMaxWidth()) {
                 if (playlists.isEmpty()) Text("Создайте плейлист в библиотеке")
                 playlists.forEach { item ->
-                    LiquidMenuAction(item.playlist.name, { onSelect(item.playlist.id); onDismiss() }, AppIcons.Library)
+                    LiquidMenuAction(item.playlist.name, { onSelect(item.playlist.id); onDismiss() }, AppIcons.Library, closeOnClick = true)
                 }
             }
         },
@@ -322,7 +390,8 @@ internal fun TrackPlaylistPicker(playlists: List<PlaylistWithCount>, onDismiss: 
 internal fun PlaylistPlaybackMark(playing: Boolean) {
     val color = MaterialTheme.colorScheme.primary
     val lifecycleStarted = rememberLifecycleStarted()
-    if (!playing || !lifecycleStarted || LocalReduceMotion.current || LocalPowerSave.current) {
+    val chromeVisible = LocalChromeContentVisible.current
+    if (!playing || !lifecycleStarted || !chromeVisible || LocalReduceMotion.current || LocalPowerSave.current) {
         AnimatedIcon(LiquidIcons.Soundwave, if (playing) "Воспроизводится" else "На паузе", Modifier.size(16.dp), tint = color)
         return
     }

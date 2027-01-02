@@ -125,6 +125,23 @@ class PlaylistLinkImporterTest {
         assertTrue(error.message.orEmpty().contains("подключите", ignoreCase = true))
     }
 
+    @Test fun `A-12 spotifyEmbed filters out local tracks across all local markers`() {
+        val html = """
+            <script type="application/json" id="__NEXT_DATA__">
+              {"props":{"pageProps":{"state":{"data":{"entity":{"name":"Mixed","totalCount":5,"trackList":[
+                {"uri":"spotify:track:0aBcDeFgHiJkLmNoPqRsTu","title":"Real Song","subtitle":"Real Artist","duration":210000},
+                {"uri":"spotify:track:1aBcDeFgHiJkLmNoPqRsTu","title":"Local Camel","subtitle":"Local Artist","duration":180000,"isLocal":true},
+                {"uri":"spotify:track:2aBcDeFgHiJkLmNoPqRsTu","title":"Local Snake","subtitle":"Local Artist","duration":180000,"is_local":true},
+                {"uri":"SPOTIFY:LOCAL:Artist:Album:Title:180","title":"Local URI","subtitle":"Local Artist","duration":180000},
+                {"track":{"id":"3aBcDeFgHiJkLmNoPqRsTu","name":"Nested Local","type":"track","isLocal":true,"artists":[{"name":"Nested Artist"}]}}
+              ]}}}}}}
+            </script>
+        """.trimIndent()
+        val preview = parseSpotifyEmbed(html)
+        assertEquals(listOf("0aBcDeFgHiJkLmNoPqRsTu"), preview.tracks.map { it.id })
+        assertEquals("Real Song", preview.tracks.single().title)
+    }
+
     @Test fun youtubeBrowseUsesPlaylistIdAndContinuation() = runBlocking {
         val requestContinuations = mutableListOf<String?>()
         fun item(id: String, title: String) = """{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"$id"},
@@ -238,7 +255,7 @@ class PlaylistLinkImporterTest {
 
     @Test fun soundCloudPlaylistKeepsPublicTrackMetadataWhenFullAudioIsUnavailable() = runBlocking {
         fun row(id: Int, policy: String, protocol: String, sharing: String = "public") =
-            """{"id":$id,"streamable":true,"policy":"$policy","sharing":"$sharing","title":"Track $id","duration":30000,"full_duration":180000,"permalink_url":"https://soundcloud.com/artist/track-$id","user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api.soundcloud.com/audio","format":{"protocol":"$protocol"}}]}}"""
+            """{"id":$id,"streamable":true,"policy":"$policy","sharing":"$sharing","title":"Track $id","duration":${if (policy == "SNIP") 30000 else 180000},"full_duration":180000,"permalink_url":"https://soundcloud.com/artist/track-$id","user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api.soundcloud.com/audio","format":{"protocol":"$protocol"}}]}}"""
         val rows = listOf(row(1, "ALLOW", "progressive"), row(2, "BLOCK", "hls"),
             row(3, "SNIP", "hls"), row(4, "ALLOW", "ctr-hls"), row(5, "BLOCK", "hls", "private")).joinToString(",")
         val soundCloud = SoundCloudClient(network { request ->

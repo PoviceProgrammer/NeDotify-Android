@@ -74,7 +74,7 @@ internal class DualDeckPlayer(
     var onHandover:(String)->Unit={}
     /** A real user action: it supersedes the running restore/autoplay/refresh requests. */
     var onUserInteraction:()->Unit={}
-    var onStandbyError:(MediaItem)->Unit={}
+    var onStandbyError:(MediaItem, PlaybackException)->Unit={_,_->}
     /** The playback environment changed or another controller paused: a queued play must not resume. */
     var onPlaybackInterrupted:(explicitPause:Boolean)->Unit={}
     /** The gate refused the play: the controller must be able to tell "refused" from "succeeded". */
@@ -162,7 +162,7 @@ internal class DualDeckPlayer(
                 override fun onPlayerError(error:PlaybackException) {
                     if(slot!=activeSlot) {
                         blockedFor=currentKey()
-                        deck.currentMediaItem?.let(onStandbyError)
+                        deck.currentMediaItem?.let { onStandbyError(it, error) }
                     }
                     cancelTransition()
                 }

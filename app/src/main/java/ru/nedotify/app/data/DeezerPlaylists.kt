@@ -140,7 +140,7 @@ internal class DeezerPlaylists(
 }
 
 /** Deezer error code 800 ("no data"): the playlist id does not exist. */
-internal class DeezerPlaylistNotFound : SourceFailure("Плейлист Deezer не найден")
+internal class DeezerPlaylistNotFound : SourceFailure("Плейлист Deezer не найден", httpCode = 404)
 
 internal data class DeezerPlaylist(
     val id: String,

@@ -1,7 +1,5 @@
 package ru.nedotify.app.ui
 
-import android.app.Activity
-import android.content.ContextWrapper
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -29,14 +27,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -49,13 +45,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.util.lerp
-import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import ru.nedotify.app.ui.style.BrandedMotion
 import ru.nedotify.app.ui.style.LocalUiStyle
 import ru.nedotify.app.ui.style.UiStyle
 import androidx.compose.ui.unit.sp
@@ -165,6 +168,10 @@ internal fun BrandedPlaylistPage(
     val backdropCover = if (artworkEnabled) covers.firstOrNull() else null
     val hasArtwork = backdropCover != null
     val ink = if (hasArtwork) Color.White else palette.onBackground
+    val translucentBlurredBar = collection == LibraryTrackCollection.DOWNLOADS
+    val glassStyle = LocalGlassStyle.current
+    val topBarBlurEnabled = translucentBlurredBar && LocalGlass.current && glassStyle.enabled && glassStyle.tier != "none" && !LocalPowerSave.current
+    val topBarHaze = remember { HazeState() }
     val searchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     fun focusSearch() {
@@ -180,18 +187,14 @@ internal fun BrandedPlaylistPage(
             runCatching { searchFocus.requestFocus() }
         }
     }
-    // White status glyphs stay readable over the darkened artwork top in light themes.
-    if (hasArtwork && palette.background.luminance() >= .5f) {
-        val view = LocalView.current
-        DisposableEffect(view) {
-            val activity = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<Activity>().firstOrNull()
-            val controller = activity?.let { WindowCompat.getInsetsController(it.window, view) }
-            val previous = controller?.isAppearanceLightStatusBars
-            controller?.isAppearanceLightStatusBars = false
-            onDispose {
-                if (controller != null && previous != null) controller.isAppearanceLightStatusBars = previous
-            }
+    // Report artwork status bar contrast to MusicApp so overlapping transitions never clobber system icons.
+    val statusBarHost = LocalRouteStatusBar.current
+    if (statusBarHost != null) {
+        val owner = remember { Any() }
+        val routeKey = remember { statusBarHost.routeKey }
+        SideEffect { statusBarHost.report(owner, routeKey, hasArtwork) }
+        DisposableEffect(owner) {
+            onDispose { statusBarHost.clear(owner) }
         }
     }
     Box(modifier.fillMaxSize()) {
@@ -204,8 +207,15 @@ internal fun BrandedPlaylistPage(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
-        LazyColumn(Modifier.fillMaxSize().testTag("playlist-tracks").then(scroll), state = listState,
-            contentPadding = PaddingValues(bottom = 20.dp + bottom)) {
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .then(if (topBarBlurEnabled) Modifier.hazeSource(topBarHaze) else Modifier)
+                .testTag("playlist-tracks")
+                .then(scroll),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 20.dp + bottom),
+        ) {
             item(key = "hero") {
                 Box(Modifier.fillMaxWidth()
                     .heightIn(min = statusTop + PlaylistHeroBodyMinHeight)
@@ -275,6 +285,8 @@ internal fun BrandedPlaylistPage(
             backdropCover = backdropCover, ink = ink, statusTop = statusTop,
             progress = collapseProgress, compactForA11y = compactForA11y, playEnabled = playEnabled,
             onSearch = ::focusSearch,
+            translucentBlurred = translucentBlurredBar,
+            hazeState = if (topBarBlurEnabled) topBarHaze else null,
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }
@@ -392,7 +404,7 @@ private fun PlaylistBackdropArtwork(url: String, modifier: Modifier = Modifier) 
     val request = remember(model, context, reduced) {
         model?.let {
             ImageRequest.Builder(context).data(it)
-                .crossfade(if (reduced) 0 else 160)
+                .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
                 .size(1024, 1024)
                 .build()
         }
@@ -445,6 +457,7 @@ private fun PlaylistHeroContent(
  * fades out and the bar fills with the first playlist cover under a light
  * scrim, with rounded bottom corners.
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 private fun PlaylistTopBar(
     state: LiquidPlaylistState,
@@ -458,9 +471,12 @@ private fun PlaylistTopBar(
     compactForA11y: Boolean,
     playEnabled: Boolean,
     onSearch: () -> Unit,
+    translucentBlurred: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = MaterialTheme.colorScheme
+    val glassStyle = LocalGlassStyle.current
     val moreVisible by remember(progress) { derivedStateOf { progress.value < .55f } }
     val shuffleEnabled = playEnabled && !state.loading
     val stripScrim = remember {
@@ -485,9 +501,45 @@ private fun PlaylistTopBar(
                     shape = compactShape
                     clip = true
                 }
-                .background(if (backdropCover == null) palette.background else Color.Transparent)
+                .background(
+                    when {
+                        translucentBlurred -> Color.Transparent
+                        backdropCover == null -> palette.background
+                        else -> Color.Transparent
+                    },
+                )
         ) {
-            if (backdropCover != null) {
+            if (translucentBlurred) {
+                if (hazeState != null) {
+                    val blurRadius = if (glassStyle.tier == "ultra") 22.dp else 16.dp
+                    val hazeScale = if (glassStyle.tier == "ultra") HazeInputScale.Fixed(0.75f) else HazeInputScale.Fixed(0.45f)
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .hazeEffect(
+                                state = hazeState,
+                                style = HazeStyle(
+                                    backgroundColor = palette.background,
+                                    tint = HazeTint(Color.Black.copy(alpha = 0.36f)),
+                                    blurRadius = blurRadius,
+                                    noiseFactor = 0f,
+                                    fallbackTint = HazeTint(palette.background.copy(alpha = 0.76f)),
+                                ),
+                            ) {
+                                inputScale = hazeScale
+                            },
+                    )
+                } else {
+                    Box(Modifier.matchParentSize().background(palette.background.copy(alpha = 0.78f)))
+                }
+                if (backdropCover != null) {
+                    PlaylistBackdropArtwork(
+                        backdropCover,
+                        Modifier.fillMaxSize().graphicsLayer { alpha = 0.46f },
+                    )
+                    Box(Modifier.fillMaxSize().background(stripScrim))
+                }
+            } else if (backdropCover != null) {
                 PlaylistBackdropArtwork(backdropCover, Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .34f)))
                 Box(Modifier.fillMaxSize().background(stripScrim))
@@ -519,16 +571,12 @@ private fun PlaylistTopBar(
             if (collection == null) {
                 Box(
                     Modifier
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            val reveal = 1f - smoothstep(progress.value, .25f, .70f)
-                            val width = (placeable.width * reveal).roundToInt().coerceAtLeast(0)
-                            layout(width, placeable.height) {
-                                if (width > 0) placeable.placeRelative(0, 0)
-                            }
-                        }
                         .graphicsLayer {
-                            alpha = (1f - smoothstep(progress.value, .25f, .65f)).coerceIn(0f, 1f)
+                            val reveal = (1f - smoothstep(progress.value, .25f, .65f)).coerceIn(0f, 1f)
+                            alpha = reveal
+                            val scale = lerp(0.85f, 1f, reveal)
+                            scaleX = scale
+                            scaleY = scale
                         }
                         .then(if (!moreVisible) Modifier.semantics { hideFromAccessibility() } else Modifier)
                 ) {

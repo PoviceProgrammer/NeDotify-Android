@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,7 +58,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -71,6 +75,7 @@ import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -103,8 +108,14 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
+private val SoundwaveAlphasDark = floatArrayOf(0.42f, 0.28f, 0.18f)
+private val SoundwaveAlphasLight = floatArrayOf(0.36f, 0.24f, 0.16f)
+private val SoundwaveFreqs = floatArrayOf(2.4f, 3.6f, 5.0f)
+private val SoundwavePhaseOffsets = floatArrayOf(0f, 1.15f, 2.3f)
+
 private class SoundwavePathPool {
     val paths = Array(3) { Path() }
+    val amps = FloatArray(3)
 }
 
 private class SoundwaveMotionState {
@@ -170,9 +181,9 @@ internal fun MyWaveHero(
         lerp(palette.surfaceContainerHigh, modeTint, if (dark) 0.24f else 0.15f)
     }
 
-    val colorSpec = if (reduced) snap<Color>() else tween<Color>(durationMillis = 480, easing = LiquidEase)
-    val heroAccent by animateColorAsState(rawHeroAccent, colorSpec, label = "wave-hero-accent")
-    val backdropUpper by animateColorAsState(rawBackdropUpper, colorSpec, label = "wave-hero-upper")
+    val colorSpec = BrandedMotion.palette<Color>(reduced)
+    val heroAccent = animateColorAsState(rawHeroAccent, colorSpec, label = "wave-hero-accent")
+    val backdropUpper = animateColorAsState(rawBackdropUpper, colorSpec, label = "wave-hero-upper")
 
     val vinylAngle = rememberVinylRotationAngle(
         enabled = true,
@@ -267,15 +278,15 @@ internal fun MyWaveHero(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0f to palette.background.copy(alpha = 0f),
-                        0.28f to backdropUpper.copy(alpha = secondaryGlowAlpha),
-                        0.72f to heroAccent.copy(alpha = secondaryGlowAlpha * 0.6f),
+                        0.28f to backdropUpper.value.copy(alpha = secondaryGlowAlpha),
+                        0.72f to heroAccent.value.copy(alpha = secondaryGlowAlpha * 0.6f),
                         1f to palette.background.copy(alpha = 0f),
                     ),
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to heroAccent.copy(alpha = backdropAlpha),
-                        0.62f to backdropUpper.copy(alpha = backdropAlpha * 0.35f),
+                        0f to heroAccent.value.copy(alpha = backdropAlpha),
+                        0.62f to backdropUpper.value.copy(alpha = backdropAlpha * 0.35f),
                         1f to Color.Transparent,
                         center = glowCenter,
                         radius = glowRadius,
@@ -293,29 +304,36 @@ internal fun MyWaveHero(
                 .height(126.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val wavePrimary = heroAccent
+            val density = LocalDensity.current
+            val waveStrokes = remember(density) {
+                with(density) {
+                    arrayOf(
+                        Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+            val waveAlphas = if (dark) SoundwaveAlphasDark else SoundwaveAlphasLight
             val waveSecondary = palette.onBackground
             Canvas(Modifier.fillMaxSize().testTag("my-wave-soundwaves")) {
                 val centerY = size.height * 0.5f
                 val maxAmp = size.height * 0.34f
                 val phase = wavePhase.floatValue
-                val amps = floatArrayOf(
-                    maxAmp * waveBass.floatValue,
-                    maxAmp * 0.78f * waveMid.floatValue,
-                    maxAmp * 0.56f * waveHigh.floatValue,
-                )
-                val alphas = if (dark) floatArrayOf(0.42f, 0.28f, 0.18f) else floatArrayOf(0.36f, 0.24f, 0.16f)
-                val strokes = floatArrayOf(2.dp.toPx(), 1.5.dp.toPx(), 1.1.dp.toPx())
-                val freqs = floatArrayOf(2.4f, 3.6f, 5.0f)
-                val phaseOffsets = floatArrayOf(0f, 1.15f, 2.3f)
+                val amps = pathPool.amps
+                amps[0] = maxAmp * waveBass.floatValue
+                amps[1] = maxAmp * 0.78f * waveMid.floatValue
+                amps[2] = maxAmp * 0.56f * waveHigh.floatValue
+                val wavePrimary = heroAccent.value
                 val steps = 44
+                val twoPi = 2f * PI.toFloat()
 
                 for (layer in 0..2) {
                     val path = pathPool.paths[layer]
-                    path.reset()
+                    path.rewind()
                     val amp = amps[layer]
-                    val freq = freqs[layer]
-                    val pOff = phaseOffsets[layer]
+                    val freq = SoundwaveFreqs[layer]
+                    val pOff = SoundwavePhaseOffsets[layer]
                     for (step in 0..steps) {
                         val t = step / steps.toFloat()
                         val x = t * size.width
@@ -323,14 +341,14 @@ internal fun MyWaveHero(
                         val edgeEnvelope = sin(t * PI).toFloat()
                         val distFromCenter = abs(t - 0.5f) * 2f
                         val centerDuck = (0.35f + 0.65f * distFromCenter.coerceIn(0f, 1f))
-                        val y = centerY + sin(t * freq * 2f * PI.toFloat() + phase + pOff) * amp * edgeEnvelope * centerDuck
+                        val y = centerY + sin(t * freq * twoPi + phase + pOff) * amp * edgeEnvelope * centerDuck
                         if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
                     }
                     val color = if (layer == 0) wavePrimary else lerp(wavePrimary, waveSecondary, 0.25f)
                     drawPath(
                         path = path,
-                        color = color.copy(alpha = alphas[layer]),
-                        style = Stroke(width = strokes[layer], cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        color = color.copy(alpha = waveAlphas[layer]),
+                        style = waveStrokes[layer],
                     )
                 }
             }
@@ -375,15 +393,28 @@ internal fun MyWaveHero(
                 )
                 if (showModePill) {
                     val modeCaption = waveModeCaption(state.waveSettings)
-                    val pillBackground = lerp(palette.surfaceContainerHigh, heroAccent, if (dark) 0.22f else 0.14f)
-                    val pillBorder = heroAccent.copy(alpha = if (dark) 0.42f else 0.34f)
+                    val pillMix = if (dark) 0.22f else 0.14f
+                    val pillBorderAlpha = if (dark) 0.42f else 0.34f
                     Row(
                         modifier = Modifier
                             .testTag("my-wave-mode-pill")
                             .heightIn(min = 32.dp)
                             .clip(CircleShape)
-                            .background(pillBackground)
-                            .border(1.dp, pillBorder, CircleShape)
+                            .drawBehind {
+                                drawRect(lerp(palette.surfaceContainerHigh, heroAccent.value, pillMix))
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val strokePx = 1.dp.toPx()
+                                val radius = (size.minDimension - strokePx) / 2f
+                                drawRoundRect(
+                                    color = heroAccent.value.copy(alpha = pillBorderAlpha),
+                                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                                    size = Size(size.width - strokePx, size.height - strokePx),
+                                    cornerRadius = CornerRadius(radius, radius),
+                                    style = Stroke(width = strokePx),
+                                )
+                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = rememberBrandedIndication(),
@@ -531,8 +562,8 @@ internal fun MyWaveHero(
 @Composable
 private fun WaveVinylDisc(
     artwork: String,
-    accent: Color,
-    angleState: androidx.compose.runtime.State<Float>,
+    accent: State<Color>,
+    angleState: State<Float>,
     size: Dp,
     onClick: (() -> Unit)? = null,
 ) {
@@ -571,7 +602,7 @@ private fun WaveVinylDisc(
                 drawCircle(Color.White.copy(alpha = 0.12f), radius = radius * 0.88f, style = Stroke(grooveStroke))
                 drawCircle(Color.White.copy(alpha = 0.08f), radius = radius * 0.76f, style = Stroke(grooveStroke))
                 drawCircle(Color.White.copy(alpha = 0.06f), radius = radius * 0.64f, style = Stroke(grooveStroke))
-                drawCircle(accent.copy(alpha = 0.16f), radius = radius * 0.52f, style = Stroke(grooveStroke))
+                drawCircle(accent.value.copy(alpha = 0.16f), radius = radius * 0.52f, style = Stroke(grooveStroke))
                 // Small radial groove marker so rotation is smoothly perceptible even with neutral label.
                 drawLine(
                     color = Color.White.copy(alpha = 0.18f),
@@ -593,7 +624,7 @@ private fun WaveVinylDisc(
                 model?.let {
                     ImageRequest.Builder(context)
                         .data(it)
-                        .crossfade(if (reduced) 0 else 220)
+                        .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
                         .build()
                 }
             }
@@ -601,7 +632,7 @@ private fun WaveVinylDisc(
                 Modifier
                     .size(labelSize)
                     .clip(CircleShape)
-                    .background(lerp(Color(0xFF1F222C), accent, 0.36f))
+                    .drawBehind { drawRect(lerp(Color(0xFF1F222C), accent.value, 0.36f)) }
                     .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {

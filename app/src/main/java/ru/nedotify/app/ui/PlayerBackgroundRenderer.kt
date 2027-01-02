@@ -2,7 +2,6 @@ package ru.nedotify.app.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,7 +10,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -27,25 +25,24 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import ru.nedotify.app.data.PlayerBackgroundStyle
+import ru.nedotify.app.ui.style.BrandedMotion
 
 private const val MESH_CYCLE_MILLIS = 22_000
 private const val MESH_TWO_PI = (2.0 * PI).toFloat()
@@ -94,7 +91,8 @@ internal fun PlayerBackgroundStyle.usesDarkBackdrop(darkTheme: Boolean): Boolean
 @Composable
 private fun rememberMeshDriftClock(active: Boolean): State<Float> {
     val started = rememberLifecycleStarted()
-    if (!active || !started) return remember { mutableFloatStateOf(0f) }
+    val visible = LocalChromeContentVisible.current
+    if (!active || !started || !visible) return remember { mutableFloatStateOf(0f) }
     val transition = rememberInfiniteTransition(label = "player-mesh-drift")
     return transition.animateFloat(
         initialValue = 0f,
@@ -114,6 +112,13 @@ private fun rememberMeshDriftClock(active: Boolean): State<Float> {
  * - Slow, breathing multi-color fluid mesh gradient for BLENDED during playback
  * - Smooth adaptive foreground ink/muted/active contrast interpolation
  */
+private data class FrostColorTargets(
+    val ink: Color,
+    val muted: Color,
+    val active: Color,
+    val lightweight: Boolean,
+)
+
 internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
     @Composable
     override fun resolveColors(input: PlayerBackgroundInput): PlayerFrostColors {
@@ -121,10 +126,10 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
         val lightweight = input.powerSave || !input.glassEnabled
         val palette = input.atmosphere?.playerPalette
         val neutral = if (input.dark) Color(0xFF202127) else Color(0xFFDADCE1)
-        val colorSpec = if (input.reducedMotion) snap<Color>() else tween(420, easing = FastOutSlowInEasing)
+        val colorSpec = BrandedMotion.palette<Color>(input.reducedMotion)
 
         val target = when (input.style) {
-            PlayerBackgroundStyle.NONE -> PlayerFrostColors(
+            PlayerBackgroundStyle.NONE -> FrostColorTargets(
                 ink = scheme.onBackground,
                 muted = scheme.onSurfaceVariant,
                 active = scheme.primary,
@@ -140,7 +145,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                 } else {
                     scheme.primary
                 }
-                PlayerFrostColors(
+                FrostColorTargets(
                     ink = ink,
                     muted = ink.copy(alpha = if (input.dark) 0.76f else 0.72f),
                     active = active,
@@ -151,7 +156,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
             PlayerBackgroundStyle.BLENDED -> {
                 val base = palette?.base ?: neutral
                 val ink = base.mix(if (input.dark) Color(0xFFFFFDF7) else Color(0xFF191917), 0.06f)
-                PlayerFrostColors(
+                FrostColorTargets(
                     ink = ink,
                     muted = ink.copy(alpha = if (input.dark) 0.79f else 0.78f),
                     active = base.mix(if (input.dark) Color(0xFFFFE7AC) else Color(0xFF2F2514), 0.14f),
@@ -162,7 +167,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
             PlayerBackgroundStyle.COVER -> {
                 val base = palette?.base ?: Color(0xFF1B1C22)
                 val ink = base.mix(Color(0xFFFFFDF7), 0.05f)
-                PlayerFrostColors(
+                FrostColorTargets(
                     ink = ink,
                     muted = ink.copy(alpha = 0.78f),
                     active = base.mix(Color(0xFFFFE7AC), 0.14f),
@@ -175,7 +180,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                 val preferredInk = if (solidTarget.luminance() < 0.38f) Color(0xFFFFFDF7) else Color(0xFF17181B)
                 val ink = contrastInk(solidTarget, preferredInk)
                 val activePreferred = if (solidTarget.luminance() < 0.38f) Color(0xFFFFE7AC) else Color(0xFF2B2111)
-                PlayerFrostColors(
+                FrostColorTargets(
                     ink = ink,
                     muted = ink.copy(alpha = 0.84f),
                     active = contrastInk(solidTarget, activePreferred),
@@ -184,10 +189,17 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
             }
         }
 
-        val ink by animateColorAsState(target.ink, colorSpec, label = "player-ink")
-        val muted by animateColorAsState(target.muted, colorSpec, label = "player-muted")
-        val active by animateColorAsState(target.active, colorSpec, label = "player-active")
-        return PlayerFrostColors(ink = ink, muted = muted, active = active, lightweight = target.lightweight)
+        val inkState = animateColorAsState(target.ink, colorSpec, label = "player-ink")
+        val mutedState = animateColorAsState(target.muted, colorSpec, label = "player-muted")
+        val activeState = animateColorAsState(target.active, colorSpec, label = "player-active")
+        return remember(inkState, mutedState, activeState, target.lightweight) {
+            PlayerFrostColors(
+                inkState = inkState,
+                mutedState = mutedState,
+                activeState = activeState,
+                lightweight = target.lightweight,
+            )
+        }
     }
 
     @Composable
@@ -198,8 +210,8 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
     ) {
         val scheme = MaterialTheme.colorScheme
         val lightweight = input.powerSave || !input.glassEnabled
-        val colorDuration = if (input.reducedMotion || lightweight) 0 else 650
-        val modeFadeDuration = if (input.reducedMotion) 0 else 500
+        val colorAnimSpec = if (input.reducedMotion || lightweight) snap<Color>() else tween(BrandedMotion.Atmospheric, easing = LiquidEase)
+        val modeFadeSpec = if (input.reducedMotion) snap<Float>() else tween(500, easing = LiquidEase)
         val neutral = if (input.dark) Color(0xFF202127) else Color(0xFFDADCE1)
         val palette = input.atmosphere?.playerPalette
         val hasArtwork = palette != null
@@ -214,7 +226,6 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
             Color(0xFF18191F)
         }
 
-        val colorAnimSpec = tween<Color>(colorDuration, easing = LiquidEase)
         // Keep animated colors as State so their 60 fps interpolation is read in the draw
         // phase instead of recomposing the whole backdrop (and its content) every frame.
         val base = animateColorAsState(baseTarget, colorAnimSpec, label = "player-bg-base")
@@ -227,7 +238,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
         // Smooth breathing drift energy for BLENDED mesh mode while playing.
         val meshEnergy = animateFloatAsState(
             targetValue = if (input.style == PlayerBackgroundStyle.BLENDED && input.playing && !input.reducedMotion && !input.powerSave) 1f else 0f,
-            animationSpec = if (input.reducedMotion) snap() else tween(750, easing = FastOutSlowInEasing),
+            animationSpec = if (input.reducedMotion) snap() else tween(BrandedMotion.MeshEnergy, easing = LiquidEase),
             label = "player-mesh-energy",
         )
         val runMeshClock by remember(input.style, input.playing, input.reducedMotion, input.powerSave) {
@@ -250,7 +261,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                 Crossfade(
                     targetState = input.style,
                     modifier = Modifier.fillMaxSize(),
-                    animationSpec = tween(modeFadeDuration, easing = FastOutSlowInEasing),
+                    animationSpec = modeFadeSpec,
                     label = "player-bg-mode-crossfade",
                 ) { activeStyle ->
                     when (activeStyle) {
@@ -311,25 +322,22 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                             val scrimAlphas = remember(coverBrightness) {
                                 coverScrimAlphas(coverBrightness)
                             }
-                            val coverFadeDuration = if (input.reducedMotion || lightweight) 0 else 480
-                            val scrimMotion = tween<Float>(coverFadeDuration, easing = LiquidEase)
-                            val scrimTop = animateFloatAsState(scrimAlphas.top, scrimMotion, label = "cover-scrim-top")
-                            val scrimMid = animateFloatAsState(scrimAlphas.mid, scrimMotion, label = "cover-scrim-mid")
-                            val scrimBottom = animateFloatAsState(scrimAlphas.bottom, scrimMotion, label = "cover-scrim-bottom")
+                            val coverFadeSpec = if (input.reducedMotion || lightweight) snap<Float>() else tween(480, easing = LiquidEase)
+                            val scrimTop = animateFloatAsState(scrimAlphas.top, coverFadeSpec, label = "cover-scrim-top")
+                            val scrimMid = animateFloatAsState(scrimAlphas.mid, coverFadeSpec, label = "cover-scrim-mid")
+                            val scrimBottom = animateFloatAsState(scrimAlphas.bottom, coverFadeSpec, label = "cover-scrim-bottom")
                             Box(Modifier.fillMaxSize().drawBehind { drawRect(coverFallback.value) }) {
                                 val visibleBitmap = input.atmosphere?.blurred
-                                // Blur the composited artwork once, including while
-                                // both the incoming and outgoing bitmap are visible.
-                                val backdrop = if (!lightweight && !input.reducedMotion) {
-                                    Modifier.fillMaxSize().blur((22 + input.extraBlurPx).dp, BlurredEdgeTreatment.Rectangle)
-                                } else Modifier.fillMaxSize()
                                 Crossfade(
                                     targetState = visibleBitmap,
-                                    modifier = backdrop,
-                                    animationSpec = tween(coverFadeDuration, easing = LiquidEase),
+                                    modifier = Modifier.fillMaxSize(),
+                                    animationSpec = coverFadeSpec,
                                     label = "player-bg-cover",
                                 ) { bitmap ->
-                                    val image = remember(bitmap) { bitmap?.asImageBitmap() }
+                                    val image = rememberSoftBlurredBitmap(
+                                        bitmap,
+                                        extraRadius = (6 + input.extraBlurPx / 3).coerceIn(6, 14),
+                                    )
                                     if (image != null) {
                                         val scaled = Modifier.fillMaxSize().graphicsLayer {
                                             scaleX = 1.16f
@@ -406,6 +414,76 @@ internal fun resolvedSolidAccentColor(
     return color
 }
 
+private class MeshBrushCache {
+    private var bgBase: Color = Color.Unspecified
+    private var bgUpper: Color = Color.Unspecified
+    private var bgLower: Color = Color.Unspecified
+    private var bgBrush: Brush? = null
+
+    private var upperColor: Color = Color.Unspecified
+    private var upperBrush: Brush? = null
+
+    private var lowerColor: Color = Color.Unspecified
+    private var lowerBrush: Brush? = null
+
+    private var accentColor: Color = Color.Unspecified
+    private var accentBrush: Brush? = null
+
+    fun background(base: Color, upper: Color, lower: Color): Brush {
+        val cached = bgBrush
+        if (cached != null && bgBase == base && bgUpper == upper && bgLower == lower) return cached
+        return Brush.verticalGradient(
+            0f to lerp(upper, base, 0.35f),
+            0.52f to base,
+            1f to lerp(lower, base, 0.25f),
+        ).also {
+            bgBase = base
+            bgUpper = upper
+            bgLower = lower
+            bgBrush = it
+        }
+    }
+
+    fun upperOrb(color: Color): Brush {
+        val cached = upperBrush
+        if (cached != null && upperColor == color) return cached
+        return Brush.radialGradient(
+            colors = listOf(color.copy(alpha = 0.86f), color.copy(alpha = 0.34f), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f,
+        ).also {
+            upperColor = color
+            upperBrush = it
+        }
+    }
+
+    fun lowerOrb(color: Color): Brush {
+        val cached = lowerBrush
+        if (cached != null && lowerColor == color) return cached
+        return Brush.radialGradient(
+            colors = listOf(color.copy(alpha = 0.82f), color.copy(alpha = 0.28f), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f,
+        ).also {
+            lowerColor = color
+            lowerBrush = it
+        }
+    }
+
+    fun accentOrb(color: Color): Brush {
+        val cached = accentBrush
+        if (cached != null && accentColor == color) return cached
+        return Brush.radialGradient(
+            colors = listOf(color.copy(alpha = 0.44f), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f,
+        ).also {
+            accentColor = color
+            accentBrush = it
+        }
+    }
+}
+
 /**
  * Hardware-accelerated breathing mesh gradient rendered purely inside Canvas draw phase
  * (zero recompositions during slow orbital drift), finished with a subtle adaptive contrast veil.
@@ -437,60 +515,61 @@ private fun BreathingMeshBackdrop(
             )
         }
     }
-    Canvas(Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        val baseColor = base.value
-        val upperColor = upper.value
-        val lowerColor = lower.value
-        val accentColor = accent.value
+    val brushCache = remember { MeshBrushCache() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val baseRadiusPrimary = maxOf(w * 0.94f, h * 0.54f, 1f)
+                val baseRadiusSecondary = maxOf(w * 0.88f, h * 0.48f, 1f)
+                val radiusAccent = maxOf(w * 0.76f, h * 0.42f, 1f)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    val baseColor = base.value
+                    val upperColor = upper.value
+                    val lowerColor = lower.value
+                    val accentColor = accent.value
 
-        drawRect(
-            brush = Brush.verticalGradient(
-                0f to lerp(upperColor, baseColor, 0.35f),
-                0.52f to baseColor,
-                1f to lerp(lowerColor, baseColor, 0.25f),
-            ),
-        )
-        if (!powerSave && hasArtwork) {
-            val t = meshClock.value * MESH_TWO_PI
-            val drift = meshEnergy.value
+                    drawRect(brush = brushCache.background(baseColor, upperColor, lowerColor))
+                    if (!powerSave && hasArtwork) {
+                        val t = meshClock.value * MESH_TWO_PI
+                        val drift = meshEnergy.value
 
-            // Slow, serene Lissajous orbits with integer frequencies (seamless 22s loop).
-            val upperCx = w * (0.18f + 0.18f * drift * sin(t))
-            val upperCy = h * (0.18f + 0.12f * drift * cos(t * 2f))
-            val lowerCx = w * (0.82f + 0.16f * drift * cos(t))
-            val lowerCy = h * (0.80f + 0.12f * drift * sin(t * 2f))
-            val midCx = w * (0.52f + 0.22f * drift * sin(t + 1.4f))
-            val midCy = h * (0.48f + 0.16f * drift * cos(t + 0.7f))
+                        // Slow, serene Lissajous orbits with integer frequencies (seamless 22s loop).
+                        val upperCx = w * (0.18f + 0.18f * drift * sin(t))
+                        val upperCy = h * (0.18f + 0.12f * drift * cos(t * 2f))
+                        val lowerCx = w * (0.82f + 0.16f * drift * cos(t))
+                        val lowerCy = h * (0.80f + 0.12f * drift * sin(t * 2f))
+                        val midCx = w * (0.52f + 0.22f * drift * sin(t + 1.4f))
+                        val midCy = h * (0.48f + 0.16f * drift * cos(t + 0.7f))
 
-            val breath = 1f + 0.09f * drift * sin(t * 2f)
-            val radiusPrimary = maxOf(w * 0.94f, h * 0.54f, 1f) * breath
-            val radiusSecondary = maxOf(w * 0.88f, h * 0.48f, 1f) * (2f - breath)
+                        val breath = 1f + 0.09f * drift * sin(t * 2f)
+                        val radiusPrimary = baseRadiusPrimary * breath
+                        val radiusSecondary = baseRadiusSecondary * (2f - breath)
 
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(upperColor.copy(alpha = 0.86f), upperColor.copy(alpha = 0.34f), Color.Transparent),
-                    center = Offset(upperCx, upperCy),
-                    radius = radiusPrimary,
-                ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(lowerColor.copy(alpha = 0.82f), lowerColor.copy(alpha = 0.28f), Color.Transparent),
-                    center = Offset(lowerCx, lowerCy),
-                    radius = radiusSecondary,
-                ),
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(accentColor.copy(alpha = 0.44f), Color.Transparent),
-                    center = Offset(midCx, midCy),
-                    radius = maxOf(w * 0.76f, h * 0.42f, 1f),
-                ),
-            )
-        }
-        drawRect(brush = contrastVeil)
-    }
+                        withTransform({
+                            translate(left = upperCx, top = upperCy)
+                            scale(scaleX = radiusPrimary, scaleY = radiusPrimary, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(brush = brushCache.upperOrb(upperColor), radius = 1f, center = Offset.Zero)
+                        }
+                        withTransform({
+                            translate(left = lowerCx, top = lowerCy)
+                            scale(scaleX = radiusSecondary, scaleY = radiusSecondary, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(brush = brushCache.lowerOrb(lowerColor), radius = 1f, center = Offset.Zero)
+                        }
+                        withTransform({
+                            translate(left = midCx, top = midCy)
+                            scale(scaleX = radiusAccent, scaleY = radiusAccent, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(brush = brushCache.accentOrb(accentColor), radius = 1f, center = Offset.Zero)
+                        }
+                    }
+                    drawRect(brush = contrastVeil)
+                }
+            },
+    )
 }

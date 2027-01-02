@@ -5,7 +5,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -39,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,9 +93,8 @@ import ru.nedotify.app.data.MiniPlayerOverrides
 import ru.nedotify.app.data.MiniPlayerProgressIndicator
 import ru.nedotify.app.data.MiniPlayerStyle
 import ru.nedotify.app.ui.state.PlaybackConnection
+import ru.nedotify.app.ui.style.BrandedMotion
 
-private const val PreviewColorAnimMs = 240
-private const val PreviewMorphAnimMs = 240
 private const val PreviewBackgroundCrossfadeMs = 300
 private const val PreviewIndicatorFadeMs = 220
 private val CompactWidthThreshold = 220.dp
@@ -204,11 +203,13 @@ internal fun rememberMiniPlayerPreviewState(
     val position = playback.positionMs.collectAsStateWithLifecycle()
     val reduced = LocalReduceMotion.current
     val lifecycleStarted = rememberLifecycleStarted()
+    val chromeVisible = LocalChromeContentVisible.current
     val seek = remember(now.id) { PlaybackSeekState() }
+    val effectivePlaying = lifecycleStarted && now.id.isNotBlank() && now.playing && !now.buffering && !reduced
     val displayPosition = rememberPlaybackDisplayPosition(
         trackId = now.id,
         authoritativePosition = { position.value },
-        playing = lifecycleStarted && now.id.isNotBlank() && now.playing && !now.buffering && !reduced,
+        playing = effectivePlaying && chromeVisible,
         playbackSpeed = now.playbackSpeed,
         durationMs = now.duration,
         seek = seek,
@@ -234,10 +235,8 @@ internal fun rememberMiniPlayerPreviewState(
     }
     val hasTrack = track.hasTrack
     val activeAtmosphere = if (hasTrack) atmosphere else null
-    // Кэшируем ImageBitmap один раз на весь экран/шторку, чтобы не конвертировать Bitmap в каждой карточке.
-    val blurredImageBitmap = remember(activeAtmosphere?.blurred) {
-        activeAtmosphere?.blurred?.asImageBitmap()
-    }
+    // Кэшируем мягкий ImageBitmap один раз на весь экран/шторку, чтобы не размывать и не конвертировать Bitmap в каждой карточке.
+    val blurredImageBitmap = rememberSoftBlurredBitmap(activeAtmosphere?.blurred, extraRadius = 4)
     val duration = now.duration
     return remember(track, activeAtmosphere, blurredImageBitmap, hasTrack, duration, displayPosition) {
         MiniPlayerPreviewState(
@@ -337,7 +336,7 @@ internal fun MiniPlayerPreview(
         MiniPlayerBackground.COVER_BLUR -> coverBlurPalette
     }
 
-    val colorSpec = if (reduced) snap<Color>() else tween(PreviewColorAnimMs, easing = FastOutSlowInEasing)
+    val colorSpec = BrandedMotion.screen<Color>(reduced)
     val defaultSurfaceColor by animateColorAsState(defaultColors.containerSurface, colorSpec, label = "mini-preview-default-surface")
     val blurFallbackSurface by animateColorAsState(coverBlurPalette.containerSurface, colorSpec, label = "mini-preview-blur-surface")
     val coverGrad0 by animateColorAsState(
@@ -383,10 +382,10 @@ internal fun MiniPlayerPreview(
         }
         val animatedCornerDp by animateDpAsState(
             targetValue = targetCornerDp,
-            animationSpec = if (reduced) snap() else tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing),
+            animationSpec = BrandedMotion.screen(reduced),
             label = "mini-preview-corner-radius",
         )
-        val containerShape = RoundedCornerShape(animatedCornerDp)
+        val containerShape = remember(animatedCornerDp) { RoundedCornerShape(animatedCornerDp) }
         val widthModifier = if (metrics.widthFraction < 1f) {
             Modifier.fillMaxWidth(metrics.widthFraction)
         } else {
@@ -497,24 +496,34 @@ private fun MiniPlayerPreviewCard(
     modifier: Modifier = Modifier,
 ) {
     val coverVisible = config.coverShape != MiniPlayerCoverShape.HIDDEN
-    val dpSpec = if (reducedMotion) snap<Dp>() else tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing)
-    val fadeSpec = if (reducedMotion) snap<Float>() else tween(PreviewIndicatorFadeMs, easing = FastOutSlowInEasing)
+    val dpSpec = BrandedMotion.screen<Dp>(reducedMotion)
+    val fadeSpec = if (reducedMotion) snap<Float>() else tween(PreviewIndicatorFadeMs, easing = LiquidEase)
 
     val startPadding by animateDpAsState(
         targetValue = if (coverVisible) metrics.startPadding else metrics.startPaddingNoCover,
         animationSpec = dpSpec,
         label = "mini-preview-start-padding",
     )
-    val backgroundFillAlpha by animateFloatAsState(
+    val backgroundFillAlpha = animateFloatAsState(
         targetValue = if (config.progressIndicator == MiniPlayerProgressIndicator.BACKGROUND_FILL) 1f else 0f,
         animationSpec = fadeSpec,
         label = "mini-preview-fill-alpha",
     )
-    val bottomLineAlpha by animateFloatAsState(
+    val bottomLineAlpha = animateFloatAsState(
         targetValue = if (config.progressIndicator == MiniPlayerProgressIndicator.BOTTOM_LINE) 1f else 0f,
         animationSpec = fadeSpec,
         label = "mini-preview-bottom-line-alpha",
     )
+    val showBackgroundFill by remember(config.progressIndicator) {
+        derivedStateOf {
+            config.progressIndicator == MiniPlayerProgressIndicator.BACKGROUND_FILL || backgroundFillAlpha.value > 0.001f
+        }
+    }
+    val showBottomLine by remember(config.progressIndicator) {
+        derivedStateOf {
+            config.progressIndicator == MiniPlayerProgressIndicator.BOTTOM_LINE || bottomLineAlpha.value > 0.001f
+        }
+    }
 
     // Сохраняем последнюю видимую форму обложки, чтобы при сворачивании в HIDDEN углы не дёргались.
     var lastVisibleCoverShape by remember {
@@ -553,18 +562,19 @@ private fun MiniPlayerPreviewCard(
         )
 
         // 2. Индикатор прогресса «Заливка фона» с плавным появлением/исчезновением
-        if (backgroundFillAlpha > 0.001f) {
+        if (showBackgroundFill) {
             Canvas(
                 Modifier
                     .matchParentSize()
                     .testTag("mini-player-preview-progress-fill"),
             ) {
+                val fillAlpha = backgroundFillAlpha.value
                 val fraction = previewState.progressProvider().coerceIn(0f, 1f)
-                if (fraction > 0f) {
+                if (fraction > 0f && fillAlpha > 0.001f) {
                     val fillWidth = size.width * fraction
                     val left = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - fillWidth
                     drawRect(
-                        color = progressColor.copy(alpha = progressFillAlpha * backgroundFillAlpha),
+                        color = progressColor.copy(alpha = progressFillAlpha * fillAlpha),
                         topLeft = Offset(left, 0f),
                         size = Size(fillWidth, size.height),
                     )
@@ -584,18 +594,18 @@ private fun MiniPlayerPreviewCard(
                 enter = if (reducedMotion) {
                     EnterTransition.None
                 } else {
-                    fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                    fadeIn(tween(PreviewIndicatorFadeMs, easing = LiquidEase)) +
                         expandHorizontally(
-                            animationSpec = tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing),
+                            animationSpec = BrandedMotion.screen(false),
                             expandFrom = Alignment.Start,
                         )
                 },
                 exit = if (reducedMotion) {
                     ExitTransition.None
                 } else {
-                    fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                    fadeOut(BrandedMotion.switch(false)) +
                         shrinkHorizontally(
-                            animationSpec = tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing),
+                            animationSpec = BrandedMotion.screen(false),
                             shrinkTowards = Alignment.Start,
                         )
                 },
@@ -663,7 +673,7 @@ private fun MiniPlayerPreviewCard(
         }
 
         // 4. Индикатор прогресса «Линия внизу» с плавным crossfade
-        if (bottomLineAlpha > 0.001f) {
+        if (showBottomLine) {
             Canvas(
                 Modifier
                     .align(Alignment.BottomStart)
@@ -671,8 +681,10 @@ private fun MiniPlayerPreviewCard(
                     .height(metrics.bottomLineHeight)
                     .testTag("mini-player-preview-progress-bottom"),
             ) {
+                val lineAlpha = bottomLineAlpha.value
+                if (lineAlpha <= 0.001f) return@Canvas
                 drawRect(
-                    color = progressTrackColor.copy(alpha = progressTrackColor.alpha * bottomLineAlpha),
+                    color = progressTrackColor.copy(alpha = progressTrackColor.alpha * lineAlpha),
                     topLeft = Offset.Zero,
                     size = size,
                 )
@@ -681,7 +693,7 @@ private fun MiniPlayerPreviewCard(
                     val fillWidth = size.width * fraction
                     val left = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - fillWidth
                     drawRect(
-                        color = progressColor.copy(alpha = progressColor.alpha * bottomLineAlpha),
+                        color = progressColor.copy(alpha = progressColor.alpha * lineAlpha),
                         topLeft = Offset(left, 0f),
                         size = Size(fillWidth, size.height),
                     )
@@ -715,7 +727,7 @@ internal fun MiniPlayerBackgroundLayer(
     Crossfade(
         targetState = background,
         modifier = modifier,
-        animationSpec = if (reducedMotion) snap() else tween(PreviewBackgroundCrossfadeMs, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) snap() else tween(PreviewBackgroundCrossfadeMs, easing = LiquidEase),
         label = "mini-preview-background-crossfade",
     ) { activeBackground ->
         when (activeBackground) {
@@ -768,13 +780,6 @@ internal fun MiniPlayerBackgroundLayer(
                                     scaleX = 1.18f
                                     scaleY = 1.18f
                                 }
-                                .then(
-                                    if (allowExtraBlur) {
-                                        Modifier.blur(10.dp, BlurredEdgeTreatment.Rectangle)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
                             Image(
                                 bitmap = blurredImageBitmap,
                                 contentDescription = null,
@@ -900,8 +905,8 @@ private fun MiniPlayerCoverSlot(
     reducedMotion: Boolean,
 ) {
     val isCircle = coverShape == MiniPlayerCoverShape.CIRCLE
-    val dpSpec = if (reducedMotion) snap<Dp>() else tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing)
-    val floatSpec = if (reducedMotion) snap<Float>() else tween(PreviewIndicatorFadeMs, easing = FastOutSlowInEasing)
+    val dpSpec = BrandedMotion.screen<Dp>(reducedMotion)
+    val floatSpec = if (reducedMotion) snap<Float>() else tween(PreviewIndicatorFadeMs, easing = LiquidEase)
 
     val animatedOuterCornerDp by animateDpAsState(
         targetValue = if (isCircle) slotSize / 2 else roundedCornerDp,
@@ -913,18 +918,21 @@ private fun MiniPlayerCoverSlot(
         animationSpec = dpSpec,
         label = "mini-preview-ring-inset",
     )
-    val animatedRingAlpha by animateFloatAsState(
+    val animatedRingAlpha = animateFloatAsState(
         targetValue = if (showRing) 1f else 0f,
         animationSpec = floatSpec,
         label = "mini-preview-ring-alpha",
     )
-    val vinylCircleFactor by animateFloatAsState(
+    val showRingOverlay by remember(showRing) {
+        derivedStateOf { showRing || animatedRingAlpha.value > 0.001f }
+    }
+    val vinylCircleFactor = animateFloatAsState(
         targetValue = if (isCircle) 1f else 0f,
-        animationSpec = if (reducedMotion) snap() else tween(PreviewMorphAnimMs, easing = FastOutSlowInEasing),
+        animationSpec = BrandedMotion.screen(reducedMotion),
         label = "mini-preview-vinyl-factor",
     )
     val innerCornerDp = (animatedOuterCornerDp - animatedRingInset).coerceAtLeast(3.dp)
-    val artworkShape = RoundedCornerShape(innerCornerDp)
+    val artworkShape = remember(innerCornerDp) { RoundedCornerShape(innerCornerDp) }
 
     Box(
         modifier = Modifier
@@ -940,7 +948,7 @@ private fun MiniPlayerCoverSlot(
             contentAlignment = Alignment.Center,
         ) {
             VinylPlaceholderCover(
-                circularFraction = vinylCircleFactor,
+                circularFraction = { vinylCircleFactor.value },
                 modifier = Modifier.fillMaxSize(),
             )
             when {
@@ -961,7 +969,7 @@ private fun MiniPlayerCoverSlot(
                         model?.let {
                             ImageRequest.Builder(context)
                                 .data(it)
-                                .crossfade(if (reducedMotion) 0 else 180)
+                                .crossfade(if (reducedMotion) 0 else BrandedMotion.CoverCrossfade)
                                 .build()
                         }
                     }
@@ -978,11 +986,11 @@ private fun MiniPlayerCoverSlot(
             }
         }
 
-        if (animatedRingAlpha > 0.001f) {
+        if (showRingOverlay) {
             CoverProgressRing(
                 cornerRadiusDp = animatedOuterCornerDp,
                 strokeWidth = ringStrokeWidth,
-                alpha = animatedRingAlpha,
+                alpha = { animatedRingAlpha.value },
                 activeColor = progressColor,
                 trackColor = progressTrackColor,
                 progressProvider = progressProvider,
@@ -998,7 +1006,7 @@ private fun MiniPlayerCoverSlot(
 internal fun CoverProgressRing(
     cornerRadiusDp: Dp,
     strokeWidth: Dp,
-    alpha: Float,
+    alpha: () -> Float,
     activeColor: Color,
     trackColor: Color,
     progressProvider: () -> Float,
@@ -1008,51 +1016,26 @@ internal fun CoverProgressRing(
     val segmentPath = remember { Path() }
     val pathMeasure = remember { PathMeasure() }
 
-    Canvas(modifier) {
-        val strokePx = strokeWidth.toPx()
-        val halfStroke = strokePx / 2f
-        val progress = progressProvider().coerceIn(0f, 1f)
-        val effectiveTrack = trackColor.copy(alpha = trackColor.alpha * alpha)
-        val effectiveActive = activeColor.copy(alpha = activeColor.alpha * alpha)
-
-        val insetWidth = (size.width - strokePx).coerceAtLeast(1f)
-        val insetHeight = (size.height - strokePx).coerceAtLeast(1f)
-        val maxCorner = minOf(insetWidth, insetHeight) / 2f
-        val corner = cornerRadiusDp.toPx().coerceIn(0f, maxCorner)
-
-        if (corner >= maxCorner - 0.5f) {
+    Box(
+        modifier.drawWithCache {
+            val strokePx = strokeWidth.toPx()
+            val halfStroke = strokePx / 2f
+            val insetWidth = (size.width - strokePx).coerceAtLeast(1f)
+            val insetHeight = (size.height - strokePx).coerceAtLeast(1f)
+            val maxCorner = minOf(insetWidth, insetHeight) / 2f
+            val corner = cornerRadiusDp.toPx().coerceIn(0f, maxCorner)
+            val isCircle = corner >= maxCorner - 0.5f
+            val trackStroke = Stroke(width = strokePx)
+            val activeStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
             val diameter = (size.minDimension - strokePx).coerceAtLeast(1f)
-            val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+            val arcTopLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
             val arcSize = Size(diameter, diameter)
-            drawArc(
-                color = effectiveTrack,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx),
-            )
-            if (progress > 0f) {
-                drawArc(
-                    color = effectiveActive,
-                    startAngle = -90f,
-                    sweepAngle = 360f * progress,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
-            }
-        } else {
-            drawRoundRect(
-                color = effectiveTrack,
-                topLeft = Offset(halfStroke, halfStroke),
-                size = Size(insetWidth, insetHeight),
-                cornerRadius = CornerRadius(corner, corner),
-                style = Stroke(width = strokePx),
-            )
-            if (progress > 0f) {
+            val rectTopLeft = Offset(halfStroke, halfStroke)
+            val rectSize = Size(insetWidth, insetHeight)
+            val rectCorner = CornerRadius(corner, corner)
+            val perimeterLength = if (isCircle) {
+                0f
+            } else {
                 buildTopCenterRoundedRectPath(
                     path = perimeterPath,
                     left = halfStroke,
@@ -1062,21 +1045,63 @@ internal fun CoverProgressRing(
                     radius = corner,
                 )
                 pathMeasure.setPath(perimeterPath, forceClosed = false)
-                segmentPath.reset()
-                pathMeasure.getSegment(
-                    startDistance = 0f,
-                    stopDistance = pathMeasure.length * progress,
-                    destination = segmentPath,
-                    startWithMoveTo = true,
-                )
-                drawPath(
-                    path = segmentPath,
-                    color = effectiveActive,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
+                pathMeasure.length
             }
-        }
-    }
+
+            onDrawBehind {
+                val ringAlpha = alpha().coerceIn(0f, 1f)
+                if (ringAlpha <= 0.001f) return@onDrawBehind
+                val progress = progressProvider().coerceIn(0f, 1f)
+                val effectiveTrack = trackColor.copy(alpha = trackColor.alpha * ringAlpha)
+                val effectiveActive = activeColor.copy(alpha = activeColor.alpha * ringAlpha)
+
+                if (isCircle) {
+                    drawArc(
+                        color = effectiveTrack,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = trackStroke,
+                    )
+                    if (progress > 0f) {
+                        drawArc(
+                            color = effectiveActive,
+                            startAngle = -90f,
+                            sweepAngle = 360f * progress,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = activeStroke,
+                        )
+                    }
+                } else {
+                    drawRoundRect(
+                        color = effectiveTrack,
+                        topLeft = rectTopLeft,
+                        size = rectSize,
+                        cornerRadius = rectCorner,
+                        style = trackStroke,
+                    )
+                    if (progress > 0f && perimeterLength > 0f) {
+                        segmentPath.rewind()
+                        pathMeasure.getSegment(
+                            startDistance = 0f,
+                            stopDistance = perimeterLength * progress,
+                            destination = segmentPath,
+                            startWithMoveTo = true,
+                        )
+                        drawPath(
+                            path = segmentPath,
+                            color = effectiveActive,
+                            style = activeStroke,
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 private fun buildTopCenterRoundedRectPath(
@@ -1126,6 +1151,15 @@ internal fun VinylPlaceholderCover(
 internal fun VinylPlaceholderCover(
     circularFraction: Float,
     modifier: Modifier = Modifier,
+) = VinylPlaceholderCover(
+    circularFraction = { circularFraction },
+    modifier = modifier,
+)
+
+@Composable
+internal fun VinylPlaceholderCover(
+    circularFraction: () -> Float,
+    modifier: Modifier = Modifier,
 ) {
     Box(
         modifier
@@ -1142,7 +1176,7 @@ internal fun VinylPlaceholderCover(
                         start = Offset.Zero,
                         end = Offset(w, h),
                     )
-                    val discRatio = 0.44f + 0.06f * circularFraction.coerceIn(0f, 1f)
+                    val discRatio = 0.44f + 0.06f * circularFraction().coerceIn(0f, 1f)
                     val discRadius = minDim * discRatio
                     val discCenter = Offset(w / 2f, h / 2f)
                     val discBrush = Brush.linearGradient(

@@ -2,9 +2,6 @@ package ru.nedotify.app.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -18,8 +15,12 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 import ru.nedotify.app.data.GestureAction
 import ru.nedotify.app.data.GestureSettings
 import ru.nedotify.app.data.GestureSlot
+import ru.nedotify.app.ui.style.BrandedMotion
 import kotlin.math.abs
 
 internal val LocalGestureSettings = compositionLocalOf { GestureSettings() }
@@ -148,7 +150,7 @@ internal fun rememberActionSwipe(
         settle.value?.cancel()
         if (reduced) offset.floatValue = 0f
         else settle.value = scope.launch {
-            animate(offset.floatValue, 0f, animationSpec = spring(dampingRatio = .84f, stiffness = 510f)) { value, _ ->
+            animate(offset.floatValue, 0f, animationSpec = BrandedMotion.damped()) { value, _ ->
                 offset.floatValue = value
             }
         }
@@ -239,14 +241,19 @@ internal fun GestureSwipeRow(
     val left = settings[leftSlot]
     val right = settings[rightSlot]
     val swipe = rememberActionSwipe(key, left, right, actions, preventUnderlyingSwipe = true)
-    val offset by swipe.offset
     val armed by swipe.armed
     val reduced = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val minIconPx = with(density) { 28.dp.toPx() }
+    val halfIconPx = with(density) { 11.dp.toPx() }
+    val isLeft by remember(swipe.offset) { derivedStateOf { swipe.offset.value < 0f } }
+    val showIcon by remember(swipe.offset, minIconPx) { derivedStateOf { abs(swipe.offset.value) >= minIconPx } }
+    val isSwiping by remember(swipe.offset) { derivedStateOf { swipe.offset.value != 0f } }
     val palette = MaterialTheme.colorScheme
-    val assigned = if (offset < 0) left else right
+    val assigned = if (isLeft) left else right
     val removable = assigned == GestureAction.REMOVE
-    val colorSpec = if (reduced) snap<androidx.compose.ui.graphics.Color>() else tween(110, easing = LiquidEase)
-    val revealBg by animateColorAsState(
+    val colorSpec = BrandedMotion.switch<Color>(reduced)
+    val revealBg = animateColorAsState(
         targetValue = when {
             removable && armed -> palette.error
             removable -> palette.errorContainer
@@ -256,7 +263,7 @@ internal fun GestureSwipeRow(
         animationSpec = colorSpec,
         label = "gesture-swipe-bg",
     )
-    val revealTint by animateColorAsState(
+    val revealTint = animateColorAsState(
         targetValue = when {
             removable && armed -> palette.onError
             removable -> palette.onErrorContainer
@@ -269,20 +276,43 @@ internal fun GestureSwipeRow(
     val reducedHighlight = if (reduced && armed) {
         Modifier.border(1.5.dp, palette.primary, RoundedCornerShape(12.dp))
     } else Modifier
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).then(reducedHighlight).then(swipe.modifier)) {
-        if (offset != 0f) {
-            val density = LocalDensity.current
-            val revealWidth = with(density) { abs(offset).toDp() }
-            Box(Modifier.matchParentSize().wrapContentWidth(if (offset < 0f) AbsoluteAlignment.Right else AbsoluteAlignment.Left)
-                .width(revealWidth).fillMaxHeight().background(revealBg),
-                contentAlignment = Alignment.Center) {
-                if (revealWidth >= 28.dp) {
-                    AnimatedIcon(gestureActionIcon(assigned), null, Modifier.size(22.dp), tint = revealTint)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .then(reducedHighlight)
+            .drawBehind {
+                if (isSwiping) {
+                    val o = swipe.offset.value
+                    if (o > 0f) {
+                        drawRect(revealBg.value, size = Size(o, size.height))
+                    } else if (o < 0f) {
+                        drawRect(revealBg.value, topLeft = Offset(size.width + o, 0f), size = Size(-o, size.height))
+                    }
                 }
             }
+            .then(swipe.modifier),
+    ) {
+        if (showIcon) {
+            SwipeRevealIcon(
+                icon = gestureActionIcon(assigned),
+                tint = revealTint,
+                modifier = Modifier
+                    .align(if (isLeft) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
+                    .graphicsLayer {
+                        val o = swipe.offset.value
+                        translationX = if (o < 0f) o / 2f + halfIconPx else o / 2f - halfIconPx
+                    }
+                    .size(22.dp),
+            )
         }
         Box(Modifier.graphicsLayer { translationX = swipe.offset.value }) { content() }
     }
+}
+
+@Composable
+private fun SwipeRevealIcon(icon: ImageVector, tint: State<Color>, modifier: Modifier = Modifier) {
+    AnimatedIcon(icon, null, modifier, tint = tint.value)
 }
 
 /** Wait for the next press before deciding whether the preceding taps are a complete sequence. */

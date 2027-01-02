@@ -73,14 +73,14 @@ private fun vkShift(input: String, shift: Long): String {
     }
 }
 
-private fun vkUnshuffle(input: String, seed: Long): String {
+internal fun vkUnshuffle(input: String, seed: Long): String {
     if (input.isEmpty()) return input
     val decoded = input.toCharArray()
     val size = decoded.size
     val positions = IntArray(size)
     var state = abs(seed)
     for (index in positions.lastIndex downTo 0) {
-        state = ((size.toLong() * (index + 1)) xor (state + index)) % size
+        state = Math.floorMod((size.toLong() * (index + 1)) xor (state + index), size.toLong())
         positions[index] = state.toInt()
     }
     for (index in 1 until size) {

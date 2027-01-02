@@ -130,4 +130,96 @@ class AudioFileExporterUnitTest {
         assertEquals("v1", store.bytes[first])
         assertTrue(store.events.isEmpty())
     }
+
+    @Test fun `d29 reapExportJournalEntries preserves journal entry on transient ContentResolver exceptions`() = runTest {
+        val opQueryErr = UUID.randomUUID()
+        val opDeleteErr = UUID.randomUUID()
+        val opDeleteZeroStillPending = UUID.randomUUID()
+        val entries = mapOf<String, Any?>(
+            opQueryErr.toString() to "$opQueryErr|content://media/audio/10",
+            opDeleteErr.toString() to "$opDeleteErr|content://media/audio/11",
+            opDeleteZeroStillPending.toString() to "$opDeleteZeroStillPending|content://media/audio/12",
+        )
+        val removedKeys = mutableListOf<String>()
+
+        reapExportJournalEntries(
+            entries = entries,
+            isFinished = { true },
+            isPending = { uri ->
+                when (uri) {
+                    "content://media/audio/10" -> throw RuntimeException("Transient ContentResolver failure")
+                    else -> true
+                }
+            },
+            deleteUri = { uri ->
+                when (uri) {
+                    "content://media/audio/11" -> throw SecurityException("Transient storage remount")
+                    "content://media/audio/12" -> 0
+                    else -> 1
+                }
+            },
+            deleteTempFiles = {},
+            removeJournalKey = { removedKeys += it },
+        )
+
+        assertTrue("No journal entry may be removed when delete/query failed: $removedKeys", removedKeys.isEmpty())
+    }
+
+    @Test fun `d29 reapExportJournalEntries removes journal only on confirmed delete or absent or published row`() = runTest {
+        val opConfirmedDelete = UUID.randomUUID()
+        val opAlreadyGone = UUID.randomUUID()
+        val opVanishedDuringDelete = UUID.randomUUID()
+        val opPublished = UUID.randomUUID()
+        val opRunning = UUID.randomUUID()
+        val entries = mapOf<String, Any?>(
+            opConfirmedDelete.toString() to "$opConfirmedDelete|content://media/audio/1",
+            opAlreadyGone.toString() to "$opAlreadyGone|content://media/audio/2",
+            opVanishedDuringDelete.toString() to "$opVanishedDuringDelete|content://media/audio/3",
+            opPublished.toString() to "$opPublished|content://media/audio/4",
+            opRunning.toString() to "$opRunning|content://media/audio/5",
+            "${TRACK_PUBLICATION_PREFIX}t1" to "content://media/audio/99",
+            "${PENDING_EXPORT_PREFIX}t2" to true,
+        )
+        val pendingState = mutableMapOf<String, Boolean?>(
+            "content://media/audio/1" to true,
+            "content://media/audio/2" to null,
+            "content://media/audio/3" to true,
+            "content://media/audio/4" to false,
+            "content://media/audio/5" to true,
+        )
+        val deletedUris = mutableListOf<String>()
+        val deletedTempOps = mutableListOf<UUID>()
+        val removedKeys = mutableListOf<String>()
+
+        reapExportJournalEntries(
+            entries = entries,
+            isFinished = { it != opRunning },
+            isPending = { uri -> pendingState[uri] },
+            deleteUri = { uri ->
+                deletedUris += uri
+                if (uri == "content://media/audio/3") {
+                    pendingState[uri] = null
+                    0
+                } else {
+                    pendingState.remove(uri)
+                    1
+                }
+            },
+            deleteTempFiles = { deletedTempOps += it },
+            removeJournalKey = { removedKeys += it },
+        )
+
+        assertEquals(listOf("content://media/audio/1", "content://media/audio/3"), deletedUris)
+        assertEquals(
+            setOf(
+                opConfirmedDelete.toString(),
+                opAlreadyGone.toString(),
+                opVanishedDuringDelete.toString(),
+                opPublished.toString(),
+            ),
+            removedKeys.toSet(),
+        )
+        assertFalse(opRunning.toString() in removedKeys)
+        assertEquals(setOf(opConfirmedDelete, opAlreadyGone, opVanishedDuringDelete, opPublished), deletedTempOps.toSet())
+    }
 }

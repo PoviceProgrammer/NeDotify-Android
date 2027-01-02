@@ -137,7 +137,10 @@ object BackupMerge {
                 val id = remap[portableId] ?: throw SourceFailure("Плейлист ссылается на отсутствующий трек")
                 if (seen.add(id)) {
                     if (position == Int.MAX_VALUE) throw SourceFailure("Слишком большой плейлист")
-                    newLinks += PlaylistTrack(entry.playlist.id, id, position++)
+                    val availability = entry.trackAvailability[portableId]?.takeIf {
+                        it in setOf("available", "unavailable", "unknown", "pending")
+                    }
+                    newLinks += PlaylistTrack(entry.playlist.id, id, position++, availability = availability)
                 }
             }
         }

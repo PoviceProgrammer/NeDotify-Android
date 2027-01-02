@@ -43,3 +43,6 @@
 - When sources change after a review snapshot, regenerate review/SOURCE_SHA256.txt.
 - A Room `version` bump in LibraryDatabase needs a `Migration`, the exported schema
   in app/schemas/ and a case in LibraryMigrationJvmTest.
+- Canonical Soneth logo: `app/src/main/res/drawable-nodpi/ic_soneth_launcher.png`
+  (640x640, white ribbon `S` on pure black). Do not use the legacy blue note icon
+  `app/src/main/res/drawable/ic_nedotify.xml` for new branding UI surfaces.

@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import ru.nedotify.app.ui.LocalAnimatedPalette
 import ru.nedotify.app.ui.LocalReduceMotion
 import ru.nedotify.app.ui.tokens.DesignTokens
 import ru.nedotify.app.ui.style.BrandedMotion
@@ -80,6 +81,7 @@ internal fun BrandedSlider(
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val palette = MaterialTheme.colorScheme
+    val animated = LocalAnimatedPalette.current
     val reduced = LocalReduceMotion.current
     val span = valueRange.endInclusive - valueRange.start
     val fraction = if (span > 0f) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
@@ -92,7 +94,7 @@ internal fun BrandedSlider(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val onValueChangeLatest by rememberUpdatedState(onValueChange)
     val onFinishedLatest by rememberUpdatedState(onValueChangeFinished)
-    val thumbScale by animateFloatAsState(
+    val thumbScale = animateFloatAsState(
         if (dragged) 1.15f else 1f,
         if (reduced) snap() else BrandedMotion.runner(), label = "slider-thumb")
 
@@ -163,7 +165,7 @@ internal fun BrandedSlider(
             if (x1 > x0) {
                 drawRoundRect(inactiveTrackColor ?: palette.surfaceContainerHighest, Offset(x0, top), Size(x1 - x0, trackPx), radius)
                 if (fraction > 0f) {
-                    drawRoundRect(palette.primary, Offset(x0, top), Size((x1 - x0) * fraction, trackPx), radius)
+                    drawRoundRect(animated?.primary?.value ?: palette.primary, Offset(x0, top), Size((x1 - x0) * fraction, trackPx), radius)
                 }
             }
             if (showSteps && steps > 0 && x1 > x0) {
@@ -177,7 +179,7 @@ internal fun BrandedSlider(
             Modifier.align(Alignment.CenterStart)
                 .size(thumbSize)
                 .offset { IntOffset(((widthPx - thumbPx) * fraction).roundToInt(), 0) }
-                .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
+                .graphicsLayer { val s = thumbScale.value; scaleX = s; scaleY = s }
                 .then(if (thumbElevation > 0.dp) Modifier.shadow(thumbElevation, CircleShape) else Modifier)
                 .clip(CircleShape)
                 .background(thumbColor ?: palette.onSurface)

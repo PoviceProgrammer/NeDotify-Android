@@ -24,6 +24,7 @@ data class SearchState(
     val suggestedQuery: String? = null,
     val moreSections: Set<SearchSection> = emptySet(),
     val excludedBestArtistKeys: Set<CatalogKey> = emptySet(),
+    val artistVerdicts: Map<CatalogKey, ArtistCatalogVerdict> = emptyMap(),
 )
 data class ReportState(val busy:Boolean=true,val report:ListeningReport?=null,val error:String?=null)
 internal data class AnnualReportState(

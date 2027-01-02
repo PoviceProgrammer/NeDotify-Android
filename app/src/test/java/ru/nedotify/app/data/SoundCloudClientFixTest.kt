@@ -191,14 +191,13 @@ class SoundCloudClientFixTest {
                 request.url.host == "a-v2.sndcdn.com" -> 200 to """client_id:"reResolveClientId000000000000001""""
                 request.url.encodedPath == "/tracks/77" -> {
                     val call = trackCalls.incrementAndGet()
-                    val endpoint = if (call == 1) "https://api.soundcloud.com/media/v1" else "https://api.soundcloud.com/media/v2"
-                    200 to """{"streamable":true,"media":{"transcodings":[{"url":"$endpoint","quality":"hq","preset":"aac_256k","format":{"protocol":"hls"}}]}}"""
+                    val endpoint = if (call <= 2) "https://api.soundcloud.com/media/v1" else "https://api.soundcloud.com/media/v2"
+                    200 to """{"streamable":true,"track_authorization":"auth-$call","media":{"transcodings":[{"url":"$endpoint","quality":"hq","preset":"aac_256k","format":{"protocol":"hls"}}]}}"""
                 }
                 request.url.encodedPath == "/media/v1" -> {
                     when (media1Calls.incrementAndGet()) {
                         1 -> 200 to """{"url":"https://cf-media.sndcdn.com/v1-first.m3u8?Expires=2000000000"}"""
-                        2 -> 200 to """{"url":"https://cf-media.sndcdn.com/v1-second.m3u8?Expires=2000001000"}"""
-                        else -> 410 to "{}"
+                        else -> 200 to """{"url":"https://cf-media.sndcdn.com/v1-second.m3u8?Expires=2000001000"}"""
                     }
                 }
                 request.url.encodedPath == "/media/v2" ->
@@ -216,7 +215,7 @@ class SoundCloudClientFixTest {
             assertEquals("https://cf-media.sndcdn.com/v1-first.m3u8?Expires=2000000000", client.resolve(initial).url)
             assertEquals("https://cf-media.sndcdn.com/v1-second.m3u8?Expires=2000001000", client.reResolve(track, initial, "high").url)
             assertEquals("https://cf-media.sndcdn.com/v2-refreshed.m3u8?Expires=2000002000", client.reResolve(track, initial, "high").url)
-            assertEquals(2, trackCalls.get())
+            assertEquals(3, trackCalls.get())
         } finally {
             scope.cancel()
         }

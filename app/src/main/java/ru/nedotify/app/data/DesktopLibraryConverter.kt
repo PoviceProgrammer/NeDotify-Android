@@ -126,13 +126,26 @@ object DesktopLibraryConverter {
                 // and the loss is disclosed in the notice.
                 val playlistId = try { row.id("playlist_id") } catch (_: SourceFailure) { unreadableLinks++; return@mapNotNull null }
                 val trackId = try { row.id("track_id") } catch (_: SourceFailure) { unreadableLinks++; return@mapNotNull null }
-                playlistId to trackId
+                val status = row.text("availability").lowercase(Locale.ROOT)
+                    .takeIf { it in setOf("available", "unavailable", "unknown", "pending") }
+                Triple(playlistId, trackId, status)
             }
-            .groupBy({ it.first }, { it.second })
+            .groupBy { it.first }
         val nativePlaylistIds = playlistIds.entries.associate { it.value to it.key }
         val withLinks = playlists.map { entry ->
             val native = nativePlaylistIds.getValue(entry.playlist.id)
-            entry.copy(trackIds = grouped[native].orEmpty().mapNotNull { ids[it] }.distinct())
+            val entries = grouped[native].orEmpty()
+            val mappedIds = mutableListOf<String>()
+            val seenIds = hashSetOf<String>()
+            val availabilityMap = linkedMapOf<String, String>()
+            for ((_, nativeTrackId, status) in entries) {
+                val portableTrackId = ids[nativeTrackId] ?: continue
+                if (seenIds.add(portableTrackId)) {
+                    mappedIds += portableTrackId
+                    if (status != null) availabilityMap[portableTrackId] = status
+                }
+            }
+            entry.copy(trackIds = mappedIds, trackAvailability = availabilityMap)
         }
         var unmeasured = 0; var missing = 0; var unreadableRows = 0
         val sessions = historyRows.mapNotNull { row ->

@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -48,6 +49,8 @@ import ru.nedotify.app.data.HomeCollection
 import ru.nedotify.app.data.HomeDiscoveryItem
 import ru.nedotify.app.data.HomeReleaseItem
 import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.TrackAvailability
+import ru.nedotify.app.data.availabilityDisplayLabel
 import ru.nedotify.app.data.WaveMode
 import ru.nedotify.app.data.WaveMood
 import ru.nedotify.app.data.WaveSettings
@@ -62,7 +65,22 @@ import ru.nedotify.app.ui.style.rememberBrandedIndication
 import ru.nedotify.app.ui.tokens.DesignTokens
 
 /** Pure screen inputs. Artwork always belongs to the represented track/playlist. */
-data class LiquidPlaylistCard(val id:String,val title:String,val trackCount:Int,val coverUrl:String="")
+data class LiquidPlaylistCard(
+    val id:String,val title:String,val trackCount:Int,val coverUrl:String="",
+    val unavailableCount: Int = 0, val offlineCount: Int = 0,
+) {
+    fun playableCount(offline: Boolean): Int =
+        if (offline) offlineCount.coerceIn(0, trackCount)
+        else (trackCount - unavailableCount).coerceAtLeast(0)
+
+    fun canPlay(offline: Boolean): Boolean = trackCount > 0 && playableCount(offline) > 0
+
+    fun availabilitySubtitle(offline: Boolean): String = when {
+        offline && trackCount > 0 -> "Офлайн: $offlineCount из $trackCount"
+        unavailableCount > 0 -> "${trackCountLabel(trackCount)} · $unavailableCount недоступно"
+        else -> trackCountLabel(trackCount)
+    }
+}
 data class LiquidHomeState(
     val hero:Track?,val continueTracks:List<Track>,val quickPlaylists:List<LiquidPlaylistCard>,
     val favorites:List<Track>,val offlineCount:Int=0,val localCount:Int=0,
@@ -105,6 +123,7 @@ data class LiquidHomeActions(
     val playPlaylist: ((String) -> Unit)? = null,
     val renamePlaylist: ((String, String) -> Unit)? = null,
     val deletePlaylist: ((String) -> Unit)? = null,
+    val playCollection: ((List<Track>) -> Unit)? = null,
 )
 data class LiquidLibraryState(
     val playlists:List<LiquidPlaylistCard>,val sortLabel:String="Недавно созданные",val grid:Boolean=true
@@ -118,6 +137,8 @@ data class LiquidPlaylistState(
     val smart:Boolean=false,val loading:Boolean=false,val shuffled:Boolean=false,
     val artworkTracks: List<Track> = tracks, val currentArtwork: String = "",
     val artworkBackground: Boolean = true, val sortLabel: String = "По порядку",
+    val availabilitySummary: String? = null,
+    val playEnabled: Boolean = tracks.isNotEmpty(),
 )
 data class LiquidPlaylistActions(
     val back:()->Unit,val more:()->Unit,val play:()->Unit,val shuffle:()->Unit,
@@ -209,7 +230,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (isWavePreparing) {
-                                CircularProgressIndicator(Modifier.size(20.dp), color = palette.onPrimary, strokeWidth = 2.dp)
+                                BrandedSpinner(size = 20.dp, color = palette.onPrimary, strokeWidth = 2.dp)
                             } else {
                                 AnimatedIcon(
                                     when {
@@ -401,7 +422,7 @@ fun LiquidHomeContent(state:LiquidHomeState,actions:LiquidHomeActions,modifier:M
 @Composable
 internal fun WaveStartButton(onStart: () -> Unit, starting: Boolean) {
     BrandedButton(onStart, Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 48.dp), enabled = !starting) {
-        if (starting) CircularProgressIndicator(Modifier.size(20.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
+        if (starting) BrandedSpinner(size = 20.dp, color = LocalContentColor.current, strokeWidth = 2.dp)
         else AnimatedIcon(AppIcons.Wave, null, Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         val style = if (!starting && LocalUiStyle.current == UiStyle.Branded) {
@@ -440,14 +461,17 @@ internal fun LazyListScope.homeDiscovery(
                         item(key="for-you-wave") {
                             val waveCovers=state.recommendations.map {it.coverUrl}.filter {it.isNotBlank()}.distinct().take(4)
                             LiquidMixCard(state.recommendationTitle,state.recommendationDescription,waveCovers,{
-                                state.recommendations.firstOrNull()?.let {actions.play(it,state.recommendations)}
+                                actions.playCollection?.invoke(state.recommendations)
+                                    ?: state.recommendations.firstOrNull()?.let {actions.play(it,state.recommendations)}
                             }, cover, mixCoverSize, liquidItemMotion())
                         }
                     }
                     items(state.dailyMixes,key={it.id}) {mix->
                         LiquidMixCard(mix.title,mix.subtitle,mix.coverUrls,{
                             val open=actions.openMix
-                            if(open!=null)open(mix) else mix.tracks.firstOrNull()?.let {actions.play(it,mix.tracks)}
+                            if(open!=null)open(mix)
+                            else actions.playCollection?.invoke(mix.tracks)
+                                ?: mix.tracks.firstOrNull()?.let {actions.play(it,mix.tracks)}
                         }, cover, mixCoverSize, liquidItemMotion())
                     }
                 }
@@ -503,7 +527,10 @@ private fun LiquidHomeHero(state: LiquidHomeState, actions: LiquidHomeActions, c
         when {
             opensPlayer -> actions.openCurrent()
             current != null -> actions.resumeCurrent()
-            recent != null -> actions.play(recent, state.continueTracks.ifEmpty { listOf(recent) })
+            recent != null -> {
+                val queue = state.continueTracks.ifEmpty { listOf(recent) }
+                actions.playCollection?.invoke(queue) ?: actions.play(recent, queue)
+            }
             else -> Unit
         }
     }
@@ -604,9 +631,7 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
     showCreateFooter:Boolean=true,
     cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
     val columns=if(!state.grid || LocalDensity.current.fontScale>=1.6f)1 else 2
-    val sizeMotion = if (LocalReduceMotion.current) Modifier
-        else Modifier.animateContentSize(tween(220, easing = LiquidEase))
-    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize().then(sizeMotion),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
+    LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=modifier.fillMaxSize(),contentPadding=PaddingValues(start=18.dp,end=18.dp,bottom = 24.dp + chromeBottomPadding()),
         horizontalArrangement=Arrangement.spacedBy(16.dp),verticalArrangement=Arrangement.spacedBy(24.dp)) {
         if (header != null) item(key="setup",span={GridItemSpan(maxLineSpan)}) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { header() }
@@ -634,7 +659,13 @@ fun LiquidLibraryContent(state:LiquidLibraryState,actions:LiquidLibraryActions,m
                     onClick={actions.openPlaylist(card.id)},onLongClick={actions.playlistMore(card.id)})) {
                     Box(Modifier.fillMaxWidth().aspectRatio(if(columns==1 && !state.grid)2.1f else 1f).clip(RoundedCornerShape(12.dp))) {cover(card.coverUrl,Modifier.matchParentSize())}
                     Text(card.title,fontSize=14.sp,lineHeight=19.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=9.dp))
-                    Text("Плейлист · ${trackCountLabel(card.trackCount)}",fontSize=13.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
+                    val offline = LocalOffline.current
+                    val subtitle = when {
+                        offline && card.trackCount > 0 -> "Плейлист · офлайн ${card.offlineCount} из ${card.trackCount}"
+                        card.unavailableCount > 0 -> "Плейлист · ${trackCountLabel(card.trackCount)} · ${card.unavailableCount} недоступно"
+                        else -> "Плейлист · ${trackCountLabel(card.trackCount)}"
+                    }
+                    Text(subtitle,fontSize=13.sp,lineHeight=17.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(top=4.dp))
                 }
             }
         }
@@ -654,6 +685,7 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
 ) {
     if (LocalUiStyle.current == UiStyle.Branded) {
         BrandedPlaylistPage(state, actions, modifier, cover, trackRow,
+            playEnabled = state.playEnabled, additionalInfo = state.availabilitySummary,
             restoreScroll = restoreScroll, playingTrackId = playingTrackId)
         return
     }
@@ -678,19 +710,20 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 cover(state.coverUrl, Modifier.size(76.dp))
+                val summary = listOfNotNull(playlistSummary(state.tracks), state.availabilitySummary).joinToString(" · ")
                 PlaylistHeading(if (state.smart) "Умный плейлист" else "Плейлист", state.name,
-                    playlistSummary(state.tracks), Modifier.weight(1f))
+                    summary, Modifier.weight(1f))
             }
         }
         item(key = "controls") {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                BrandedButton(actions.play, enabled = state.tracks.isNotEmpty(), modifier = Modifier.heightIn(min = 48.dp)) {
+                BrandedButton(actions.play, enabled = state.playEnabled, modifier = Modifier.heightIn(min = 48.dp)) {
                     AnimatedIcon(AppIcons.Play, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Слушать")
                 }
-                BrandedIconButton(actions.shuffle, Modifier.size(48.dp), enabled = state.tracks.isNotEmpty(), contentDescription = "Слушать вперемешку") {
+                BrandedIconButton(actions.shuffle, Modifier.size(48.dp), enabled = state.playEnabled, contentDescription = "Слушать вперемешку") {
                     AnimatedIcon(AppIcons.Shuffle, null,
                         tint = if (state.shuffled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -715,9 +748,12 @@ fun LiquidPlaylistContent(state:LiquidPlaylistState,actions:LiquidPlaylistAction
 
 @Composable
 fun LiquidTrackListRow(track:Track,active:Boolean=false,number:Int?=null,onPlay:()->Unit,onMore:(()->Unit)?,
-    cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)}) {
+    cover:@Composable (String,Modifier)->Unit={url,mod->Cover(url,mod)},
+    availability: TrackAvailability? = null, availabilityReason: String? = null) {
+    val dimmed = availability == TrackAvailability.UNAVAILABLE || availability == TrackAvailability.OFFLINE_UNAVAILABLE
+    val caption = availabilityDisplayLabel(availability, availabilityReason)
     Row(Modifier.fillMaxWidth().heightIn(min=60.dp).clip(RoundedCornerShape(10.dp)).background(if(active)MaterialTheme.colorScheme.onSurface.copy(alpha=.065f) else Color.Transparent),verticalAlignment=Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min=60.dp).clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min=60.dp).graphicsLayer { alpha = if (dimmed) 0.52f else 1f }.clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=onPlay).padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             if (active || number != null) Box(Modifier.width(24.dp)) {
                 if (active) AnimatedIcon(AppIcons.Wave, "Текущий трек", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 else Text(number.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -726,6 +762,9 @@ fun LiquidTrackListRow(track:Track,active:Boolean=false,number:Int?=null,onPlay:
             Column(Modifier.weight(1f).padding(start=10.dp,end=2.dp)) {
                 Text(track.title,fontSize=14.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,color=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(track.artist,fontSize=13.sp,lineHeight=18.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(top=4.dp))
+                if (caption != null) Text(caption, style = MaterialTheme.typography.labelSmall,
+                    color = if (availability == TrackAvailability.UNAVAILABLE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
         }
         if(onMore!=null)BrandedIconButton(onMore,Modifier.size(48.dp),contentDescription="Действия с треком") {AnimatedIcon(AppIcons.More,null,Modifier.size(20.dp))}

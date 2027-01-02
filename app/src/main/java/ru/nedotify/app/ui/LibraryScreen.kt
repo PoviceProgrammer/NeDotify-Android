@@ -19,10 +19,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import ru.nedotify.app.data.PlaylistWithCount
-import ru.nedotify.app.data.Track
+import ru.nedotify.app.data.*
 import ru.nedotify.app.downloads.canScheduleDownload
 import ru.nedotify.app.ui.state.*
 import ru.nedotify.app.ui.style.controls.*
@@ -44,7 +44,9 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     val selection by model.playlistSelection.collectAsStateWithLifecycle()
     val modelSelectedId by model.selectedPlaylistId.collectAsStateWithLifecycle()
     val selectedId=if(destination?.page==AppPage.COLLECTION)destination.itemId else modelSelectedId
-    val selected=selection.takeIf {it.id==selectedId}?.tracks
+    val matchedSelection=selection.takeIf {it.id==selectedId}
+    val selected=matchedSelection?.tracks
+    val playlistAvailability=matchedSelection?.availability.orEmpty()
     val modelFilter by model.libraryFilter.collectAsStateWithLifecycle()
     val filter=when(destination?.page) {
         AppPage.COLLECTION -> "playlist"
@@ -55,6 +57,9 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     val collection = if (branded) LibraryTrackCollection.forFilter(filter) else null
     val downloads=if(filter=="downloads")downloadsModel.downloads.collectAsStateWithLifecycle().value else emptyList()
     val downloadStates by downloadsModel.downloadStates.collectAsStateWithLifecycle()
+    val availabilityStates by model.availabilityStates.collectAsStateWithLifecycle()
+    val playlistSummaries by model.playlistAvailabilitySummaries.collectAsStateWithLifecycle()
+    val offline = LocalOffline.current
     val sort by model.sort.collectAsStateWithLifecycle()
     val now by remember(playback) {
         playback.playback.map { current ->
@@ -81,6 +86,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     var editing by rememberSaveable {mutableStateOf<String?>(null)}
     var deleting by rememberSaveable {mutableStateOf<String?>(null)}
     var contextPlaylist by rememberSaveable {mutableStateOf<String?>(null)}
+    var hideUnavailable by rememberSaveable(selectedId) { mutableStateOf(false) }
     var addTracksTo by rememberSaveable {mutableStateOf<String?>(null)}
     var nameDraft by rememberSaveable {mutableStateOf("")}
     var sortMenu by remember {mutableStateOf(false)}
@@ -102,22 +108,60 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     when {
         missing->Column(Modifier.fillMaxSize().padding(top = chromeTopPadding()).padding(18.dp)) {EmptyState("Плейлист недоступен","Он мог быть удалён. Вернитесь к другим плейлистам.","Все плейлисты",onBack)}
         filter=="playlist"->{
-            val downloadable=remember(visible,downloadStates){visible.filter {track->canScheduleDownload(track, downloadStates[track.id])}}
+            val selectedTrackIds = remember(selected) { selected?.map(Track::id) }
+            var probeJob by remember(selectedId) { mutableStateOf<Job?>(null) }
+            LaunchedEffect(selectedId, selectedTrackIds, offline) {
+                val rows = selected
+                if (selectedId.isNotBlank() && !rows.isNullOrEmpty()) {
+                    probeJob = model.probePlaylistAvailability(selectedId, rows)
+                }
+            }
+            DisposableEffect(selectedId) {
+                onDispose {
+                    if (selectedId.isNotBlank()) model.cancelAvailabilityScope("playlist:$selectedId", probeJob)
+                }
+            }
+            fun playlistOverrideFor(trackId: String): TrackAvailability? =
+                playlistAvailability[trackId]?.takeIf { availabilityStates[trackId] == null }
+            fun effectiveFor(track: Track): TrackAvailability? = resolveEffectiveTrackAvailability(
+                track, offline, downloadStates[track.id], availabilityStates[track.id], playlistOverrideFor(track.id),
+            ).first
+            val summary = remember(visible, offline, downloadStates, availabilityStates, playlistAvailability) {
+                summarizeAvailability(
+                    visible,
+                    { effectiveFor(it) ?: TrackAvailability.UNKNOWN },
+                    { track ->
+                        downloadStates[track.id] == "complete" ||
+                            (track.localUri.isNotBlank() && effectiveFor(track) != TrackAvailability.UNAVAILABLE)
+                    },
+                )
+            }
+            val playableVisible = remember(visible, offline, downloadStates, availabilityStates, playlistAvailability) {
+                visible.filter { effectiveFor(it)?.isPlayable != false }
+            }
+            val displayed = remember(visible, playableVisible, hideUnavailable) {
+                if (hideUnavailable) playableVisible else visible
+            }
+            val downloadable=remember(playableVisible,downloadStates){playableVisible.filter {track->canScheduleDownload(track, downloadStates[track.id])}}
             val downloadAction:(()->Unit)?=if(downloadable.isEmpty())null else ({downloadsModel.downloadAll(downloadable)})
+            val queue = playableVisible.ifEmpty { visible }
             LiquidPlaylistContent(
-                LiquidPlaylistState(selectedPlaylist?.playlist?.name?:"Плейлист",visible,
+                LiquidPlaylistState(selectedPlaylist?.playlist?.name?:"Плейлист",displayed,
                     if (branded) "" else covers[selectedId].orEmpty().ifBlank { visible.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty() },
                     now.id, loading=selected==null,shuffled=now.shuffle, artworkTracks=selected.orEmpty(),
-                    currentArtwork=now.artwork, artworkBackground=artworkBackground, sortLabel=playlistSortLabel),
+                    currentArtwork=now.artwork, artworkBackground=artworkBackground, sortLabel=playlistSortLabel,
+                    availabilitySummary = summary.label(offline), playEnabled = playableVisible.isNotEmpty()),
                 LiquidPlaylistActions(onBack,{contextPlaylist=selectedId},
-                    {visible.firstOrNull()?.let {playback.play(it,visible)}},
-                    {if(visible.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(visible.random(),visible)}},
-                    downloadAction,{sortMenu=true},{playback.play(it,visible)},
+                    {playback.playCollection(playableVisible)},
+                    {if(playableVisible.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(playableVisible.random(),playableVisible)}},
+                    downloadAction,{sortMenu=true},{playback.play(it,queue)},
                     edit=selectedPlaylist?.let { item -> { nameDraft=item.playlist.name;editing=selectedId } },
                     addTracks=selectedPlaylist?.takeIf { selected != null }?.let { { addTracksTo=selectedId } }),
-                trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,visible,
+                trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,queue,
                     onRemoveFromPlaylist=if(selectedId.isNotBlank())({model.removeFromPlaylist(selectedId,track)}) else null,
-                    allowDelete=true,number=index+1, playlistLayout=branded)},
+                    allowDelete=true,number=index+1, playlistLayout=branded,
+                    availabilityOverride = playlistOverrideFor(track.id),
+                    playlistId = selectedId.takeIf { it.isNotBlank() })},
                 restoreScroll = restoreScroll, playingTrackId = playingTrackId,
             )
         }
@@ -129,6 +173,14 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
             SideEffect { current?.let { lastShown = it } }
             val shown = current ?: lastShown
             val smartTracks = shown?.tracks.orEmpty()
+            val smartTrackIds = remember(smartTracks) { smartTracks.map(Track::id) }
+            var smartProbeJob by remember(smartId) { mutableStateOf<Job?>(null) }
+            LaunchedEffect(smartId, smartTrackIds, offline) {
+                if (smartTracks.isNotEmpty()) smartProbeJob = model.probeTrackList("smart:$smartId", smartTracks)
+            }
+            DisposableEffect(smartId) {
+                onDispose { model.cancelAvailabilityScope("smart:$smartId", smartProbeJob) }
+            }
             val visible = remember(smartTracks, effectiveSort) {
                 when(effectiveSort) {
                     "title" -> smartTracks.sortedBy { it.title.lowercase() }
@@ -136,18 +188,37 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                     else -> smartTracks
                 }
             }
-            val downloadable=remember(visible,downloadStates){visible.filter {canScheduleDownload(it, downloadStates[it.id])}}
+            val summary = remember(visible, offline, downloadStates, availabilityStates) {
+                val effectiveFor: (Track) -> TrackAvailability = { track ->
+                    resolveEffectiveTrackAvailability(track, offline, downloadStates[track.id], availabilityStates[track.id]).first
+                        ?: TrackAvailability.UNKNOWN
+                }
+                summarizeAvailability(
+                    visible,
+                    effectiveFor,
+                    { track ->
+                        downloadStates[track.id] == "complete" ||
+                            (track.localUri.isNotBlank() && effectiveFor(track) != TrackAvailability.UNAVAILABLE)
+                    },
+                )
+            }
+            val playableVisible = remember(visible, offline, downloadStates, availabilityStates) {
+                visible.filter { resolveEffectiveTrackAvailability(it, offline, downloadStates[it.id], availabilityStates[it.id]).first?.isPlayable != false }
+            }
+            val queue = playableVisible.ifEmpty { visible }
+            val downloadable=remember(playableVisible,downloadStates){playableVisible.filter {canScheduleDownload(it, downloadStates[it.id])}}
             LiquidPlaylistContent(
                 LiquidPlaylistState(smart?.name?:"Умный плейлист",visible,
                     if (branded) "" else visible.firstOrNull {it.coverUrl.isNotBlank()}?.coverUrl.orEmpty(),now.id,
                     smart=true,loading=shown?.loading != false,shuffled=now.shuffle,
-                    artworkTracks=smartTracks, currentArtwork=now.artwork, artworkBackground=artworkBackground, sortLabel=playlistSortLabel),
+                    artworkTracks=smartTracks, currentArtwork=now.artwork, artworkBackground=artworkBackground, sortLabel=playlistSortLabel,
+                    availabilitySummary = summary.label(offline), playEnabled = playableVisible.isNotEmpty()),
                 LiquidPlaylistActions({if (routeSmartId != null) onBack() else model.discovery.closeSmart()},{contextSmart=smartId},
-                    {visible.firstOrNull()?.let {playback.play(it,visible)}},
-                    {if(visible.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(visible.random(),visible)}},
-                    if(downloadable.isEmpty())null else ({downloadsModel.downloadAll(downloadable)}),{sortMenu=true},{playback.play(it,visible)},
+                    {playback.playCollection(playableVisible)},
+                    {if(playableVisible.isNotEmpty()){if(!now.shuffle)playback.shuffle();playback.play(playableVisible.random(),playableVisible)}},
+                    if(downloadable.isEmpty())null else ({downloadsModel.downloadAll(downloadable)}),{sortMenu=true},{playback.play(it,queue)},
                     edit=smart?.let { { editingSmart=smartId } }),
-                trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true,number=index+1,playlistLayout=branded)},
+                trackRow={track,index->LibraryTrackRow(track,model,downloadsModel,playback,queue,allowDelete=true,number=index+1,playlistLayout=branded)},
                 restoreScroll = restoreScroll && smartId == (routeSmartId ?: modelSmartId), playingTrackId = playingTrackId)
         }
         collection != null -> key(collection) {
@@ -161,11 +232,33 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
             }
             val downloadsByTrack = remember(orderedDownloads) { orderedDownloads.associateBy { it.track.id } }
             val list = if (isDownloads) remember(orderedDownloads) { orderedDownloads.map { it.track } } else visible
+            if (!isDownloads) {
+                LaunchedEffect(filter, list, offline) {
+                    model.verifyLocalLibraryFiles(list)
+                }
+            }
+            val summary = if (!isDownloads) remember(list, offline, downloadStates, availabilityStates) {
+                val effectiveFor: (Track) -> TrackAvailability = { track ->
+                    resolveEffectiveTrackAvailability(track, offline, downloadStates[track.id], availabilityStates[track.id]).first
+                        ?: TrackAvailability.UNKNOWN
+                }
+                summarizeAvailability(
+                    list,
+                    effectiveFor,
+                    { track ->
+                        downloadStates[track.id] == "complete" ||
+                            (track.localUri.isNotBlank() && effectiveFor(track) != TrackAvailability.UNAVAILABLE)
+                    },
+                )
+            } else null
+            val playableList = if (!isDownloads) remember(list, offline, downloadStates, availabilityStates) {
+                list.filter { resolveEffectiveTrackAvailability(it, offline, downloadStates[it.id], availabilityStates[it.id]).first?.isPlayable != false }
+            } else list
             val queue = if (isDownloads) remember(orderedDownloads) {
                 orderedDownloads.filter { it.download.state == "complete" }.map { it.track }
-            } else list
-            val downloadable = remember(collection, list, downloadStates) {
-                if (collection.offersDownloads) list.filter { canScheduleDownload(it, downloadStates[it.id]) } else emptyList()
+            } else playableList
+            val downloadable = remember(collection, playableList, downloadStates) {
+                if (collection.offersDownloads) playableList.filter { canScheduleDownload(it, downloadStates[it.id]) } else emptyList()
             }
             val storage = if (isDownloads && queue.isNotEmpty()) remember(downloads, queue.size) {
                 val bytes = downloads.filter { it.download.state == "complete" }.sumOf { it.download.bytes.coerceAtLeast(0) }
@@ -177,7 +270,7 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                     currentArtwork = now.artwork, artworkBackground = artworkBackground, sortLabel = playlistSortLabel),
                 actions = LiquidPlaylistActions(
                     back = onBack, more = {},
-                    play = { queue.firstOrNull()?.let { playback.play(it, queue) } },
+                    play = { playback.playCollection(queue) },
                     shuffle = {
                         if (queue.isNotEmpty()) {
                             if (!now.shuffle) playback.shuffle()
@@ -193,19 +286,32 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                 trackRow = { track, index ->
                     if (isDownloads) {
                         val row = downloadsByTrack.getValue(track.id)
+                        val effectiveAvailability = resolveEffectiveTrackAvailability(
+                            track = track,
+                            offline = offline,
+                            downloadState = row.download.state,
+                            stored = availabilityStates[track.id],
+                        ).first
                         DownloadCard(row, downloadsModel, playback, queue, number = index + 1,
                             active = row.download.state == "complete" && track.id == now.id, playing = now.playing,
-                            onFavorite = { model.favorite(track) })
+                            onFavorite = { model.favorite(track) },
+                            availability = effectiveAvailability)
                     } else LibraryTrackRow(track, model, downloadsModel, playback, queue,
                         allowDelete = true, number = index + 1, playlistLayout = true)
                 },
-                collection = collection, playEnabled = queue.isNotEmpty(), additionalInfo = storage,
+                collection = collection, playEnabled = queue.isNotEmpty(),
+                additionalInfo = storage ?: summary?.label(offline),
                 restoreScroll = restoreScroll, playingTrackId = playingTrackId,
             )
         }
         filter=="playlists"->{
-            val ordered = remember(playlists, covers, sort) {
-                val cards = playlists.map { LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count, covers[it.playlist.id].orEmpty()) }
+            val ordered = remember(playlists, covers, playlistSummaries, sort) {
+                val cards = playlists.map {
+                    val summary = playlistSummaries[it.playlist.id]
+                    LiquidPlaylistCard(it.playlist.id, it.playlist.name, it.count, covers[it.playlist.id].orEmpty(),
+                        unavailableCount = summary?.unavailableCount ?: 0,
+                        offlineCount = summary?.offlineCount ?: 0)
+                }
                 if (sort == "title") cards.sortedBy { it.title.lowercase() } else cards
             }
             if (branded) {
@@ -267,17 +373,30 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                     if (index >= 0) index + 1 else -1
                 }
             }
+            val playableClassic = if (filter != "downloads") remember(visible, offline, downloadStates, availabilityStates) {
+                visible.filter {
+                    resolveEffectiveTrackAvailability(it, offline, downloadStates[it.id], availabilityStates[it.id]).first?.isPlayable != false
+                }
+            } else emptyList()
+            val classicQueue = playableClassic.ifEmpty { visible }
             LazyColumn(Modifier.fillMaxSize().then(scroll), state = list,
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + bottom),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if(filter=="downloads") {
                 item(key="download-heading") {
-                    BrowseHeading("Загрузки",if(ready.isEmpty())null else "Слушать всё"){ready.firstOrNull()?.let {playback.play(it,ready)}}
+                    BrowseHeading("Загрузки",if(ready.isEmpty())null else "Слушать всё"){playback.playCollection(ready)}
                     Text("Скачано ${ready.size} треков · ${downloadSize(downloads.filter {it.download.state=="complete"}.sumOf {it.download.bytes.coerceAtLeast(0)})}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if(downloads.isEmpty())item(key="downloads-empty") {EmptyState("Пока нет загрузок","Скачайте запись через меню трека. Завершённая музыка останется рядом без интернета.")}
                 items(downloads,key={"download:${it.download.trackId}"}) { row ->
-                    LiquidListItem { DownloadCard(row,downloadsModel,playback,ready,onFavorite = { model.favorite(row.track) }) }
+                    val effectiveAvailability = resolveEffectiveTrackAvailability(
+                        track = row.track,
+                        offline = offline,
+                        downloadState = row.download.state,
+                        stored = availabilityStates[row.track.id],
+                    ).first
+                    LiquidListItem { DownloadCard(row,downloadsModel,playback,ready,onFavorite = { model.favorite(row.track) },
+                        availability = effectiveAvailability) }
                 }
             } else {
                 if(filter=="smart") {
@@ -294,13 +413,13 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
                             PlaylistHeading("Библиотека", librarySectionTitle(filter),
                                 playlistSummary(visible), Modifier.weight(1f))
                             BrandedIconButton({sortMenu=true},Modifier.size(48.dp),contentDescription="Сортировка треков"){AnimatedIcon(AppIcons.Sort,null)}
-                            if(visible.isNotEmpty())BrandedIconButton({playback.play(visible.first(),visible)},Modifier.size(48.dp),contentDescription="Воспроизвести список"){AnimatedIcon(AppIcons.Play,null)}
+                            if(visible.isNotEmpty())BrandedIconButton({playback.playCollection(playableClassic)},Modifier.size(48.dp),enabled=playableClassic.isNotEmpty(),contentDescription="Воспроизвести список"){AnimatedIcon(AppIcons.Play,null)}
                         }
                     }
                     if(visible.isEmpty())item(key="tracks-empty") {EmptyState(when(filter){"favorites"->"Здесь будут любимые треки";"smart"->"Нет подходящих треков";else->"Пока нет музыки"},
                         when(filter){"favorites"->"Нажмите сердечко в плеере или выберите «В избранное» в меню трека.";"smart"->"Измените правила или добавьте подходящую музыку.";else->"Добавьте файлы с устройства или найдите музыку в поиске."},
                         if(filter in setOf("favorites","smart"))null else "Добавить файлы",onImport)}
-                    items(visible,key={"track:${it.id}"}) {track->LiquidListItem {LibraryTrackRow(track,model,downloadsModel,playback,visible,allowDelete=true)}}
+                    items(visible,key={"track:${it.id}"}) {track->LiquidListItem {LibraryTrackRow(track,model,downloadsModel,playback,classicQueue,allowDelete=true)}}
                     if(filter in setOf("local","all"))item(key="import") {BrandedOutlinedButton(onImport,Modifier.fillMaxWidth().heightIn(min=48.dp)){AnimatedIcon(AppIcons.Plus,null);Spacer(Modifier.width(8.dp));Text("Добавить аудиофайлы")}}
                 }
             }
@@ -336,6 +455,17 @@ fun LibraryScreen(model:LibraryViewModel,downloadsModel:DownloadsViewModel,playb
     contextPlaylist?.let {id->playlists.firstOrNull {it.playlist.id==id}?.let {item->
         LiquidAlertDialog(onDismissRequest={contextPlaylist=null},title={LiquidMenuHeader(item.playlist.name, trackCountLabel(item.count),
             artwork = covers[id]?.takeIf { it.isNotBlank() }, icon = AppIcons.Library)},text={Column {
+            if (filter == "playlist" && selectedId == id && selected != null) {
+                LiquidMenuAction("Проверить доступность треков", {
+                    model.probePlaylistAvailability(id, selected, force = true)
+                    contextPlaylist = null
+                }, AppIcons.Refresh, closeOnClick = true)
+                LiquidMenuAction(if (hideUnavailable) "Показать недоступные" else "Скрыть недоступные", {
+                    hideUnavailable = !hideUnavailable
+                    contextPlaylist = null
+                }, if (hideUnavailable) AppIcons.Check else AppIcons.Remove, closeOnClick = true)
+                LiquidMenuDivider()
+            }
             LiquidMenuAction("Переименовать", {nameDraft=item.playlist.name;editing=id;contextPlaylist=null}, AppIcons.Edit, closeOnClick = true)
             LiquidMenuDivider()
             LiquidMenuAction("Удалить плейлист", {deleting=id;contextPlaylist=null}, AppIcons.Delete, destructive = true, closeOnClick = true)

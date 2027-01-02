@@ -132,6 +132,38 @@ class DeezerPlaylistsTest {
         assertEquals("malformed id must not reach the network", afterNotFound, hits.get())
     }
 
+    @Test fun `A-24 repeated missing playlists have httpCode 404 and do not trip budget cooldown`() = runBlocking {
+        assertEquals(404, DeezerPlaylistNotFound().httpCode)
+        val hits = AtomicInteger(0)
+        val network = fakeNetwork(hits) { path ->
+            when {
+                path.startsWith("/playlist/999") -> NOT_FOUND_JSON
+                path.startsWith("/search/playlist") -> SEARCH_JSON
+                else -> DETAIL_JSON
+            }
+        }
+        var clock = 10_000L
+        val budget = SearchProviderBudget { clock }
+        val client = DeezerPlaylists(network, budget) { clock }
+
+        repeat(5) { idx ->
+            assertNull(client.playlist("999000$idx"))
+        }
+        assertEquals(5, hits.get())
+        assertTrue("404 not-found must not trip Deezer circuit breaker", budget.available("deezer"))
+
+        // Also verify tracksPage propagating DeezerPlaylistNotFound(404) does not trip cooldown.
+        val notFound = assertThrows(DeezerPlaylistNotFound::class.java) {
+            runBlocking { client.tracksPage("999099") }
+        }
+        assertEquals(404, notFound.httpCode)
+        assertTrue(budget.available("deezer"))
+
+        val existing = client.playlist("7712423182")
+        assertEquals("rock", existing?.title)
+        assertEquals(2, client.search("rock").size)
+    }
+
     @Test fun playlistIdMismatchIsRejected() = runBlocking {
         val network = fakeNetwork(AtomicInteger(0)) { DETAIL_JSON }
         val client = DeezerPlaylists(network, SearchProviderBudget())

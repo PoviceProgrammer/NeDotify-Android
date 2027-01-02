@@ -215,7 +215,9 @@ class DiscoveryController(private val repository: LibraryRepository, private val
                 // when rules allow discovering new tracks instead of only recycling listened rows.
                 val local = repository.dao.allDiscoveryCandidates(evaluatedAt)
                 val expanded = engine.smartCandidates(rules, local, evaluatedAt, nonce)
-                SmartPlaylistEngine.select(expanded, rules, evaluatedAt)
+                val statuses = repository.availability.statuses.value.mapValues { it.value.status }
+                val offline = offlineFlow.first()
+                SmartPlaylistEngine.select(expanded, rules, evaluatedAt, statuses, offline)
             },
             onError = { message.value = it },
             cachedState = { smartId -> smartStateCache[smartId] },

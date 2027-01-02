@@ -1,8 +1,11 @@
 package ru.nedotify.app.data
 
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -302,6 +305,29 @@ class MediaHttpTest {
         } finally {
             server.shutdown()
             mirror.shutdown()
+        }
+    }
+
+    @Test fun `youtube hls path-encoded client aligns user agent and playbackClient skips range chunking for manifests`() {
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/2000000000/c/VISIONOS/file/index.m3u8".toHttpUrl()
+        assertEquals(YouTubeClientProfile.VISIONOS, YouTubeClientProfile.forMediaUrl(hlsUrl))
+
+        val manifestResponse = "#EXTM3U\n#EXT-X-VERSION:3\n"
+        val mockMedia = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/vnd.apple.mpegurl")
+                .body(manifestResponse.toResponseBody("application/vnd.apple.mpegurl".toMediaType()))
+                .build()
+        }.build()
+        val playback = MediaHttp.playbackClient(mockMedia)
+        playback.newCall(Request.Builder().url(hlsUrl).build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals(manifestResponse, resp.body?.string())
+            assertNull(resp.request.header("Range"))
         }
     }
 }

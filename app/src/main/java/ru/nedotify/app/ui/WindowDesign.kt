@@ -1,6 +1,8 @@
 package ru.nedotify.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -96,7 +98,8 @@ internal fun NeDotifyDialog(
         action()
         exitAction = null
     }
-    val duration = DesignTokens.MotionBranded.dialog
+    val enterDuration = DesignTokens.MotionBranded.dialog
+    val exitDuration = DesignTokens.Motion.fast
     val notifications = LocalTopNotifications.current
     val notificationWindow = remember { Any() }
     DisposableEffect(notifications, notificationWindow) {
@@ -116,8 +119,8 @@ internal fun NeDotifyDialog(
                     onClick = { close(onDismiss) },
                 ).clearAndSetSemantics {})
                 AnimatedVisibility(visibleState = state,
-                    enter = fadeIn(tween(duration, easing = LiquidEase)) + scaleIn(tween(duration, easing = LiquidEase), initialScale = .97f),
-                    exit = fadeOut(tween(duration, easing = LiquidEase)) + scaleOut(tween(duration, easing = LiquidEase), targetScale = .97f)) {
+                    enter = if (!animated) EnterTransition.None else fadeIn(tween(enterDuration, easing = LiquidEase)) + scaleIn(tween(enterDuration, easing = LiquidEase), initialScale = .97f),
+                    exit = if (!animated) ExitTransition.None else fadeOut(tween(exitDuration, easing = LiquidEase)) + scaleOut(tween(exitDuration, easing = LiquidEase), targetScale = .97f)) {
                     CompositionLocalProvider(
                         LocalWindowExit provides ::close,
                         LocalWindowClosing provides (exitAction != null),
@@ -177,13 +180,13 @@ internal fun WindowAction(
     }
     val reduced = LocalReduceMotion.current
     val interaction = remember { MutableInteractionSource() }
-    val pressScale by rememberCardPressScale(interaction, reduced)
+    val pressScale = rememberCardPressScale(interaction, reduced)
     val exit = LocalWindowExit.current
     val click = if (closeOnClick && exit != null) ({ exit(onClick) }) else onClick
     Box(Modifier.heightIn(min = 48.dp)
         .graphicsLayer {
-            scaleX = pressScale
-            scaleY = pressScale
+            scaleX = pressScale.value
+            scaleY = pressScale.value
         }
         .clip(shape).background(background)
         .clickable(

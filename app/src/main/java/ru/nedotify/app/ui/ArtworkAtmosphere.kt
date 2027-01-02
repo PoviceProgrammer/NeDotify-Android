@@ -7,6 +7,7 @@ import android.util.LruCache
 import android.content.Context
 import androidx.core.graphics.scale
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,12 +15,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -28,6 +27,7 @@ import coil3.size.Scale
 import coil3.toBitmap
 import kotlinx.coroutines.*
 import ru.nedotify.app.data.Appearance
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
@@ -43,7 +43,15 @@ internal data class PlayerArtworkPalette(val base: Color, val upper: Color, val 
 internal object CoverAtmospheres {
     private const val SampleSize=112
     private const val BlurRadius=4
+    private const val MaxExtraBlurRadius = 14
+    private data class SoftBlurKey(val identity: Int, val radius: Int)
+    private class SoftBlurEntry(
+        val sourceRef: WeakReference<Bitmap>,
+        val radius: Int,
+        val image: ImageBitmap,
+    )
     private val cache=object:LruCache<String,CoverAtmosphere>(24){}
+    private val softBlurCache = object : LruCache<SoftBlurKey, SoftBlurEntry>(24) {}
     private val loaderScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val inFlight = ConcurrentHashMap<String, Deferred<CoverAtmosphere?>>()
     fun cached(uri: String, radius: Int = BlurRadius): CoverAtmosphere? = cache.get("$radius:$uri")
@@ -112,7 +120,7 @@ internal object CoverAtmospheres {
         return (width*scale).roundToInt().coerceAtLeast(1) to (height*scale).roundToInt().coerceAtLeast(1)
     }
 
-    internal fun fromBitmap(input:Bitmap, radius: Int = BlurRadius):CoverAtmosphere {
+    internal fun fromBitmap(input:Bitmap, radius: Int = BlurRadius, passes: Int = 2):CoverAtmosphere {
         val (width,height)=sampleDimensions(input.width,input.height)
         val bitmap=input.scale(width,height)
         val pixels=IntArray(width*height).also {bitmap.getPixels(it,0,width,0,0,width,height)}
@@ -143,7 +151,7 @@ internal object CoverAtmospheres {
         }
         // Two separable passes soften the cover while retaining its larger shapes.
         val scratch=IntArray(pixels.size)
-        repeat(2){
+        repeat(passes.coerceAtLeast(0)){
             blur(pixels,scratch,width,height,horizontal=true,radius)
             blur(scratch,pixels,width,height,horizontal=false,radius)
         }
@@ -173,6 +181,34 @@ internal object CoverAtmospheres {
         return CoverAtmosphere(lerp(dominant,Color.White,.60f),blurred,palette)
     }
 
+    internal fun cachedSoftBlur(bitmap: Bitmap, extraRadius: Int): ImageBitmap? {
+        val r = extraRadius.coerceIn(1, MaxExtraBlurRadius)
+        val key = SoftBlurKey(System.identityHashCode(bitmap), r)
+        val entry = softBlurCache.get(key) ?: return null
+        return if (entry.sourceRef.get() === bitmap && entry.radius == r) entry.image else null
+    }
+
+    internal fun computeSoftBlur(bitmap: Bitmap, extraRadius: Int, passes: Int = 2): ImageBitmap {
+        val r = extraRadius.coerceIn(1, MaxExtraBlurRadius)
+        cachedSoftBlur(bitmap, r)?.let { return it }
+        val width = bitmap.width
+        val height = bitmap.height
+        val image = if (width <= 0 || height <= 0) {
+            bitmap.asImageBitmap()
+        } else {
+            val pixels = IntArray(width * height).also { bitmap.getPixels(it, 0, width, 0, 0, width, height) }
+            val scratch = IntArray(pixels.size)
+            repeat(passes.coerceAtLeast(1)) {
+                blur(pixels, scratch, width, height, horizontal = true, r)
+                blur(scratch, pixels, width, height, horizontal = false, r)
+            }
+            Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        val key = SoftBlurKey(System.identityHashCode(bitmap), r)
+        softBlurCache.put(key, SoftBlurEntry(WeakReference(bitmap), r, image))
+        return image
+    }
+
     private fun blur(source:IntArray,destination:IntArray,width:Int,height:Int,horizontal:Boolean,radius: Int) {
         val r = radius.coerceAtLeast(0)
         val count=r*2+1
@@ -183,7 +219,7 @@ internal object CoverAtmospheres {
                 var green=0
                 var blue=0
                 for(offset in -r..r) {
-                    val pixel=source[row]
+                    val pixel=source[row+offset.coerceIn(0,width-1)]
                     red+=AndroidColor.red(pixel)
                     green+=AndroidColor.green(pixel)
                     blue+=AndroidColor.blue(pixel)
@@ -223,6 +259,25 @@ internal object CoverAtmospheres {
             }
         }
     }
+}
+
+@Composable
+internal fun rememberSoftBlurredBitmap(bitmap: Bitmap?, extraRadius: Int): ImageBitmap? {
+    if (bitmap == null) return null
+    val fallback = remember(bitmap) { bitmap.asImageBitmap() }
+    val clampedRadius = extraRadius.coerceIn(0, 14)
+    if (clampedRadius <= 0) return fallback
+    val cached = remember(bitmap, clampedRadius) {
+        CoverAtmospheres.cachedSoftBlur(bitmap, clampedRadius)
+    }
+    if (cached != null) return cached
+    val blurred = remember(bitmap, clampedRadius) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(bitmap, clampedRadius) {
+        blurred.value = withContext(Dispatchers.Default) {
+            CoverAtmospheres.computeSoftBlur(bitmap, clampedRadius)
+        }
+    }
+    return blurred.value ?: fallback
 }
 
 @Composable
@@ -300,6 +355,7 @@ internal fun LiquidBackdrop(
     prominentArtwork: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val anim = LocalAnimatedPalette.current
     val showArtwork = enabled && !LocalPowerSave.current
     val reduced = LocalReduceMotion.current
     val dark = colors.background.luminance() < .5f
@@ -308,24 +364,21 @@ internal fun LiquidBackdrop(
     } else {
         if (dark) .11f else .077f
     }
-    Box(modifier.background(colors.background)) {
+    Box(modifier.drawBehind { drawRect(anim?.background?.value ?: colors.background) }) {
         Crossfade(
             if (showArtwork) atmosphere?.blurred else null,
             Modifier.fillMaxSize(),
-            animationSpec = tween(if (reduced) 0 else 300, easing = LiquidEase),
+            animationSpec = if (reduced) snap() else tween(300, easing = LiquidEase),
             label = "cover-atmosphere",
         ) { bitmap ->
-            val image = remember(bitmap) { bitmap?.asImageBitmap() }
+            val extraBlur = LocalGlassStyle.current.backgroundBlurPx
+            val image = rememberSoftBlurredBitmap(
+                bitmap,
+                extraRadius = if (prominentArtwork) (7 + extraBlur / 3).coerceIn(7, 14) else (extraBlur / 3).coerceIn(0, 10),
+            )
             if (image != null) {
-                val extraBlur = LocalGlassStyle.current.backgroundBlurPx
-                val blurDp = if (prominentArtwork) (28 + extraBlur).dp else extraBlur.dp
-                val imageModifier = if (blurDp > 0.dp && !LocalPowerSave.current && !reduced) {
-                    Modifier.fillMaxSize().blur(blurDp, BlurredEdgeTreatment.Rectangle)
-                } else {
-                    Modifier.fillMaxSize()
-                }
                 Image(image, null,
-                    imageModifier,
+                    Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                     alpha = artworkOpacity, filterQuality = FilterQuality.Low)
             }

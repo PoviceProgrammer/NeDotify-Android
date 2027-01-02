@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -374,8 +375,9 @@ private fun WelcomeTopBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Image(
-                    painter = painterResource(R.drawable.ic_nedotify),
+                    painter = painterResource(R.drawable.ic_soneth_launcher),
                     contentDescription = null,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(28.dp)
                         .clip(RoundedCornerShape(8.dp)),
@@ -613,8 +615,9 @@ private fun WelcomeIntroStep(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = painterResource(R.drawable.ic_nedotify),
+                painter = painterResource(R.drawable.ic_soneth_launcher),
                 contentDescription = null,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(16.dp)),

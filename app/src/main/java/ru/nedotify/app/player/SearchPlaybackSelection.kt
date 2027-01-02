@@ -60,7 +60,7 @@ internal suspend fun searchLocalYandexAvailable(app: NeDotifyApp, track: Track):
             ?.takeIf { it.state == "complete" && it.bytes > 0 && it.uri.isNotBlank() }
             ?: return@withContext false
         val storage = app.downloads.storage
-        val key = downloadCacheKey(track.id, download.uri)
+        val key = storage.resolveOfflineKey(track.id, download.uri)
         val keys = storage.keys(track.id)
         if (key !in keys || storage.bytes(track.id) < download.bytes || !storage.resourceComplete(key))
             return@withContext false

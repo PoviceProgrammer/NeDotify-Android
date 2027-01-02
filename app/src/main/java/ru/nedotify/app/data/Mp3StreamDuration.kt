@@ -19,6 +19,8 @@ internal const val ID3_HEADER_BYTES = 10
 internal data class Mp3DurationProbe(
     val durationMs: Long?,
     val hasSeekHeader: Boolean,
+    val validAudio: Boolean = durationMs != null,
+    val audioVerified: Boolean = durationMs != null,
 )
 
 internal fun leadingId3TagLength(header: ByteArray): Long {
@@ -82,7 +84,7 @@ internal fun mp3StreamDurationProbe(body: InputStream, contentLength: Long): Mp3
             offsetPos += count
             count
         }
-    }, 0, effectiveLength)
+    }, 0, C.LENGTH_UNSET.toLong())
     val seekDurationMs = extractMp3DurationMs(
         input = seekInput,
         flags = Mp3Extractor.FLAG_DISABLE_ID3_METADATA,
@@ -113,6 +115,45 @@ private fun extractMp3DurationMs(input: DefaultExtractorInput, flags: Int): Long
         durationUs.takeIf { it > 0 }?.div(1_000)
     } catch (_: IOException) {
         null
+    } finally {
+        extractor.release()
+    }
+}
+
+/**
+ * Verifies that a bounded HTTP prefix represents valid MP3 audio (ID3v2 tag or valid MPEG frames,
+ * including streams with leading zero padding), while rejecting text/HTML/JSON/HLS payloads.
+ */
+@UnstableApi
+internal fun sniffMp3Prefix(prefix: ByteArray): Boolean {
+    if (prefix.size < 3) return false
+    if (prefix[0] == 0x49.toByte() && prefix[1] == 0x44.toByte() && prefix[2] == 0x33.toByte()) {
+        return true
+    }
+    var hasSyncByte = false
+    for (i in 0 until prefix.size - 1) {
+        val b0 = prefix[i].toInt() and 0xff
+        val b1 = prefix[i + 1].toInt() and 0xff
+        if (b0 == 0xff && (b1 and 0xe0) == 0xe0) {
+            hasSyncByte = true
+            break
+        }
+    }
+    if (!hasSyncByte) return false
+    var offset = 0
+    val input = DefaultExtractorInput({ target, targetOffset, length ->
+        if (offset >= prefix.size) -1 else {
+            val count = minOf(prefix.size - offset, length)
+            System.arraycopy(prefix, offset, target, targetOffset, count)
+            offset += count
+            count
+        }
+    }, 0, prefix.size.toLong())
+    val extractor = Mp3Extractor(Mp3Extractor.FLAG_DISABLE_ID3_METADATA)
+    return try {
+        extractor.sniff(input)
+    } catch (_: IOException) {
+        false
     } finally {
         extractor.release()
     }

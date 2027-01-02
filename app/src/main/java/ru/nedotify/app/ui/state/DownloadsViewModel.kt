@@ -50,32 +50,82 @@ class DownloadsViewModel(application:Application,savedState:SavedStateHandle):Fe
 
     fun downloadAudioFile(track: Track) = task {
         events.requestNotifications.tryEmit(Unit)
-        downloadsManager.enqueue(track)
-        val alreadySaved = repository.dao.download(track.id)?.state == "complete"
-        downloadsManager.requestAudioExport(track.id)
-        if (!alreadySaved)
-            events.postMessage("Аудиофайл будет сохранён после загрузки. Ожидание можно отменить в разделе «Загрузки».")
+        executeDownloadAudioFile(
+            track = track,
+            isAlreadyComplete = { repository.dao.download(track.id)?.state == "complete" },
+            enqueueDownload = { downloadsManager.enqueue(it) },
+            requestExport = { downloadsManager.requestAudioExport(it) },
+            postMessage = { events.postMessage(it) },
+        )
     }
 
     fun cancelExportWait(id: String) = task { downloadsManager.cancelAudioExport(id) }
 
-    fun removeDownload(id:String)=task {
-        val wasComplete = repository.dao.download(id)?.state == "complete"
-        if (wasComplete) {
-            app.playbackConnection.prepareForOfflineRemoval(id)
-        }
-        val generation = downloadsManager.remove(id) ?: return@task
-        val result = (withTimeoutOrNull(30_000) {
-            // A missing Room row is the successful result of removing a download.
-            val row = repository.dao.observeDownload(id)
-                .first { it == null || it.generation != generation || it.state != "removing" }
-            Result.success(row)
-        } ?: throw SourceFailure("Удаление занимает больше времени. Проверьте состояние в разделе «Загрузки»")).getOrThrow()
-        if (result == null) {
-            if (wasComplete) repository.dao.track(id)?.let {app.playbackConnection.replaceTrack(it,null)}
-            events.postMessage("Скачанный файл удалён")
-        } else if (result.generation == generation) {
-            throw SourceFailure(result.error.ifBlank { "Не удалось удалить файл. Повторите удаление" })
-        }
+    fun removeDownload(id: String) = task {
+        executeRemoveDownload(
+            id = id,
+            prepareForOfflineRemoval = { app.playbackConnection.prepareForOfflineRemoval(it) },
+            startRemoval = { downloadsManager.remove(it) },
+            awaitRemoval = { generation ->
+                (withTimeoutOrNull(30_000) {
+                    // A missing Room row is the successful result of removing a download.
+                    val row = repository.dao.observeDownload(id)
+                        .first { it == null || it.generation != generation || it.state != "removing" }
+                    Result.success(row)
+                } ?: throw SourceFailure("Удаление занимает больше времени. Проверьте состояние в разделе «Загрузки»")).getOrThrow()
+            },
+            replaceTrackOnline = {
+                repository.dao.track(id)?.let { app.playbackConnection.replaceTrack(it, null) }
+            },
+            onRemoved = { events.postMessage("Скачанный файл удалён") },
+        )
+    }
+}
+
+internal suspend fun executeDownloadAudioFile(
+    track: Track,
+    isAlreadyComplete: suspend () -> Boolean,
+    enqueueDownload: suspend (Track) -> Unit,
+    requestExport: suspend (String) -> Unit,
+    postMessage: (String) -> Unit,
+) {
+    val alreadySaved = isAlreadyComplete()
+    if (!alreadySaved) {
+        enqueueDownload(track)
+    }
+    requestExport(track.id)
+    if (!alreadySaved) {
+        postMessage("Аудиофайл будет сохранён после загрузки. Ожидание можно отменить в разделе «Загрузки».")
+    }
+}
+
+/**
+ * Detaches any active offline playback unconditionally before and right after transitioning
+ * the track to `"removing"`, eliminating the 99%->100% completion window that previously
+ * skipped `prepareForOfflineRemoval` and triggered a 12-second `OfflineReadLeaseTimeoutException`.
+ */
+internal suspend fun executeRemoveDownload(
+    id: String,
+    prepareForOfflineRemoval: suspend (String) -> Unit,
+    startRemoval: suspend (String) -> String?,
+    awaitRemoval: suspend (generation: String) -> OfflineDownload?,
+    replaceTrackOnline: suspend (String) -> Unit,
+    onRemoved: () -> Unit,
+) {
+    prepareForOfflineRemoval(id)
+    val generation = startRemoval(id) ?: return
+    try {
+        prepareForOfflineRemoval(id)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Removal is already scheduled in Room; RemoveDownloadWorker will enforce the lease.
+    }
+    val result = awaitRemoval(generation)
+    if (result == null) {
+        replaceTrackOnline(id)
+        onRemoved()
+    } else if (result.generation == generation) {
+        throw SourceFailure(result.error.ifBlank { "Не удалось удалить файл. Повторите удаление" })
     }
 }
