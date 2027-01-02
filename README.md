@@ -67,9 +67,12 @@ Media3 воспроизводит аудио из онлайн-источник�
 
 <table>
   <tr>
-    <td width="33%" align="center"><img src="screenshots/beta5-home.png" alt="Главная"><br><sub>Главная</sub></td>
-    <td width="33%" align="center"><img src="screenshots/beta5-search.png" alt="Поиск"><br><sub>Поиск</sub></td>
-    <td width="33%" align="center"><img src="screenshots/beta5-player.png" alt="Плеер"><br><sub>Плеер</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-home.png" alt="Главная" /><br /><sub>Главная</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-search.png" alt="Поиск" /><br /><sub>Поиск</sub></td>
+    <td width="33%" align="center"><img src="screenshots/beta5-player.png" alt="Плеер" /><br /><sub>Плеер</sub></td>
+  </tr>
+  <tr>
+    <td colspan="3" align="center"><img src="screenshots/fold-home.jpg" alt="Главная (Z Fold 8)" width="40%" /><br /><sub>Главная (Z Fold 8)</sub></td>
   </tr>
 </table>
 
