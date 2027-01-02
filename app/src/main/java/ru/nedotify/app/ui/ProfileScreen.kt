@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.semantics.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import ru.nedotify.app.data.*
 import java.time.Instant
 import java.time.ZoneId
@@ -35,7 +37,9 @@ internal fun ListeningStatsScreen(
 ) {
     val favoriteCount by library.favoriteCount.collectAsStateWithLifecycle()
     val playlists by library.playlists.collectAsStateWithLifecycle()
-    val downloads by downloadsModel.downloads.collectAsStateWithLifecycle()
+    val completedDownloadsCount by remember(downloadsModel) {
+        downloadsModel.downloadStates.map { states -> states.values.count { it == "complete" } }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(0)
     val period by model.reportPeriod.collectAsStateWithLifecycle()
     val state by model.report.collectAsStateWithLifecycle()
     var historyLimit by rememberSaveable(period) {mutableIntStateOf(10)}
@@ -127,7 +131,7 @@ internal fun ListeningStatsScreen(
                 LiquidSectionHeading("Быстрый доступ")
                 ProfileShortcut("Любимые треки","$favoriteCount треков",AppIcons.Favorite){onLibrary("favorites")}
                 ProfileShortcut("Мои плейлисты","${playlists.size} плейлистов",AppIcons.Queue){onLibrary("playlists")}
-                ProfileShortcut("Скачанные треки","${downloads.count {it.download.state=="complete"}} треков на устройстве",AppIcons.Download){onLibrary("downloads")}
+                ProfileShortcut("Скачанные треки","$completedDownloadsCount треков на устройстве",AppIcons.Download){onLibrary("downloads")}
             }
         }
         if(!state.busy && state.error==null && report?.history?.isNotEmpty()==true) {

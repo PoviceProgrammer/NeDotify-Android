@@ -16,9 +16,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.style.controls.*
 import java.util.Locale
+
+@Immutable
+private data class ExportRowUiState(
+    val waiting: Boolean = false,
+    val exportingThis: Boolean = false,
+    val anyExportActive: Boolean = false,
+)
 
 @Composable
 fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:PlaybackConnection,queue:List<Track>,
@@ -26,9 +35,15 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
     availability: TrackAvailability? = null) {
     val item=row.download;val track=row.track
     val effectiveAvailability = if (item.state == "complete") TrackAvailability.AVAILABLE else availability
-    val exporting by model.exporting.collectAsStateWithLifecycle()
-    val activeExports by model.activeExportIds.collectAsStateWithLifecycle()
-    val waitingForExport by model.waitingForExport.collectAsStateWithLifecycle()
+    val exportState by remember(model, track.id) {
+        combine(model.exporting, model.activeExportIds, model.waitingForExport) { exporting, activeIds, waitingIds ->
+            ExportRowUiState(
+                waiting = track.id in waitingIds,
+                exportingThis = track.id in activeIds || exporting == track.id,
+                anyExportActive = exporting != null || activeIds.isNotEmpty(),
+            )
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(ExportRowUiState())
     var confirmRemove by remember {mutableStateOf(false)}
     var now by remember(item.trackId, item.retryNotBefore) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(item.state, item.retryNotBefore) {
@@ -103,13 +118,13 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                 }
                 if(item.state!="removing")BrandedIconButton({confirmRemove=true},contentDescription=if(item.state in setOf("complete","remove_failed"))"Удалить скачанное" else "Отменить загрузку"){AnimatedIcon(AppIcons.Delete,null)}
             }
-            LiquidReveal(track.id in waitingForExport || item.state == "complete") {
+            LiquidReveal(exportState.waiting || item.state == "complete") {
                 when {
-                    item.state != "complete" && track.id in waitingForExport ->
+                    item.state != "complete" && exportState.waiting ->
                         BrandedTextButton(onClick = { model.cancelExportWait(track.id) }) {
                             Text("Отменить сохранение аудиофайла")
                         }
-                    item.state == "complete" && (track.id in activeExports || exporting == track.id) ->
+                    item.state == "complete" && exportState.exportingThis ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "Сохраняем M4A…",
@@ -124,7 +139,7 @@ fun DownloadCard(row:DownloadWithTrack,model:DownloadsViewModel,playback:Playbac
                     else ->
                         BrandedTextButton(
                             onClick = { model.exportDownload(track.id) },
-                            enabled = exporting == null && activeExports.isEmpty() && item.state == "complete",
+                            enabled = !exportState.anyExportActive && item.state == "complete",
                         ) {
                             AnimatedIcon(AppIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))

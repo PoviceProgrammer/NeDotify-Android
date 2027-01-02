@@ -36,9 +36,7 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
     WithTrackRowSources(library, downloads, playback) {
     val data by model.homeLibrary.collectAsStateWithLifecycle()
     val covers by library.playlistCovers.collectAsStateWithLifecycle()
-    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
     val playlistSummaries by library.playlistAvailabilitySummaries.collectAsStateWithLifecycle()
-    val downloadStates by downloads.downloadStates.collectAsStateWithLifecycle()
     val recommendations by model.discovery.recommendation.collectAsStateWithLifecycle()
     val waveSettings by playback.waveSettings.collectAsStateWithLifecycle()
 
@@ -56,6 +54,19 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
         val now by playback.playback.collectAsStateWithLifecycle()
         val offline = LocalOffline.current
         val mixTrackIds = remember(openedMix.tracks) { openedMix.tracks.map(Track::id) }
+        val mixTrackIdSet = remember(mixTrackIds) { mixTrackIds.toHashSet() }
+        val availabilityStates by remember(library, mixTrackIdSet) {
+            library.availabilityStates.map { map ->
+                if (mixTrackIdSet.isEmpty()) emptyMap()
+                else buildMap(mixTrackIdSet.size) { for (id in mixTrackIdSet) map[id]?.let { put(id, it) } }
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(emptyMap())
+        val downloadStates by remember(downloads, mixTrackIdSet) {
+            downloads.downloadStates.map { map ->
+                if (mixTrackIdSet.isEmpty()) emptyMap()
+                else buildMap(mixTrackIdSet.size) { for (id in mixTrackIdSet) map[id]?.let { put(id, it) } }
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(emptyMap())
         var mixProbeJob by remember(openedMix.id) { mutableStateOf<Job?>(null) }
         LaunchedEffect(openedMix.id, mixTrackIds, offline) {
             if (openedMix.tracks.isNotEmpty()) mixProbeJob = library.probeTrackList("mix:${openedMix.id}", openedMix.tracks)
@@ -137,6 +148,28 @@ fun HomeScreen(model:HomeViewModel,library:LibraryViewModel,downloads:DownloadsV
         val waveStatusMessage by playback.waveStatusMessage.collectAsStateWithLifecycle()
         val waveAheadCount by playback.waveAheadCount.collectAsStateWithLifecycle()
         val offline = LocalOffline.current
+        val homeTrackIdSet = remember(recommendations.forYouCollections, recommendations.discoveries, recommendations.newReleases) {
+            buildSet {
+                for (col in recommendations.forYouCollections) for (t in col.tracks) add(t.id)
+                for (item in recommendations.discoveries) {
+                    item.track?.let { add(it.id) }
+                    for (t in item.tracks) add(t.id)
+                }
+                for (rel in recommendations.newReleases) rel.sampleTrack?.let { add(it.id) }
+            }
+        }
+        val availabilityStates by remember(library, homeTrackIdSet) {
+            library.availabilityStates.map { map ->
+                if (homeTrackIdSet.isEmpty()) emptyMap()
+                else buildMap { for (id in homeTrackIdSet) map[id]?.let { put(id, it) } }
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(emptyMap())
+        val downloadStates by remember(downloads, homeTrackIdSet) {
+            downloads.downloadStates.map { map ->
+                if (homeTrackIdSet.isEmpty()) emptyMap()
+                else buildMap { for (id in homeTrackIdSet) map[id]?.let { put(id, it) } }
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(emptyMap())
         fun availabilityForTracks(items: List<Track>): TrackAvailability? {
             if (items.isEmpty()) return null
             if (offline) {

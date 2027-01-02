@@ -39,6 +39,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -244,6 +245,7 @@ internal fun LiquidPlayerContent(
                     coverInCover = customization.coverInCover,
                     vinylStyle = customization.style == PlayerStyle.VINYL,
                     artworkPainter = artworkPainter,
+                    active = active,
                 )
                 now.error?.let { message ->
                     Text(
@@ -1095,8 +1097,10 @@ private fun PlayerMarqueeText(
     fallbackLines: Int,
     modifier: Modifier = Modifier,
     fontWeight: FontWeight? = null,
+    active: Boolean = true,
 ) {
     val reduced = LocalReduceMotion.current
+    val lifecycleStarted = rememberLifecycleStarted()
     var containerWidthPx by remember { mutableIntStateOf(0) }
     var textWidthPx by remember(text) { mutableIntStateOf(0) }
     val overflows = !reduced && containerWidthPx > 0 && textWidthPx > containerWidthPx
@@ -1104,30 +1108,38 @@ private fun PlayerMarqueeText(
     val fadeModifier = if (overflows) {
         Modifier
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val fadePx = 18.dp.toPx().coerceAtMost(size.width * 0.22f)
-                if (fadePx > 1f) {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, Color.Black),
-                            startX = 0f,
-                            endX = fadePx,
-                        ),
-                        topLeft = Offset.Zero,
-                        size = Size(fadePx, size.height),
-                        blendMode = BlendMode.DstIn,
+                val leftBrush = if (fadePx > 1f) {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startX = 0f,
+                        endX = fadePx,
                     )
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Black, Color.Transparent),
-                            startX = size.width - fadePx,
-                            endX = size.width,
-                        ),
-                        topLeft = Offset(size.width - fadePx, 0f),
-                        size = Size(fadePx, size.height),
-                        blendMode = BlendMode.DstIn,
+                } else null
+                val rightBrush = if (fadePx > 1f) {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startX = size.width - fadePx,
+                        endX = size.width,
                     )
+                } else null
+                onDrawWithContent {
+                    drawContent()
+                    if (leftBrush != null && rightBrush != null) {
+                        drawRect(
+                            brush = leftBrush,
+                            topLeft = Offset.Zero,
+                            size = Size(fadePx, size.height),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        drawRect(
+                            brush = rightBrush,
+                            topLeft = Offset(size.width - fadePx, 0f),
+                            size = Size(fadePx, size.height),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
                 }
             }
     } else {
@@ -1136,7 +1148,7 @@ private fun PlayerMarqueeText(
 
     val marqueeModifier = if (!reduced) {
         Modifier.basicMarquee(
-            iterations = Int.MAX_VALUE,
+            iterations = if (active && lifecycleStarted) Int.MAX_VALUE else 0,
             repeatDelayMillis = 2200,
             initialDelayMillis = 1400,
             velocity = 34.dp,
@@ -1184,6 +1196,7 @@ private fun PlayerDetails(
     coverInCover: Boolean = false,
     vinylStyle: Boolean = false,
     artworkPainter: Painter? = null,
+    active: Boolean = true,
 ) {
     val frost = LocalPlayerFrost.current
     val reduced = LocalReduceMotion.current
@@ -1306,6 +1319,7 @@ private fun PlayerDetails(
                         colorState = frost?.inkState,
                         alignmentBias = alignmentBias,
                         fallbackLines = titleLines,
+                        active = active,
                     )
                     Row(
                         modifier = Modifier

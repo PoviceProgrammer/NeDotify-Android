@@ -270,6 +270,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                         }
 
                         PlayerBackgroundStyle.TINT -> {
+                            val tintCache = remember { TintBrushCache() }
                             Box(
                                 Modifier
                                     .fillMaxSize()
@@ -288,14 +289,7 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                                         } else {
                                             rawTopTint
                                         }
-                                        drawRect(
-                                            Brush.verticalGradient(
-                                                0f to topTint,
-                                                0.46f to lerp(topTint, theme, 0.58f),
-                                                0.84f to theme,
-                                                1f to theme,
-                                            ),
-                                        )
+                                        drawRect(tintCache.get(topTint, theme))
                                     },
                             )
                         }
@@ -352,12 +346,9 @@ internal object DefaultPlayerBackgroundRenderer : PlayerBackgroundRenderer {
                                         )
                                     }
                                 }
+                                val scrimCache = remember { CoverScrimBrushCache() }
                                 Box(Modifier.fillMaxSize().drawBehind {
-                                    drawRect(Brush.verticalGradient(
-                                        0f to Color(0xFF0A0B0F).copy(alpha = scrimTop.value),
-                                        0.44f to Color(0xFF0A0B0F).copy(alpha = scrimMid.value),
-                                        1f to Color(0xFF0A0B0F).copy(alpha = scrimBottom.value),
-                                    ))
+                                    drawRect(scrimCache.get(scrimTop.value, scrimMid.value, scrimBottom.value))
                                 })
                             }
                         }
@@ -412,6 +403,49 @@ internal fun resolvedSolidAccentColor(
         color = lerp(color, Color(0xFFF6F7F9), ((0.48f - lum) / 0.35f).coerceIn(0.18f, 0.52f))
     }
     return color
+}
+
+private class TintBrushCache {
+    private var topTint: Color = Color.Unspecified
+    private var theme: Color = Color.Unspecified
+    private var brush: Brush? = null
+
+    fun get(newTopTint: Color, newTheme: Color): Brush {
+        val cached = brush
+        if (cached != null && topTint == newTopTint && theme == newTheme) return cached
+        return Brush.verticalGradient(
+            0f to newTopTint,
+            0.46f to lerp(newTopTint, newTheme, 0.58f),
+            0.84f to newTheme,
+            1f to newTheme,
+        ).also {
+            topTint = newTopTint
+            theme = newTheme
+            brush = it
+        }
+    }
+}
+
+private class CoverScrimBrushCache {
+    private var top: Float = Float.NaN
+    private var mid: Float = Float.NaN
+    private var bottom: Float = Float.NaN
+    private var brush: Brush? = null
+
+    fun get(newTop: Float, newMid: Float, newBottom: Float): Brush {
+        val cached = brush
+        if (cached != null && top == newTop && mid == newMid && bottom == newBottom) return cached
+        return Brush.verticalGradient(
+            0f to Color(0xFF0A0B0F).copy(alpha = newTop),
+            0.44f to Color(0xFF0A0B0F).copy(alpha = newMid),
+            1f to Color(0xFF0A0B0F).copy(alpha = newBottom),
+        ).also {
+            top = newTop
+            mid = newMid
+            bottom = newBottom
+            brush = it
+        }
+    }
 }
 
 private class MeshBrushCache {

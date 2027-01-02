@@ -166,7 +166,14 @@ private fun MiniPlayerLayout(
     val seek = remember(now.id) { PlaybackSeekState() }
     ObservePlaybackSeek(seek, position)
     val displayPosition = rememberPlaybackDisplayPosition(
-        now.id, position, now.playing && !now.buffering, now.playbackSpeed, now.duration, seek,
+        now.id,
+        position,
+        now.playing && !now.buffering,
+        now.playbackSpeed,
+        now.duration,
+        seek,
+        active = LocalChromeContentVisible.current &&
+            (config.progressIndicator != MiniPlayerProgressIndicator.NONE || seek.overridePosition != null),
     )
     val openInteraction = remember { MutableInteractionSource() }
     var menuOpen by remember(now.id) { mutableStateOf(false) }

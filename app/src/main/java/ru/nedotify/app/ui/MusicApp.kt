@@ -141,37 +141,33 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
     val reset by settings.preferenceReset.collectAsStateWithLifecycle()
     LaunchedEffect(reset) {reset?.let {snack.showSnackbar(it.message());settings.acknowledgePreferenceReset(it)}}
     var openedMixId by rememberSaveable { mutableStateOf<String?>(null) }
-    val dailyMixes by home.discovery.recommendation.collectAsStateWithLifecycle()
-    var recommendationsLoaded by remember {
-        mutableStateOf(
-            dailyMixes.dailyMixes.isNotEmpty() ||
-                dailyMixes.tracks.isNotEmpty() ||
-                dailyMixes.forYouCollections.isNotEmpty()
-        )
-    }
-    var sawRecommendationsLoading by remember { mutableStateOf(dailyMixes.loading) }
-    LaunchedEffect(dailyMixes.loading, dailyMixes.error, dailyMixes.dailyMixes, dailyMixes.tracks, dailyMixes.forYouCollections) {
-        if (dailyMixes.loading) {
-            sawRecommendationsLoading = true
-        } else if (
-            dailyMixes.error == null && (
-                sawRecommendationsLoading ||
-                    dailyMixes.dailyMixes.isNotEmpty() ||
-                    dailyMixes.tracks.isNotEmpty() ||
-                    dailyMixes.forYouCollections.isNotEmpty()
+    val mixRoute by remember(home.discovery) {
+        home.discovery.recommendation.map { rec ->
+            MixRouteProjection(
+                mixIds = rec.dailyMixes.mapTo(LinkedHashSet(rec.dailyMixes.size)) { it.id },
+                hasContent = rec.dailyMixes.isNotEmpty() || rec.tracks.isNotEmpty() || rec.forYouCollections.isNotEmpty(),
+                loading = rec.loading,
+                hasError = rec.error != null,
             )
-        ) {
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(MixRouteProjection())
+    var recommendationsLoaded by remember { mutableStateOf(mixRoute.hasContent) }
+    var sawRecommendationsLoading by remember { mutableStateOf(mixRoute.loading) }
+    LaunchedEffect(mixRoute.loading, mixRoute.hasError, mixRoute.hasContent) {
+        if (mixRoute.loading) {
+            sawRecommendationsLoading = true
+        } else if (!mixRoute.hasError && (sawRecommendationsLoading || mixRoute.hasContent)) {
             recommendationsLoaded = true
         }
     }
-    LaunchedEffect(recommendationsLoaded, dailyMixes.loading, dailyMixes.error, dailyMixes.dailyMixes, openedMixId) {
-        if (recommendationsLoaded && !dailyMixes.loading && dailyMixes.error == null &&
-            openedMixId != null && dailyMixes.dailyMixes.none { it.id == openedMixId }
+    LaunchedEffect(recommendationsLoaded, mixRoute.loading, mixRoute.hasError, mixRoute.mixIds, openedMixId) {
+        if (recommendationsLoaded && !mixRoute.loading && !mixRoute.hasError &&
+            openedMixId != null && openedMixId !in mixRoute.mixIds
         ) {
             openedMixId = null
         }
     }
-    val mixOpen=destination.page==AppPage.HOME && dailyMixes.dailyMixes.any {it.id==openedMixId}
+    val mixOpen = destination.page == AppPage.HOME && openedMixId != null && openedMixId in mixRoute.mixIds
     fun goBack() {
         val currentNavigation = decodeNavigation(encodedNavigation).migrateLegacyProfile()
         val current = currentNavigation.current
@@ -366,7 +362,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                 }) {
                                     val pageStatusBarKey = statusBarRouteKey(
                                         destination,
-                                        openedMixId.takeIf { destination.page == AppPage.HOME && dailyMixes.dailyMixes.any { mix -> mix.id == openedMixId } },
+                                        openedMixId.takeIf { destination.page == AppPage.HOME && it != null && it in mixRoute.mixIds },
                                     )
                                     val statusBarHost = remember(pageStatusBarKey) {
                                         RouteStatusBarHost(pageStatusBarKey, reportStatusBar, clearStatusBar)
@@ -596,6 +592,14 @@ private fun MusicAppTheme(
     }
     NeDotifyTheme(appearance, dark, artworkColor = artworkColor, powerSave = powerSave, content = content)
 }
+
+@Immutable
+private data class MixRouteProjection(
+    val mixIds: Set<String> = emptySet(),
+    val hasContent: Boolean = false,
+    val loading: Boolean = false,
+    val hasError: Boolean = false,
+)
 
 internal class RouteStatusBarHost(
     val routeKey: String,

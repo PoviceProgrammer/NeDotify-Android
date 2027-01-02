@@ -73,12 +73,16 @@ fun PlayerScreen(playback:PlaybackConnection,library:LibraryViewModel,lyricsMode
     var artistMissing by remember(selectedArtist) { mutableStateOf(false) }
     var choosePlaylist by remember(now.id, tab, handleBack) { mutableStateOf(false) }
     var showAudioTools by remember(tab, handleBack) { mutableStateOf(false) }
-    val downloadStates = downloads?.downloadStates?.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val downloadState by remember(now.id, downloadStates) { derivedStateOf { downloadStates?.value?.get(now.id) } }
-    val availabilityStates by library.availabilityStates.collectAsStateWithLifecycle()
+    val downloadState by remember(downloads, now.id) {
+        downloads?.downloadStates?.map { it[now.id] }?.distinctUntilChanged()
+            ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsStateWithLifecycle(null)
+    val currentAvailabilityRecord by remember(library, now.id) {
+        library.availabilityStates.map { it[now.id] }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(null)
     val offline = LocalOffline.current
     val currentAvailability = current?.let { track ->
-        resolveEffectiveTrackAvailability(track, offline, downloadState, availabilityStates[track.id]).first
+        resolveEffectiveTrackAvailability(track, offline, downloadState, currentAvailabilityRecord).first
     }
     val addToPlaylist: (() -> Unit)? = current?.let { { choosePlaylist = true } }
     val dislike: (() -> Unit)? = current?.let { track -> { library.dislikeForWave(track) } }
@@ -647,6 +651,7 @@ private fun PlayerTimeline(
         playing = active && now.playing && !now.buffering,
         playbackSpeed = now.playbackSpeed,
         seekBarStyle = seekBarStyle,
+        active = active,
     )
 }
 
@@ -659,6 +664,7 @@ internal fun PlayerTimelineContent(
     playing: Boolean = false,
     playbackSpeed: Float = 1f,
     seekBarStyle: PlayerSeekBarStyle = PlayerSeekBarStyle.CLASSIC,
+    active: Boolean = true,
 ) {
     val frost = LocalPlayerFrost.current
     val palette = MaterialTheme.colorScheme
@@ -671,6 +677,7 @@ internal fun PlayerTimelineContent(
         trackId, { position.value },
         playing,
         playbackSpeed, durationMs, seek,
+        active = active,
     )
     PlaybackSeekBar(
         durationMs, renderedPosition, seek, onSeek,

@@ -76,9 +76,11 @@ internal fun rememberPlaybackDisplayPosition(
     playbackSpeed: Float,
     durationMs: Long,
     seek: PlaybackSeekState,
+    active: Boolean = true,
 ): State<Long> {
     val speed = playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
-    val interpolate = playing && !LocalReduceMotion.current && !LocalPowerSave.current
+    val started = rememberLifecycleStarted()
+    val interpolate = active && started && playing && !LocalReduceMotion.current && !LocalPowerSave.current
     val source by rememberUpdatedState(authoritativePosition)
     val displayPos = remember(trackId) {
         mutableLongStateOf(Snapshot.withoutReadObservation { (seek.overridePosition ?: source()).coerceAtLeast(0) })
@@ -192,7 +194,7 @@ internal fun PlaybackSeekBar(
     val seekEnabled = duration > 0L
     val latestSeek by rememberUpdatedState(onSeek)
     val scrubbing by remember(seek) { derivedStateOf { seek.preview != null } }
-    val shownSecond by remember(position, seek, duration) {
+    val shownSecondState = remember(position, seek, duration) {
         derivedStateOf {
             val limit = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
             (seek.overridePosition ?: position.value).coerceIn(0L, limit) / 1000
@@ -248,7 +250,7 @@ internal fun PlaybackSeekBar(
     val trackModifier = Modifier.fillMaxWidth().height(48.dp).testTag("playback-seek").semantics {
         contentDescription = "Позиция воспроизведения"
         if (seekEnabled) {
-            val shown = (shownSecond * 1000L).coerceAtMost(duration)
+            val shown = (shownSecondState.value * 1000L).coerceAtMost(duration)
             progressBarRangeInfo = ProgressBarRangeInfo(shown.toFloat(), 0f..duration.toFloat())
             stateDescription = "${clock(shown)} из ${clock(duration)}"
             setProgress { value ->
@@ -282,7 +284,7 @@ internal fun PlaybackSeekBar(
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val timeStyle = sonethReadout(MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
-            SeekBarTimeLabel(clock(shownSecond * 1000), timeColor, timeColorState, timeStyle)
+            SeekBarCurrentTimeLabel(shownSecondState, timeColor, timeColorState, timeStyle)
             SeekBarTimeLabel(if (seekEnabled) clock(duration) else "—:—", timeColor, timeColorState, timeStyle)
         }
     }
@@ -323,6 +325,16 @@ private fun SeekBarTrackSurface(
         ),
         modifier = modifier,
     )
+}
+
+@Composable
+private fun SeekBarCurrentTimeLabel(
+    shownSecond: State<Long>,
+    fallbackColor: Color,
+    colorState: State<Color>?,
+    style: TextStyle,
+) {
+    SeekBarTimeLabel(clock(shownSecond.value * 1000L), fallbackColor, colorState, style)
 }
 
 @Composable
