@@ -31,6 +31,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,8 +58,10 @@ internal enum class StartupRevealPhase {
 
 internal val LocalStartupRevealPhase = staticCompositionLocalOf { StartupRevealPhase.CONTENT }
 internal val LocalStartupContentAlpha = staticCompositionLocalOf<State<Float>?> { null }
+internal val LocalStartupShowSkeleton = staticCompositionLocalOf { false }
 
 internal val SplashEaseOut = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
+internal val SplashExitEase = CubicBezierEasing(0.42f, 0.0f, 0.58f, 1.0f)
 
 internal const val SPLASH_LETTER_WIDTH_FRACTION = 0.22f
 internal const val SPLASH_LETTER_ASPECT_HEIGHT_OVER_WIDTH = 386f / 306f
@@ -68,8 +71,8 @@ internal const val SPLASH_DELAY_TOP_MS = 0L
 internal const val SPLASH_DELAY_MIDDLE_MS = 80L
 internal const val SPLASH_DELAY_BOTTOM_MS = 160L
 internal const val SPLASH_HOLD_MS = 600L
-internal const val SPLASH_EXIT_FADE_MS = 260
-internal const val SPLASH_SKELETON_MIN_MS = 180L
+internal const val SPLASH_LOGO_EXIT_MS = 200
+internal const val SPLASH_EXIT_FADE_MS = 460
 internal const val SPLASH_CONTENT_REVEAL_MS = 200
 
 /**
@@ -80,7 +83,8 @@ internal const val SPLASH_CONTENT_REVEAL_MS = 200
 @Composable
 internal fun StartupSplashOverlay(
     dataReady: Boolean,
-    exitAlpha: State<Float>,
+    logoExitAlpha: State<Float>,
+    backdropExitAlpha: State<Float>,
     onAnimationSettled: () -> Unit = {},
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
@@ -119,8 +123,10 @@ internal fun StartupSplashOverlay(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = exitAlpha.value.coerceIn(0f, 1f) }
-            .background(Color.Black)
+            .drawBehind {
+                val a = backdropExitAlpha.value.coerceIn(0f, 1f)
+                if (a > 0f) drawRect(Color.Black.copy(alpha = a))
+            }
             .pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent() }
             }
@@ -135,8 +141,9 @@ internal fun StartupSplashOverlay(
             modifier = Modifier
                 .size(letterWidth, letterHeight)
                 .graphicsLayer {
-                    val exitT = (1f - exitAlpha.value).coerceIn(0f, 1f)
-                    val s = 1f + 0.03f * exitT
+                    val logoAlpha = logoExitAlpha.value.coerceIn(0f, 1f)
+                    alpha = logoAlpha
+                    val s = 1f + 0.06f * (1f - logoAlpha)
                     scaleX = s
                     scaleY = s
                 }

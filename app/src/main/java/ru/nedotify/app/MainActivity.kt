@@ -137,7 +137,9 @@ class MainActivity:ComponentActivity() {
                 mutableStateOf(if (shouldShowColdSplash) StartupRevealPhase.SPLASH else StartupRevealPhase.CONTENT)
             }
             var splashPartsSettled by rememberSaveable { mutableStateOf(!shouldShowColdSplash) }
-            val splashExitAlpha = remember { Animatable(if (shouldShowColdSplash) 1f else 0f) }
+            var showStartupSkeleton by rememberSaveable { mutableStateOf(false) }
+            val splashLogoExitAlpha = remember { Animatable(if (shouldShowColdSplash) 1f else 0f) }
+            val splashBackdropExitAlpha = remember { Animatable(if (shouldShowColdSplash) 1f else 0f) }
             val startupContentAlpha = remember { Animatable(if (shouldShowColdSplash) 0f else 1f) }
             val homeLibraryLoaded by remember(home) {
                 home.homeLibrary.map { it != null }.distinctUntilChanged()
@@ -149,22 +151,56 @@ class MainActivity:ComponentActivity() {
             LaunchedEffect(revealPhase, ready) {
                 when (revealPhase) {
                     StartupRevealPhase.SPLASH_EXIT -> {
-                        // Ensure Home + skeleton has rendered at least 2 frames under the opaque black splash
-                        // before starting the smooth fade-out, eliminating any hard cut or first-frame hitch.
+                        // Give the already-mounted Home screen a moment to finish its first local draw
+                        // underneath the opaque black curtain so the dissolve reveals real populated UI.
+                        var waited = 0L
+                        while (!latestHomeLoaded && waited < 450L) {
+                            delay(25L)
+                            waited += 25L
+                        }
+                        if (ready && latestHomeLoaded) {
+                            showStartupSkeleton = false
+                            startupContentAlpha.snapTo(1f)
+                        } else if (ready) {
+                            showStartupSkeleton = true
+                            startupContentAlpha.snapTo(0f)
+                        }
+                        // Ensure at least 2 composited frames under the black curtain before dissolving.
                         withFrameNanos {}
                         withFrameNanos {}
-                        splashExitAlpha.animateTo(
+                        // Stage 1: S gently lifts & fades out completely over pure black (zero ghosting over Home UI).
+                        // Home continues composing/decoding covers in the background during these 200 ms.
+                        splashLogoExitAlpha.animateTo(
                             0f,
-                            tween(durationMillis = SPLASH_EXIT_FADE_MS, easing = SplashEaseOut),
+                            tween(durationMillis = SPLASH_LOGO_EXIT_MS, easing = SplashExitEase),
                         )
-                        revealPhase = if (ready) StartupRevealPhase.SKELETON else StartupRevealPhase.CONTENT
+                        // Let HWUI commit any newly decoded Home covers before opening the curtain.
+                        withFrameNanos {}
+                        // Stage 2: Pure black curtain dissolves smoothly via drawBehind (no full-screen saveLayer,
+                        // no scaling of the Haze-blurred MusicApp root) directly onto the populated Home screen.
+                        splashBackdropExitAlpha.animateTo(
+                            0f,
+                            tween(durationMillis = SPLASH_EXIT_FADE_MS, easing = SplashExitEase),
+                        )
+                        revealPhase = if (ready && showStartupSkeleton) {
+                            StartupRevealPhase.SKELETON
+                        } else {
+                            showStartupSkeleton = false
+                            startupContentAlpha.snapTo(1f)
+                            StartupRevealPhase.CONTENT
+                        }
                     }
                     StartupRevealPhase.SKELETON -> {
-                        if (!ready) {
-                            startupContentAlpha.snapTo(1f)
-                            revealPhase = StartupRevealPhase.CONTENT
+                        if (!ready || latestHomeLoaded) {
+                            if (!ready) {
+                                showStartupSkeleton = false
+                                startupContentAlpha.snapTo(1f)
+                                revealPhase = StartupRevealPhase.CONTENT
+                            } else {
+                                withFrameNanos {}
+                                revealPhase = StartupRevealPhase.REVEALING
+                            }
                         } else {
-                            delay(SPLASH_SKELETON_MIN_MS)
                             var waited = 0L
                             while (!latestHomeLoaded && waited < 1_500L) {
                                 delay(25L)
@@ -180,6 +216,7 @@ class MainActivity:ComponentActivity() {
                             1f,
                             tween(durationMillis = SPLASH_CONTENT_REVEAL_MS, easing = SplashEaseOut),
                         )
+                        showStartupSkeleton = false
                         revealPhase = StartupRevealPhase.CONTENT
                     }
                     else -> Unit
@@ -333,6 +370,7 @@ class MainActivity:ComponentActivity() {
             CompositionLocalProvider(
                 LocalStartupRevealPhase provides revealPhase,
                 LocalStartupContentAlpha provides startupContentAlpha.asState(),
+                LocalStartupShowSkeleton provides showStartupSkeleton,
             ) {
             if (splashPartsSettled) {
             if(ready)MusicApp(home,library,search,downloads,settings,profile,lyrics,connections,transfers,playback,events,onImport={
@@ -363,7 +401,11 @@ class MainActivity:ComponentActivity() {
                     catch(_:Exception) {backupPickerOpen=false;events.message.value="Не удалось открыть выбор БД"}
                 }
             }, onReopenWelcome = welcome::reopen,
-                modifier = Modifier.graphicsLayer { alpha = if (shouldShowColdSplash) 1f else .65f + .35f * homeReveal.value })
+                modifier = if (!shouldShowColdSplash) {
+                    Modifier.graphicsLayer { alpha = .65f + .35f * homeReveal.value }
+                } else {
+                    Modifier
+                })
             }
             }
             if (gate == WelcomeGateState.LOADING && ((revealPhase != StartupRevealPhase.SPLASH && revealPhase != StartupRevealPhase.SPLASH_EXIT) || startupError != null)) NeDotifyTheme(appearance, dark, null) {
@@ -388,7 +430,8 @@ class MainActivity:ComponentActivity() {
             if ((revealPhase == StartupRevealPhase.SPLASH || revealPhase == StartupRevealPhase.SPLASH_EXIT) && startupError == null) {
                 StartupSplashOverlay(
                     dataReady = gate != WelcomeGateState.LOADING,
-                    exitAlpha = splashExitAlpha.asState(),
+                    logoExitAlpha = splashLogoExitAlpha.asState(),
+                    backdropExitAlpha = splashBackdropExitAlpha.asState(),
                     onAnimationSettled = { splashPartsSettled = true },
                     onFinished = {
                         splashPartsSettled = true

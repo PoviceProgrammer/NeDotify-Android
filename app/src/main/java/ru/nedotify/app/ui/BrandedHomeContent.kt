@@ -136,7 +136,7 @@ internal fun BrandedHomeContent(
 
     val revealPhase = LocalStartupRevealPhase.current
     val startupContentAlpha = LocalStartupContentAlpha.current
-    val showingStartupSkeleton = revealPhase != StartupRevealPhase.CONTENT
+    val showingStartupSkeleton = LocalStartupShowSkeleton.current && revealPhase != StartupRevealPhase.CONTENT
 
     BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
         val contentWidth = (maxWidth - gutter * 2).coerceAtLeast(0.dp)
