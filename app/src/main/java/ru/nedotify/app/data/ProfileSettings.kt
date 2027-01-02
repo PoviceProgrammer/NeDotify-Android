@@ -14,6 +14,7 @@ object PreferenceValues {
         "cyan", "sunset", "graphite", "system",
     )
     val tabStyles = listOf("standard", "rounded", "floating", "compact", "dots")
+    val dockPlacements = listOf("bottom", "left", "right")
     val fontFamilies = listOf("default", "inter", "system", "serif", "mono")
     val glassTiers = listOf("balanced", "ultra", "none")
 

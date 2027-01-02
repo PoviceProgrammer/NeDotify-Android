@@ -55,6 +55,10 @@ data class Appearance(
     val glassBlurPx: Int = 20,
     val backgroundBlurPx: Int = 0,
     val navLabels: Boolean = true,
+    val dockPlacement: String = "bottom",
+    val dockOnInnerScreen: Boolean = true,
+    val miniPlayerScrub: Boolean = true,
+    val swapDockBars: Boolean = false,
 )
 
 internal enum class WelcomeGateState { LOADING, SHOW_WIZARD, SHOW_APP }
@@ -276,6 +280,16 @@ class Preferences internal constructor(
 
     suspend fun navLabels(value: Boolean) { write { it[NAV_LABELS] = value } }
 
+    suspend fun dockPlacement(value: String) {
+        if (value in PreferenceValues.dockPlacements) write { it[DOCK_PLACEMENT] = value }
+    }
+
+    suspend fun dockOnInnerScreen(value: Boolean) { write { it[DOCK_ON_INNER_SCREEN] = value } }
+
+    suspend fun miniPlayerScrub(value: Boolean) { write { it[MINI_PLAYER_SCRUB] = value } }
+
+    suspend fun swapDockBars(value: Boolean) { write { it[SWAP_DOCK_BARS] = value } }
+
     suspend fun fontFamily(value: String) {
         require(value in PreferenceValues.fontFamilies)
         write { it[FONT_FAMILY] = value }
@@ -319,6 +333,9 @@ class Preferences internal constructor(
             values.remove(BACKGROUND)
             values.remove(REDUCE_MOTION)
             values.remove(OFFLINE)
+            values.remove(DOCK_PLACEMENT)
+            values.remove(DOCK_ON_INNER_SCREEN)
+            values.remove(SWAP_DOCK_BARS)
         }
     }
 
@@ -426,6 +443,8 @@ class Preferences internal constructor(
             values[BACKGROUND] = appearance.background
             values[LYRICS_FOLLOW] = appearance.lyricsAutoScroll
             values[REDUCE_MOTION] = appearance.reduceMotion
+            if (appearance.dockPlacement in PreferenceValues.dockPlacements) values[DOCK_PLACEMENT] = appearance.dockPlacement
+            values[DOCK_ON_INNER_SCREEN] = appearance.dockOnInnerScreen
             miniPlayer?.let { mp ->
                 values[MINI_PLAYER_STYLE] = mp.style.storageKey
                 values[MINI_PLAYER_BACKGROUND] = mp.background.storageKey
@@ -842,6 +861,10 @@ class Preferences internal constructor(
         backgroundBlurPx = (values.intOf(PreferenceFile.SETTINGS, BACKGROUND_BLUR_PX) ?: 0)
             .coerceIn(PreferenceValues.MIN_BLUR_PX, PreferenceValues.MAX_BLUR_PX),
         navLabels = values.booleanOf(PreferenceFile.SETTINGS, NAV_LABELS) ?: true,
+        dockPlacement = values.stringOf(PreferenceFile.SETTINGS, DOCK_PLACEMENT)?.takeIf { it in PreferenceValues.dockPlacements } ?: "bottom",
+        dockOnInnerScreen = values.booleanOf(PreferenceFile.SETTINGS, DOCK_ON_INNER_SCREEN) ?: true,
+        miniPlayerScrub = values.booleanOf(PreferenceFile.SETTINGS, MINI_PLAYER_SCRUB) ?: true,
+        swapDockBars = values.booleanOf(PreferenceFile.SETTINGS, SWAP_DOCK_BARS) ?: false,
     )
 
     private fun playerCustomizationOf(values: Preferences) = PlayerCustomizationState(
@@ -895,6 +918,10 @@ class Preferences internal constructor(
         private val TAB_STYLE = stringPreferencesKey("tab_style_v1")
         private val SHOW_PLATFORMS = booleanPreferencesKey("show_platforms_v1")
         private val NAV_LABELS = booleanPreferencesKey("nav_labels_v1")
+        private val DOCK_PLACEMENT = stringPreferencesKey("dock_placement_v1")
+        private val DOCK_ON_INNER_SCREEN = booleanPreferencesKey("dock_on_inner_screen_v1")
+        private val MINI_PLAYER_SCRUB = booleanPreferencesKey("mini_player_scrub_v1")
+        private val SWAP_DOCK_BARS = booleanPreferencesKey("swap_dock_bars_v1")
         private val FONT_FAMILY = stringPreferencesKey("font_family_v1")
         private val FONT_SIZE_SP = intPreferencesKey("font_size_sp_v1")
         private val GLASS_TIER = stringPreferencesKey("glass_tier_v1")

@@ -239,7 +239,14 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
             LocalTransferNotice provides transferNotice.takeUnless { linkImportOpen }) {
             SharedTransitionLayout(modifier.fillMaxSize()) {
                 val playerMotion = this
-                Box(Modifier.fillMaxSize()) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val screenCapabilities = rememberDeviceScreenCapabilities(maxWidth.value.toInt(), maxHeight.value.toInt())
+                    val preferredDock = DockPlacement.fromId(appearance.dockPlacement)
+                    val activeDock = effectiveDockPlacement(preferredDock, screenCapabilities, appearance.dockOnInnerScreen)
+                    val showDockSetting = shouldShowDockSetting(screenCapabilities, preferredDock, appearance.dockOnInnerScreen)
+                    val showInnerScreenToggle = shouldShowInnerScreenDockSetting(screenCapabilities, appearance.dockOnInnerScreen)
+                    val screenRole = currentDisplayScreenRole(screenCapabilities)
+                    val wideScreenNow = isWideScreenForDock(screenCapabilities)
                     val playerOverlay = navigation.playerOpen
                     val frostedPlayer = true
                     val reducedMotion = LocalReduceMotion.current
@@ -279,6 +286,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         applyTopInset = false,
                         miniPlayerGap = 0.dp,
                         navigationMotion = pageMotion,
+                        dockPlacement = activeDock,
+                        swapDockBars = appearance.swapDockBars,
                         topOverlay = {
                             val fractionProvider = homeTopBackdropHost.provider
                             if (showHomeTopOverlay && fractionProvider != null) {
@@ -309,7 +318,8 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         miniPlayer={
                             MiniPlayerHost(playback,library,settings,onOpenPlayer,
                                 onQueue={playerTab=1;onOpenPlayer()},playerVisibility=playerVisibility,
-                                sharedMotion=playerMotion,playerBackPreviewing=playerBackPreviewing)
+                                sharedMotion=playerMotion,playerBackPreviewing=playerBackPreviewing,
+                                scrubEnabled=appearance.miniPlayerScrub)
                         },
                     ) {
                         BrandedPageInteraction {
@@ -494,6 +504,10 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                                 playback = playback,
                                                 onBack = ::goBack,
                                                 onOpenArtist = { key -> navigate(navigation.open(AppDestination(AppPage.ARTIST, key.toString()))) },
+                                                showDockSetting = showDockSetting,
+                                                showInnerScreenToggle = showInnerScreenToggle,
+                                                screenRole = screenRole,
+                                                wideScreenNow = wideScreenNow,
                                             )
                                             AppPage.PROFILE_LICENSES -> ProfileLicensesScreen()
                                         }
@@ -697,13 +711,17 @@ internal fun PlayerAtmosphere(
 
 @Composable
 private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,settings:SettingsViewModel,onOpen:()->Unit,onQueue:()->Unit,
-    playerVisibility:Transition<Boolean>,sharedMotion:SharedTransitionScope,playerBackPreviewing:State<Boolean>) {
+    playerVisibility:Transition<Boolean>,sharedMotion:SharedTransitionScope,playerBackPreviewing:State<Boolean>,
+    scrubEnabled:Boolean=true) {
     val now by playback.playback.collectAsStateWithLifecycle()
     val config by settings.miniPlayerConfig.collectAsStateWithLifecycle()
     var lastTrack by remember {mutableStateOf(now)}
     SideEffect {if(now.id.isNotBlank())lastTrack=now}
     val reducedMotion = LocalReduceMotion.current
+    val vertical = LocalVerticalMiniPlayer.current
+    val swapped = LocalSwapDockBars.current
     AnimatedVisibility(now.id.isNotBlank(),
+        modifier = if (vertical) Modifier.fillMaxSize() else Modifier,
         enter = if (reducedMotion) EnterTransition.None else
             expandVertically(tween(MINI_PLAYER_SHOW_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
                 fadeIn(tween(MINI_PLAYER_SHOW_FADE_MILLIS, easing = LiquidEase)),
@@ -712,23 +730,34 @@ private fun MiniPlayerHost(playback:PlaybackConnection,library:LibraryViewModel,
                 fadeOut(tween(MINI_PLAYER_HIDE_FADE_MILLIS, easing = LiquidEase))) {
         // The 6dp gap belongs to the animated height; LiquidAppChrome gets miniPlayerGap = 0.dp here.
         playerVisibility.AnimatedVisibility(visible = { !it },
+            modifier = if (vertical) Modifier.fillMaxSize() else Modifier,
             enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(PLAYER_CLOSE_MILLIS, easing = LiquidEase)),
             exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(PLAYER_OPEN_MILLIS, easing = PlayerOpenEase))) {
             val miniVisibility = this
-            Column {
-                val miniMotion = remember(sharedMotion, miniVisibility, playerVisibility.targetState) {
-                    PlayerSharedMotion(sharedMotion, miniVisibility, playerVisibility.targetState)
-                }.takeUnless { playerBackPreviewing.value }
-                CompositionLocalProvider(LocalPlayerSharedMotion provides miniMotion) {
-                    val shown = if (now.id.isBlank()) lastTrack else now
-                    val active by remember(library, shown.id) {
-                        library.trackIndex.map { it[shown.id] }.distinctUntilChanged()
-                    }.collectAsStateWithLifecycle(null)
-                    val track = active?.takeIf { it.id == shown.id }
-                    MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
-                        track?.let { { library.favorite(it) } }, onQueue, config)
+            val miniMotion = remember(sharedMotion, miniVisibility, playerVisibility.targetState) {
+                PlayerSharedMotion(sharedMotion, miniVisibility, playerVisibility.targetState)
+            }.takeUnless { playerBackPreviewing.value }
+            val shown = if (now.id.isBlank()) lastTrack else now
+            val active by remember(library, shown.id) {
+                library.trackIndex.map { it[shown.id] }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(null)
+            val track = active?.takeIf { it.id == shown.id }
+            if (vertical) {
+                Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalPlayerSharedMotion provides miniMotion) {
+                        MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
+                            track?.let { { library.favorite(it) } }, onQueue, config, scrubEnabled = scrubEnabled)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+            } else {
+                Column {
+                    if (swapped) Spacer(Modifier.height(6.dp))
+                    CompositionLocalProvider(LocalPlayerSharedMotion provides miniMotion) {
+                        MiniPlayer(playback, shown, track?.favorite == true, onOpen, playback::toggle,
+                            track?.let { { library.favorite(it) } }, onQueue, config, scrubEnabled = scrubEnabled)
+                    }
+                    if (!swapped) Spacer(Modifier.height(6.dp))
+                }
             }
         }
     }

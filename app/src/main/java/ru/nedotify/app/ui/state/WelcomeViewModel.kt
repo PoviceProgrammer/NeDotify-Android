@@ -146,6 +146,8 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                     background = it.getBoolean("background", initial.appearance.background),
                     lyricsAutoScroll = it.getBoolean("lyrics", initial.appearance.lyricsAutoScroll),
                     reduceMotion = it.getBoolean("motion", initial.appearance.reduceMotion),
+                    dockPlacement = it.getString("dock_placement")?.takeIf { d -> d in PreferenceValues.dockPlacements } ?: initial.appearance.dockPlacement,
+                    dockOnInnerScreen = it.getBoolean("dock_inner", initial.appearance.dockOnInnerScreen),
                 ),
                 miniPlayer = MiniPlayerConfig(
                     style = it.getString("mp_style")?.let(MiniPlayerStyle::fromKey) ?: initial.miniPlayer.style,
@@ -175,6 +177,8 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
             putBoolean("background", draft.appearance.background)
             putBoolean("lyrics", draft.appearance.lyricsAutoScroll)
             putBoolean("motion", draft.appearance.reduceMotion)
+            putString("dock_placement", draft.appearance.dockPlacement)
+            putBoolean("dock_inner", draft.appearance.dockOnInnerScreen)
             putString("mp_style", draft.miniPlayer.style.storageKey)
             putString("mp_bg", draft.miniPlayer.background.storageKey)
             putString("mp_cover", draft.miniPlayer.coverShape.storageKey)

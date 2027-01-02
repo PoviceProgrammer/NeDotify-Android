@@ -178,6 +178,7 @@ internal fun MiniPlayerSettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val config by settings.miniPlayerConfig.collectAsStateWithLifecycle()
+    val appearance by settings.appearance.collectAsStateWithLifecycle()
     val previewState = rememberMiniPlayerPreviewState(playback)
     var activeSheet by rememberSaveable { mutableStateOf<MiniPlayerSettingsSheet?>(null) }
 
@@ -198,6 +199,8 @@ internal fun MiniPlayerSettingsScreen(
         onOpenSheet = { activeSheet = it },
         onDismissSheet = { activeSheet = null },
         modifier = modifier,
+        miniPlayerScrub = appearance.miniPlayerScrub,
+        onMiniPlayerScrub = settings::miniPlayerScrub,
     )
 }
 
@@ -215,6 +218,8 @@ internal fun MiniPlayerSettingsContent(
     onOpenSheet: (MiniPlayerSettingsSheet) -> Unit,
     onDismissSheet: () -> Unit,
     modifier: Modifier = Modifier,
+    miniPlayerScrub: Boolean = true,
+    onMiniPlayerScrub: ((Boolean) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -314,6 +319,25 @@ internal fun MiniPlayerSettingsContent(
                             onOpenSheet(sheet)
                         },
                     )
+                }
+            }
+            if (onMiniPlayerScrub != null) {
+                item(key = "section-gestures") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AppearanceSectionHeader("Жесты и управление")
+                        AppearanceSectionCard {
+                            AppearanceToggleRow(
+                                title = "Перемотка свайпом по полоске",
+                                subtitle = "Удерживайте палец 0,5 с на полоске прогресса мини-плеера, затем проведите. Быстрый свайп переключает трек.",
+                                checked = miniPlayerScrub,
+                                onCheckedChange = onMiniPlayerScrub,
+                                modifier = Modifier.testTag("mini-player-scrub-switch"),
+                            )
+                        }
+                    }
                 }
             }
         }

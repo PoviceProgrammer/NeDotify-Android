@@ -237,6 +237,13 @@ internal fun AppearanceScreen(
     modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
     onReset: () -> Unit = {},
+    showDockSetting: Boolean = false,
+    showInnerScreenToggle: Boolean = false,
+    screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE,
+    wideScreenNow: Boolean = false,
+    onDockPlacement: (String) -> Unit = {},
+    onDockOnInnerScreen: (Boolean) -> Unit = {},
+    onSwapDockBars: (Boolean) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val systemDark = isSystemInDarkTheme()
@@ -302,6 +309,13 @@ internal fun AppearanceScreen(
                     onTabStyle = onTabStyle,
                     onShowPlatforms = onShowPlatforms,
                     onShowNavLabels = onShowNavLabels,
+                    onSwapDockBars = onSwapDockBars,
+                    showDockSetting = showDockSetting,
+                    showInnerScreenToggle = showInnerScreenToggle,
+                    screenRole = screenRole,
+                    wideScreenNow = wideScreenNow,
+                    onDockPlacement = onDockPlacement,
+                    onDockOnInnerScreen = onDockOnInnerScreen,
                 )
             }
             item(key = "font") {
@@ -1350,6 +1364,13 @@ private fun AppearanceInterfaceSection(
     onTabStyle: (String) -> Unit,
     onShowPlatforms: (Boolean) -> Unit,
     onShowNavLabels: (Boolean) -> Unit,
+    onSwapDockBars: (Boolean) -> Unit,
+    showDockSetting: Boolean,
+    showInnerScreenToggle: Boolean,
+    screenRole: DisplayScreenRole,
+    wideScreenNow: Boolean,
+    onDockPlacement: (String) -> Unit,
+    onDockOnInnerScreen: (Boolean) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         AppearanceSectionHeader("Элементы интерфейса")
@@ -1371,6 +1392,156 @@ private fun AppearanceInterfaceSection(
                 subtitle = "Отображает площадки трека в плеере и карточке",
                 checked = appearance.showPlatforms,
                 onCheckedChange = onShowPlatforms,
+            )
+            ProfileDivider(DesignTokens.Spacing.lg.dp)
+            AppearanceToggleRow(
+                title = "Поменять местами плеер и навигацию",
+                subtitle = "Отображать панель вкладок выше мини-плеера (в боковой панели — сверху)",
+                checked = appearance.swapDockBars,
+                onCheckedChange = onSwapDockBars,
+                modifier = Modifier.testTag("appearance-swap-dock-bars"),
+            )
+            if (showDockSetting) {
+                ProfileDivider(DesignTokens.Spacing.lg.dp)
+                DockPlacementControls(
+                    selectedPlacement = appearance.dockPlacement,
+                    dockOnInnerScreen = appearance.dockOnInnerScreen,
+                    showInnerScreenToggle = showInnerScreenToggle,
+                    screenRole = screenRole,
+                    wideScreenNow = wideScreenNow,
+                    onSelectPlacement = onDockPlacement,
+                    onToggleInnerScreen = onDockOnInnerScreen,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DockPlacementControls(
+    selectedPlacement: String,
+    dockOnInnerScreen: Boolean,
+    showInnerScreenToggle: Boolean,
+    screenRole: DisplayScreenRole,
+    wideScreenNow: Boolean,
+    onSelectPlacement: (String) -> Unit,
+    onToggleInnerScreen: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val reduced = LocalReduceMotion.current
+    val options = remember {
+        listOf(
+            Triple("bottom", "Снизу", LiquidIcons.DockBottom),
+            Triple("left", "Слева", LiquidIcons.DockLeft),
+            Triple("right", "Справа", LiquidIcons.DockRight),
+        )
+    }
+    val statusText = when {
+        selectedPlacement == "bottom" ->
+            "Классическое расположение вкладок и мини-плеера внизу экрана."
+        screenRole == DisplayScreenRole.INNER && !dockOnInnerScreen ->
+            "На внутреннем экране боковая панель отключена."
+        wideScreenNow && screenRole == DisplayScreenRole.OUTER ->
+            "Активно на широком внешнем экране."
+        wideScreenNow ->
+            "Боковая панель активна на текущем широком экране."
+        else ->
+            "Включится автоматически на широком экране или при раскрытии устройства."
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = DesignTokens.Spacing.lg.dp, vertical = DesignTokens.Spacing.md.dp)
+                .testTag("dock-placement-controls"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Расположение панели",
+                    style = appearanceRowTitleStyle(),
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = statusText,
+                    style = appearanceSubtitleStyle(),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (id, label, icon) ->
+                    val isSelected = selectedPlacement == id
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.primary else colors.outlineVariant.copy(alpha = 0.65f),
+                        animationSpec = BrandedMotion.state(reduced),
+                        label = "dock-placement-border-$id",
+                    )
+                    val tileBg by animateColorAsState(
+                        targetValue = if (isSelected) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+                        animationSpec = BrandedMotion.state(reduced),
+                        label = "dock-placement-bg-$id",
+                    )
+                    val borderWidth by animateDpAsState(
+                        targetValue = if (isSelected) 2.dp else 1.dp,
+                        animationSpec = BrandedMotion.state(reduced),
+                        label = "dock-placement-border-width-$id",
+                    )
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                        animationSpec = BrandedMotion.state(reduced),
+                        label = "dock-placement-tint-$id",
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.onSurface else colors.onSurfaceVariant,
+                        animationSpec = BrandedMotion.state(reduced),
+                        label = "dock-placement-text-$id",
+                    )
+                    val shape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(tileBg)
+                            .border(borderWidth, borderColor, shape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectPlacement(id) },
+                            )
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
+                            .testTag("dock-placement-$id"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AnimatedIcon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = tint)
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+        if (showInnerScreenToggle && selectedPlacement != "bottom") {
+            ProfileDivider(DesignTokens.Spacing.lg.dp)
+            AppearanceToggleRow(
+                title = "Включать на внутреннем экране",
+                subtitle = "Использовать боковую панель в раскрытом режиме складного устройства",
+                checked = dockOnInnerScreen,
+                onCheckedChange = onToggleInnerScreen,
+                modifier = Modifier.testTag("dock-inner-screen-toggle"),
             )
         }
     }

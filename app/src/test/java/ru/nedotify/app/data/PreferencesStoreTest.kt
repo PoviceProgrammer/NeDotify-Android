@@ -715,4 +715,79 @@ class PreferencesStoreTest {
             job2.cancelAndJoin()
         }
     }
+
+    @Test fun dockPreferencesPersistValidateAndResetCleanly() = runBlocking {
+        val file = File(folder.root, "dock-settings.preferences_pb")
+        val queueFile = File(folder.root, "dock-queue.preferences_pb")
+        val identity = identityFile("dock-settings")
+        val resets = PreferenceResets()
+
+        val (scope1, job1) = scope()
+        try {
+            val prefs = Preferences(
+                diskStore(file, scope1, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope1, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope1,
+            )
+            assertEquals("bottom", prefs.appearance.first().dockPlacement)
+            assertTrue(prefs.appearance.first().dockOnInnerScreen)
+            assertTrue(prefs.appearance.first().miniPlayerScrub)
+            assertFalse(prefs.appearance.first().swapDockBars)
+
+            prefs.dockPlacement("right")
+            prefs.dockPlacement("invalid-side")
+            prefs.dockOnInnerScreen(false)
+            prefs.miniPlayerScrub(false)
+            prefs.swapDockBars(true)
+        } finally {
+            job1.cancelAndJoin()
+        }
+
+        val (scope2, job2) = scope()
+        try {
+            val prefs = Preferences(
+                diskStore(file, scope2, PreferenceFile.SETTINGS, resets),
+                diskStore(queueFile, scope2, PreferenceFile.QUEUE, resets),
+                identity,
+                resets,
+                scope2,
+            )
+            val loaded = prefs.appearance.first()
+            assertEquals("right", loaded.dockPlacement)
+            assertFalse(loaded.dockOnInnerScreen)
+            assertFalse(loaded.miniPlayerScrub)
+            assertTrue(loaded.swapDockBars)
+
+            prefs.resetAppearance()
+            val reset = prefs.appearance.first()
+            assertEquals("bottom", reset.dockPlacement)
+            assertTrue(reset.dockOnInnerScreen)
+            assertFalse(reset.swapDockBars)
+        } finally {
+            job2.cancelAndJoin()
+        }
+    }
+
+    @Test fun welcomeSetupPersistsDockPlacementAndInnerScreenToggle() = runBlocking {
+        val (scope, job) = scope()
+        try {
+            val store = diskStore(File(folder.root, "welcome-dock.preferences_pb"), scope)
+            val queue = diskStore(File(folder.root, "welcome-dock-queue.preferences_pb"), scope, PreferenceFile.QUEUE)
+            val prefs = Preferences(store, queue, identityFile("welcome-dock"), PreferenceResets(), scope)
+            prefs.applyWelcomeSetup(
+                Appearance(dockPlacement = "left", dockOnInnerScreen = false),
+                "Тест",
+                listOf("KINO"),
+                scan = false,
+                playlistRequest = null,
+            )
+            val loaded = prefs.appearance.first()
+            assertEquals("left", loaded.dockPlacement)
+            assertFalse(loaded.dockOnInnerScreen)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
 }

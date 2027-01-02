@@ -69,6 +69,10 @@ class SettingsViewModel(application:Application,savedState:SavedStateHandle):Fea
     fun mode(mode:String)=task {repository.preferences.mode(mode)}
     fun glass(value:Boolean)=task {repository.preferences.glass(value)}
     fun reduceMotion(value:Boolean)=task {repository.preferences.reduceMotion(value)}
+    fun dockPlacement(value:String)=task {repository.preferences.dockPlacement(value)}
+    fun dockOnInnerScreen(value:Boolean)=task {repository.preferences.dockOnInnerScreen(value)}
+    fun miniPlayerScrub(value:Boolean)=task {repository.preferences.miniPlayerScrub(value)}
+    fun swapDockBars(value:Boolean)=task {repository.preferences.swapDockBars(value)}
     fun updateAudio(transform:(AudioSettings)->AudioSettings)=task {repository.audioSettings.update(transform)}
     fun previewEqualizerBand(index: Int, gain: Float) = repository.audioSettings.previewEqualizerBand(index, gain)
     fun saveEqualizerBand(index: Int, gain: Float) = task { repository.audioSettings.saveEqualizerBand(index, gain) }

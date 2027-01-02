@@ -98,7 +98,12 @@ class LiquidMiniPlayerNativeTest {
         val slider = compose.onNodeWithTag("liquid-mini-progress")
         slider.performTouchInput { click(center) }
         compose.runOnIdle { assertTrue(seeks.isEmpty()) }
-        slider.performTouchInput { swipe(center, center.copy(x = width * .75f)) }
+        slider.performTouchInput {
+            down(center)
+            advanceEventTime(MINI_SCRUB_HOLD_MS + 50L)
+            moveTo(center.copy(x = width * .75f))
+            up()
+        }
         compose.runOnIdle {assertTrue("Slider seek positions: $seeks", seeks.last() in 73_000L..77_000L)}
         slider.performSemanticsAction(SemanticsActions.SetProgress) { it(25_000f) }
         compose.runOnIdle {assertEquals(25_000L,seeks.last())}

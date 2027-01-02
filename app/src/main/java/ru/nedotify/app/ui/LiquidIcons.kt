@@ -231,6 +231,9 @@ object LiquidIcons {
     val ProfileInfo by outline("ProfileInfo", "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM12 11v5m0-8h.1")
     val ProfileTransfers by outline("ProfileTransfers", "M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4")
     val Bell by outline("LiquidBell", "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0")
+    val DockBottom by outline("LiquidDockBottom", "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM6 16h12")
+    val DockLeft by outline("LiquidDockLeft", "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 7v10")
+    val DockRight by outline("LiquidDockRight", "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM16 7v10")
 
     private fun outline(name: String, path: String) = lazy {
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {

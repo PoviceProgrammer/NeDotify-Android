@@ -12,8 +12,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,6 +86,8 @@ import kotlin.math.roundToInt
 
 private val LocalChromeInsets = staticCompositionLocalOf { PaddingValues(0.dp) }
 internal val LocalScrollChromeProgress = staticCompositionLocalOf<State<Float>?> { null }
+internal val LocalVerticalMiniPlayer = staticCompositionLocalOf { false }
+internal val LocalSwapDockBars = staticCompositionLocalOf { false }
 
 /** Clearance after the last scroll item, while the scroll viewport extends behind the panels. */
 @Composable
@@ -123,6 +128,8 @@ fun LiquidAppChrome(
     miniPlayerGap: Dp = 6.dp,
     navigationMotion: Transition<AppNavigationState>? = null,
     topOverlay: @Composable BoxScope.() -> Unit = {},
+    dockPlacement: DockPlacement = DockPlacement.BOTTOM,
+    swapDockBars: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
@@ -173,126 +180,239 @@ fun LiquidAppChrome(
     val backdrop = if (glassEnabled) {
         remember(hazeState, lowRam) { ChromeBackdrop(hazeState, lowRam) }
     } else null
-    Scaffold(
-        modifier.fillMaxSize(),
-        containerColor = Color.Transparent,
-        contentColor = palette.onBackground,
-        contentWindowInsets = scaffoldWindowInsets,
-        snackbarHost = snackbar,
-        topBar = {
-            if (header != null) header(chromeWindowInsets)
-            else LiquidReveal(showHeader) {
-                LiquidChromeHeader(title, chromeWindowInsets, canGoBack, onBack, showProfile, onProfile, profileName,
-                    onSearch, searchActive, searchContentDescription, compactHeader)
-            }
-        },
-        bottomBar = {
-            AnimatedVisibility(
-                visible = !keyboardVisible,
-                enter = if (reduced) EnterTransition.None else
-                    expandVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
-                        fadeIn(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) +
-                        slideInVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) { it / 5 },
-                exit = if (reduced) ExitTransition.None else
-                    shrinkVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
-                        fadeOut(tween(CHROME_BAR_FADE_OUT_MILLIS, easing = LiquidEase)) +
-                        slideOutVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase)) { it / 5 },
-            ) {
-                val tabStyle = LocalTabStyle.current
-                // «Стандартный» is the regular floating pill (same as the default "floating");
-                // only the legacy "rounded" option docks the bar to the bottom edge.
-                val docked = tabStyle == "rounded"
-                val outerModifier = if (docked) {
-                    Modifier.fillMaxWidth()
-                        .windowInsetsPadding(chromeWindowInsets.only(WindowInsetsSides.Horizontal))
-                        .padding(top = 6.dp)
-                } else {
-                    Modifier.fillMaxWidth()
-                        .windowInsetsPadding(chromeWindowInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+    val swapProgress by animateFloatAsState(
+        targetValue = if (swapDockBars) 1f else 0f,
+        animationSpec = if (reduced) snap() else spring(dampingRatio = 0.84f, stiffness = 360f),
+        label = "dock-bars-swap",
+    )
+
+    @Composable
+    fun MainPane(
+        paneModifier: Modifier,
+        paneChromeInsets: PaddingValues? = null,
+        paneWindowInsets: WindowInsets = chromeWindowInsets,
+        paneScaffoldInsets: WindowInsets = scaffoldWindowInsets,
+        includeBottomBar: Boolean = true,
+    ) {
+        val _unused = paneChromeInsets
+        Scaffold(
+            paneModifier,
+            containerColor = Color.Transparent,
+            contentColor = palette.onBackground,
+            contentWindowInsets = paneScaffoldInsets,
+            snackbarHost = snackbar,
+            topBar = {
+                if (header != null) header(paneWindowInsets)
+                else LiquidReveal(showHeader) {
+                    LiquidChromeHeader(title, paneWindowInsets, canGoBack, onBack, showProfile, onProfile, profileName,
+                        onSearch, searchActive, searchContentDescription, compactHeader)
                 }
-                Box(
-                    outerModifier
-                        .then(if (keyboardVisible) Modifier.semantics { hideFromAccessibility() } else Modifier),
-                    contentAlignment = Alignment.Center,
+            },
+            bottomBar = {
+                if (!includeBottomBar) return@Scaffold
+                AnimatedVisibility(
+                    visible = !keyboardVisible,
+                    enter = if (reduced) EnterTransition.None else
+                        expandVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase), expandFrom = Alignment.Bottom) +
+                            fadeIn(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) +
+                            slideInVertically(tween(CHROME_BAR_ENTER_MILLIS, easing = LiquidEase)) { it / 5 },
+                    exit = if (reduced) ExitTransition.None else
+                        shrinkVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase), shrinkTowards = Alignment.Bottom) +
+                            fadeOut(tween(CHROME_BAR_FADE_OUT_MILLIS, easing = LiquidEase)) +
+                            slideOutVertically(tween(CHROME_BAR_EXIT_MILLIS, easing = LiquidEase)) { it / 5 },
                 ) {
-                    val navBottomInset = chromeWindowInsets.asPaddingValues().calculateBottomPadding()
-                    val bottomEdge = navBottomInset + 6.dp
-                    Layout(
-                        modifier = if (docked) Modifier.fillMaxWidth() else Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-                        content = {
-                            CompositionLocalProvider(LocalChromeBackdrop provides backdrop) {
-                                Box(if (docked) Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp) else Modifier) {
-                                    CompositionLocalProvider(LocalScrollChromeProgress provides collapseProgress) {
-                                        miniPlayer()
+                    val tabStyle = LocalTabStyle.current
+                    // «Стандартный» is the regular floating pill (same as the default "floating");
+                    // only the legacy "rounded" option docks the bar to the bottom edge.
+                    val docked = tabStyle == "rounded"
+                    val outerModifier = if (docked) {
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(paneWindowInsets.only(WindowInsetsSides.Horizontal))
+                            .padding(top = 6.dp)
+                    } else {
+                        Modifier.fillMaxWidth()
+                            .windowInsetsPadding(paneWindowInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    }
+                    Box(
+                        outerModifier
+                            .then(if (keyboardVisible) Modifier.semantics { hideFromAccessibility() } else Modifier),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val navBottomInset = paneWindowInsets.asPaddingValues().calculateBottomPadding()
+                        val bottomEdge = navBottomInset + 6.dp
+                        Layout(
+                            modifier = if (docked) Modifier.fillMaxWidth() else Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                            content = {
+                                CompositionLocalProvider(
+                                    LocalChromeBackdrop provides backdrop,
+                                    LocalSwapDockBars provides swapDockBars,
+                                ) {
+                                    Box(if (docked) Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp) else Modifier) {
+                                        CompositionLocalProvider(LocalScrollChromeProgress provides collapseProgress) {
+                                            miniPlayer()
+                                        }
+                                    }
+                                    val navigationModifier = if (navigationHidden) Modifier.semantics { hideFromAccessibility() } else Modifier
+                                    Box(navigationModifier, contentAlignment = Alignment.Center) {
+                                        LiquidBottomNavigation(
+                                            selected = selectedTab,
+                                            settingsSelected = settingsSelected,
+                                            onSelect = onTab,
+                                            onSettings = onSettings,
+                                            tabStyle = tabStyle,
+                                            dockedBottomInset = if (docked) navBottomInset else 0.dp,
+                                            navigationMotion = navigationMotion,
+                                        )
                                     }
                                 }
-                                val navigationModifier = if (navigationHidden) Modifier.semantics { hideFromAccessibility() } else Modifier
-                                Box(navigationModifier, contentAlignment = Alignment.Center) {
-                                    LiquidBottomNavigation(
-                                        selected = selectedTab,
-                                        settingsSelected = settingsSelected,
-                                        onSelect = onTab,
-                                        onSettings = onSettings,
-                                        tabStyle = tabStyle,
-                                        dockedBottomInset = if (docked) navBottomInset else 0.dp,
-                                        navigationMotion = navigationMotion,
-                                    )
+                            },
+                        ) { children, constraints ->
+                            val loose = constraints.copy(minHeight = 0)
+                            val player = children[0].measure(loose)
+                            val navigation = children[1].measure(loose)
+                            val gap = if (player.height > 0) miniPlayerGap.roundToPx() else 0
+                            val navigationTravel = navigation.height + gap
+                            val playerX = ((constraints.maxWidth - player.width) / 2).coerceAtLeast(0)
+                            val navX = ((constraints.maxWidth - navigation.width) / 2).coerceAtLeast(0)
+                            // Keep the list's bottom clearance stable while both surfaces move.
+                            layout(constraints.maxWidth, player.height + navigationTravel) {
+                                val progress = collapseProgress.value.coerceIn(0f, 1f)
+                                val exit = ((navigationTravel + bottomEdge.roundToPx()) * progress).roundToInt()
+                                val playerY0 = (navigationTravel * progress).roundToInt()
+                                val navY0 = player.height + gap + exit
+                                val playerY1 = navigationTravel
+                                val navY1 = exit
+                                val playerY = (playerY0 + (playerY1 - playerY0) * swapProgress).roundToInt()
+                                val navY = (navY0 + (navY1 - navY0) * swapProgress).roundToInt()
+                                player.placeRelative(playerX, playerY, zIndex = 0f)
+                                if (progress < 1f) navigation.placeRelativeWithLayer(navX, navY, zIndex = 1f) {
+                                    alpha = 1f - progress
                                 }
-                            }
-                        },
-                    ) { children, constraints ->
-                        val loose = constraints.copy(minHeight = 0)
-                        val player = children[0].measure(loose)
-                        val navigation = children[1].measure(loose)
-                        val gap = if (player.height > 0) miniPlayerGap.roundToPx() else 0
-                        val navigationTravel = navigation.height + gap
-                        val playerX = ((constraints.maxWidth - player.width) / 2).coerceAtLeast(0)
-                        val navX = ((constraints.maxWidth - navigation.width) / 2).coerceAtLeast(0)
-                        // Keep the list's bottom clearance stable while both surfaces move.
-                        layout(constraints.maxWidth, player.height + navigationTravel) {
-                            val progress = collapseProgress.value.coerceIn(0f, 1f)
-                            player.placeRelative(playerX, (navigationTravel * progress).roundToInt())
-                            val exit = ((navigationTravel + bottomEdge.roundToPx()) * progress).roundToInt()
-                            if (progress < 1f) navigation.placeRelativeWithLayer(navX, player.height + gap + exit) {
-                                alpha = 1f - progress
                             }
                         }
                     }
                 }
+            },
+        ) { padding ->
+            val layoutDirection = LocalLayoutDirection.current
+            val topInset = padding.calculateTopPadding()
+            val edges = PaddingValues(
+                start = padding.calculateStartPadding(layoutDirection),
+                top = if (applyTopInset) topInset else 0.dp,
+                end = padding.calculateEndPadding(layoutDirection),
+            )
+            // The bar animates its measured height, so the scaffold padding (and LocalChromeInsets) follow it to 0.
+            val animatedPalette = LocalAnimatedPalette.current
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize()
+                    .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
+                    .drawBehind { drawRect(animatedPalette?.background?.value ?: palette.background) }) {
+                    Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
+                        .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
+                        .consumeWindowInsets(if (keyboardVisible) edges else padding)
+                        .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
+                        CompositionLocalProvider(
+                            LocalChromeInsets provides padding,
+                            LocalChromeBackdrop provides backdrop,
+                        ) {
+                            content()
+                        }
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalChromeInsets provides padding,
+                    LocalChromeBackdrop provides backdrop,
+                ) {
+                    topOverlay()
+                }
             }
-        },
-    ) { padding ->
-        val layoutDirection = LocalLayoutDirection.current
-        val topInset = padding.calculateTopPadding()
-        val edges = PaddingValues(
-            start = padding.calculateStartPadding(layoutDirection),
-            top = if (applyTopInset) topInset else 0.dp,
-            end = padding.calculateEndPadding(layoutDirection),
+        }
+    }
+
+    if (dockPlacement == DockPlacement.BOTTOM) {
+        MainPane(modifier.fillMaxSize(), includeBottomBar = true)
+    } else {
+        val isLeft = dockPlacement == DockPlacement.LEFT
+        val railInsets = chromeWindowInsets.only(
+            WindowInsetsSides.Top + WindowInsetsSides.Bottom +
+                if (isLeft) WindowInsetsSides.Start else WindowInsetsSides.End,
         )
-        // The bar animates its measured height, so the scaffold padding (and LocalChromeInsets) follow it to 0.
-        val animatedPalette = LocalAnimatedPalette.current
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize()
-                .then(if (backdrop != null) Modifier.hazeSource(hazeState) else Modifier)
-                .drawBehind { drawRect(animatedPalette?.background?.value ?: palette.background) }) {
-                Box(Modifier.fillMaxSize().testTag("liquid-content").padding(edges)
-                    .windowInsetsPadding(ime.only(WindowInsetsSides.Bottom))
-                    .consumeWindowInsets(if (keyboardVisible) edges else padding)
-                    .then(if (collapseEnabled) Modifier.nestedScroll(scroll) else Modifier)) {
-                    CompositionLocalProvider(
-                        LocalChromeInsets provides padding,
-                        LocalChromeBackdrop provides backdrop,
+        val mainChromeInsets = chromeWindowInsets.only(
+            WindowInsetsSides.Top + WindowInsetsSides.Bottom +
+                if (isLeft) WindowInsetsSides.End else WindowInsetsSides.Start,
+        )
+        val mainScaffoldInsets = mainChromeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        BoxWithConstraints(modifier.fillMaxSize()) {
+            val railWidth = if (maxWidth >= 600.dp) 74.dp else 68.dp
+            val sideRail: @Composable () -> Unit = {
+                val railShape = RoundedCornerShape(34.dp)
+                CompositionLocalProvider(LocalChromeBackdrop provides null) {
+                    Box(
+                        Modifier.fillMaxHeight()
+                            .windowInsetsPadding(railInsets)
+                            .imePadding()
+                            .padding(
+                                start = if (isLeft) 8.dp else 4.dp,
+                                end = if (isLeft) 4.dp else 8.dp,
+                                top = 8.dp,
+                                bottom = 10.dp,
+                            )
+                            .width(railWidth)
+                            .testTag("liquid-corner-dock"),
                     ) {
-                        content()
+                        ChromeGlass(34.dp, Modifier.fillMaxSize(), shape = railShape) {
+                            SwappableVerticalStack(
+                                swapped = swapDockBars,
+                                spacing = 8.dp,
+                                fillAvailableHeight = true,
+                                modifier = Modifier.fillMaxSize().padding(6.dp),
+                                first = {
+                                    Box(
+                                        Modifier.fillMaxSize(),
+                                        contentAlignment = if (swapDockBars) Alignment.BottomCenter else Alignment.TopCenter,
+                                    ) {
+                                        CompositionLocalProvider(
+                                            LocalVerticalMiniPlayer provides true,
+                                            LocalSwapDockBars provides swapDockBars,
+                                            LocalChromeBackdrop provides null,
+                                        ) {
+                                            miniPlayer()
+                                        }
+                                    }
+                                },
+                                second = {
+                                    LiquidVerticalNavigation(
+                                        selected = selectedTab,
+                                        settingsSelected = settingsSelected,
+                                        onSelect = onTab,
+                                        onSettings = onSettings,
+                                        navigationMotion = navigationMotion,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
-            CompositionLocalProvider(
-                LocalChromeInsets provides padding,
-                LocalChromeBackdrop provides backdrop,
-            ) {
-                topOverlay()
+            Row(Modifier.fillMaxSize()) {
+                if (isLeft) {
+                    sideRail()
+                    MainPane(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        paneWindowInsets = mainChromeInsets,
+                        paneScaffoldInsets = mainScaffoldInsets,
+                        includeBottomBar = false,
+                    )
+                } else {
+                    MainPane(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        paneWindowInsets = mainChromeInsets,
+                        paneScaffoldInsets = mainScaffoldInsets,
+                        includeBottomBar = false,
+                    )
+                    sideRail()
+                }
             }
         }
     }
@@ -454,6 +574,159 @@ internal val brandedTabs = listOf(
     Triple(RootTab.LIBRARY, "Медиатека", LiquidIcons.Library),
     Triple(null, "Профиль", LiquidIcons.Person),
 )
+
+@Composable
+private fun SwappableVerticalStack(
+    swapped: Boolean,
+    spacing: Dp,
+    fillAvailableHeight: Boolean,
+    modifier: Modifier = Modifier,
+    first: @Composable () -> Unit,
+    second: @Composable () -> Unit,
+) {
+    val swapProgress by animateFloatAsState(
+        targetValue = if (swapped) 1f else 0f,
+        animationSpec = if (LocalReduceMotion.current) snap() else spring(dampingRatio = 0.84f, stiffness = 360f),
+        label = "dock-bars-swap",
+    )
+    Layout(
+        content = {
+            Box(Modifier.fillMaxWidth()) { first() }
+            Box(Modifier.fillMaxWidth()) { second() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val spacingPx = spacing.roundToPx()
+        val loose = constraints.copy(minHeight = 0)
+        val navPlaceable = measurables[1].measure(loose)
+        val navH = navPlaceable.height
+        val miniPlaceable = if (fillAvailableHeight) {
+            val miniH = (constraints.maxHeight - navH - spacingPx).coerceAtLeast(0)
+            measurables[0].measure(constraints.copy(minHeight = miniH, maxHeight = miniH))
+        } else {
+            measurables[0].measure(loose)
+        }
+        val miniH = miniPlaceable.height
+        val totalH = if (fillAvailableHeight) {
+            constraints.maxHeight
+        } else {
+            val effectiveSpacing = if (miniH > 0 && navH > 0) spacingPx else 0
+            miniH + effectiveSpacing + navH
+        }
+        val effectiveSpacing = if (miniH > 0 && navH > 0) spacingPx else 0
+        val miniY0 = 0
+        val navY0 = if (fillAvailableHeight) (totalH - navH).coerceAtLeast(0) else miniH + effectiveSpacing
+        val navY1 = 0
+        val miniY1 = if (fillAvailableHeight) {
+            (navH + spacingPx).coerceAtMost((totalH - miniH).coerceAtLeast(0))
+        } else {
+            navH + effectiveSpacing
+        }
+        val miniY = (miniY0 + (miniY1 - miniY0) * swapProgress).roundToInt()
+        val navY = (navY0 + (navY1 - navY0) * swapProgress).roundToInt()
+        layout(constraints.maxWidth, totalH) {
+            miniPlaceable.placeRelative(0, miniY, zIndex = 0f)
+            navPlaceable.placeRelative(0, navY, zIndex = 1f)
+        }
+    }
+}
+
+@Composable
+internal fun LiquidVerticalNavigation(
+    selected: RootTab,
+    settingsSelected: Boolean,
+    onSelect: (RootTab) -> Unit,
+    onSettings: () -> Unit,
+    navigationMotion: Transition<AppNavigationState>? = null,
+) {
+    val branded = LocalUiStyle.current == UiStyle.Branded
+    val tabs = if (branded) brandedTabs else liquidTabs
+    val palette = MaterialTheme.colorScheme
+    val anim = LocalAnimatedPalette.current
+    val dark = palette.background.luminance() < .4f
+    val active = if (settingsSelected) null else selected
+    val targetIndex = tabs.indexOfFirst { it.first == active }.coerceAtLeast(0)
+    val reducedMotion = LocalReduceMotion.current
+    val tabHeight = 46.dp
+    val barShape = RoundedCornerShape(26.dp)
+    val tabShape = RoundedCornerShape(20.dp)
+    val activeTint = if (branded && dark) lerp(palette.onSurface, palette.primary, .24f) else palette.primary
+    val inactiveTint = if (branded) palette.onSurfaceVariant else palette.onSurface
+    val top by animateDpAsState(
+        targetValue = tabHeight * targetIndex,
+        animationSpec = if (reducedMotion) snap() else spring(dampingRatio = 0.83f, stiffness = 390f),
+        label = "vertical-tab-indicator",
+    )
+    val front = if (navigationMotion != null) {
+        navigationMotion.animateFloat(
+            transitionSpec = { if (reducedMotion) snap() else tween(DesignTokens.MotionBranded.screen, easing = LiquidEase) },
+            label = "vertical-chrome-front",
+        ) { it.chromeSectionIndex.toFloat() }
+    } else {
+        animateFloatAsState(
+            targetIndex.toFloat(),
+            if (reducedMotion) snap() else BrandedMotion.select(),
+            label = "vertical-chrome-front",
+        )
+    }
+    Box(
+        Modifier.testTag("liquid-navigation")
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(palette.surfaceContainerLow.copy(alpha = .74f))
+            .border(1.dp, palette.outlineVariant.copy(alpha = .28f), barShape)
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().height(tabHeight * tabs.size)) {
+            Box(
+                Modifier.offset(y = top)
+                    .fillMaxWidth()
+                    .height(tabHeight)
+                    .clip(tabShape)
+                    .drawBehind {
+                        val primary = anim?.primary?.value ?: palette.primary
+                        val fill = primary.copy(alpha = if (dark) .24f else .15f)
+                        val strokeColor = primary.copy(alpha = if (dark) .28f else .22f)
+                        val strokePx = 1.dp.toPx()
+                        val halfStroke = strokePx / 2f
+                        val r = 20.dp.toPx().coerceAtMost(size.minDimension / 2f)
+                        drawRoundRect(fill, cornerRadius = CornerRadius(r))
+                        drawRoundRect(
+                            color = strokeColor,
+                            topLeft = Offset(halfStroke, halfStroke),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            cornerRadius = CornerRadius((r - halfStroke).coerceAtLeast(0f)),
+                            style = Stroke(strokePx),
+                        )
+                    }
+                    .testTag("chrome-selection-indicator"),
+            )
+            Column(Modifier.fillMaxSize().selectableGroup()) {
+                tabs.forEachIndexed { index, (tab, label, icon) ->
+                    val isSelected = active == tab
+                    val selFraction = (1f - abs(front.value - index)).coerceIn(0f, 1f)
+                    val iconTint = androidx.compose.ui.graphics.lerp(inactiveTint, activeTint, selFraction)
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(tabHeight)
+                            .clip(tabShape)
+                            .selectable(
+                                selected = isSelected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { if (tab == null) onSettings() else onSelect(tab) },
+                            )
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedIcon(icon, null, Modifier.size(21.dp), tint = iconTint, selected = isSelected)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun LiquidBottomNavigation(

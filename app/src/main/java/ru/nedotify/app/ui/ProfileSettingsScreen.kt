@@ -79,6 +79,10 @@ internal fun ProfileSettingsScreen(
     playback: PlaybackConnection? = null,
     onBack: (() -> Unit)? = null,
     onOpenArtist: ((CatalogKey) -> Unit)? = null,
+    showDockSetting: Boolean = false,
+    showInnerScreenToggle: Boolean = false,
+    screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE,
+    wideScreenNow: Boolean = false,
 ) {
     if (section == ProfileSection.YOUR_SOUND && profile != null && playback != null) {
         YourSoundScreen(
@@ -110,6 +114,13 @@ internal fun ProfileSettingsScreen(
             onReduceMotion = settings::reduceMotion,
             onBack = onBack ?: {},
             onReset = settings::resetAppearance,
+            showDockSetting = showDockSetting,
+            showInnerScreenToggle = showInnerScreenToggle,
+            screenRole = screenRole,
+            wideScreenNow = wideScreenNow,
+            onDockPlacement = settings::dockPlacement,
+            onDockOnInnerScreen = settings::dockOnInnerScreen,
+            onSwapDockBars = settings::swapDockBars,
         )
         return
     }
@@ -131,7 +142,13 @@ internal fun ProfileSettingsScreen(
     }
     if (section == ProfileSection.GESTURES) {
         val gestures by settings.gestureSettings.collectAsStateWithLifecycle()
-        GestureSettingsContent(gestures, settings::setGesture)
+        val appearance by settings.appearance.collectAsStateWithLifecycle()
+        GestureSettingsContent(
+            settings = gestures,
+            onSelect = settings::setGesture,
+            miniPlayerScrub = appearance.miniPlayerScrub,
+            onMiniPlayerScrub = settings::miniPlayerScrub,
+        )
         return
     }
     if (section == ProfileSection.STORAGE) {

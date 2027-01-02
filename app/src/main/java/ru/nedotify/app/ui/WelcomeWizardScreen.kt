@@ -167,11 +167,17 @@ internal fun WelcomeWizardContent(
                     .testTag("welcome-wizard"),
                 color = colors.background,
             ) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         .imePadding(),
                 ) {
+                    val screenCapabilities = rememberDeviceScreenCapabilities(maxWidth.value.toInt(), maxHeight.value.toInt())
+                    val preferredDock = DockPlacement.fromId(draft.appearance.dockPlacement)
+                    val showDockSetting = shouldShowDockSetting(screenCapabilities, preferredDock, draft.appearance.dockOnInnerScreen)
+                    val showInnerScreenToggle = shouldShowInnerScreenDockSetting(screenCapabilities, draft.appearance.dockOnInnerScreen)
+                    val screenRole = currentDisplayScreenRole(screenCapabilities)
+                    val wideScreenNow = isWideScreenForDock(screenCapabilities)
                     // Ambient background + scrollable step body feed Haze for the floating bottom dock.
                     Box(
                         modifier = Modifier
@@ -241,6 +247,10 @@ internal fun WelcomeWizardContent(
                                             previewState = previewState,
                                             onAppearance = onAppearance,
                                             onMiniPlayer = onMiniPlayer,
+                                            showDockSetting = showDockSetting,
+                                            showInnerScreenToggle = showInnerScreenToggle,
+                                            screenRole = screenRole,
+                                            wideScreenNow = wideScreenNow,
                                         )
                                         3 -> WelcomeAccessStep(
                                             permissions = permissions,
@@ -878,6 +888,10 @@ private fun WelcomeEffectsStep(
     previewState: MiniPlayerPreviewState,
     onAppearance: ((Appearance) -> Appearance) -> Unit,
     onMiniPlayer: ((MiniPlayerConfig) -> MiniPlayerConfig) -> Unit,
+    showDockSetting: Boolean = false,
+    showInnerScreenToggle: Boolean = false,
+    screenRole: DisplayScreenRole = DisplayScreenRole.SINGLE,
+    wideScreenNow: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val powerSave = LocalPowerSave.current
@@ -944,6 +958,18 @@ private fun WelcomeEffectsStep(
                     selectedStyle = appearance.tabStyle,
                     onSelectStyle = { style -> onAppearance { it.copy(tabStyle = style) } },
                 )
+                if (showDockSetting) {
+                    ProfileDivider(DesignTokens.Spacing.lg.dp)
+                    DockPlacementControls(
+                        selectedPlacement = appearance.dockPlacement,
+                        dockOnInnerScreen = appearance.dockOnInnerScreen,
+                        showInnerScreenToggle = showInnerScreenToggle,
+                        screenRole = screenRole,
+                        wideScreenNow = wideScreenNow,
+                        onSelectPlacement = { placement -> onAppearance { it.copy(dockPlacement = placement) } },
+                        onToggleInnerScreen = { enabled -> onAppearance { it.copy(dockOnInnerScreen = enabled) } },
+                    )
+                }
             }
         }
 

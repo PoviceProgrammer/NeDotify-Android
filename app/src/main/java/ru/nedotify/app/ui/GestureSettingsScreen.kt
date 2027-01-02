@@ -42,6 +42,8 @@ import ru.nedotify.app.ui.style.controls.BrandedIconButton
 @Composable
 internal fun GestureSettingsContent(
     settings: GestureSettings,
+    miniPlayerScrub: Boolean = true,
+    onMiniPlayerScrub: ((Boolean) -> Unit)? = null,
     onSelect: (GestureSlot, GestureAction) -> Unit,
 ) {
     val slotsBySurface = remember { GestureSurface.entries.associateWith { s -> GestureSlot.entries.filter { it.surface == s } } }
@@ -55,6 +57,15 @@ internal fun GestureSettingsContent(
                             slotsBySurface.getValue(surface).forEachIndexed { index, slot ->
                                 if (index > 0) SoundSettingsDivider()
                                 GestureChoice(slot, settings[slot], onSelect)
+                            }
+                            if (surface == GestureSurface.MINI_PLAYER && onMiniPlayerScrub != null) {
+                                SoundSettingsDivider()
+                                SettingSwitch(
+                                    "Перемотка свайпом по полоске",
+                                    "Удерживайте палец 0,5 с на полоске мини-плеера, затем проведите",
+                                    miniPlayerScrub,
+                                    onMiniPlayerScrub,
+                                )
                             }
                         }
                     }
