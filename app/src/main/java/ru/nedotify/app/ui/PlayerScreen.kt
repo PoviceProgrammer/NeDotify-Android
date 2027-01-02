@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 
 @Composable
@@ -411,14 +412,24 @@ private fun PlayerQueueTab(
                 val active=index==now.activeIndex
                 var menu by remember {mutableStateOf(false)}
                 val reduced = LocalReduceMotion.current
-                val highlight by animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha=if(active).09f else 0f),
-                    if (reduced) snap() else tween(260, easing = LiquidEase), label = "queue-highlight")
-                val remove = { playback.removeQueueRow(index, item.id, queueStamp); Unit }
-                val queueActions = playerGestureActions(now, playback::previousTrack, playback::next,
-                    playback::toggle, trackIndex[item.id]?.let { track -> { library.favorite(track) } }) +
-                    (GestureAction.REMOVE to remove)
-                GestureSwipeRow(itemKey, GestureSlot.QUEUE_LEFT, GestureSlot.QUEUE_RIGHT, queueActions) {
+                var everActive by remember(itemKey) { mutableStateOf(active) }
+                if (active && !everActive) everActive = true
+                val highlight = if (everActive) {
+                    animateColorAsState(MaterialTheme.colorScheme.primary.copy(alpha=if(active).09f else 0f),
+                        if (reduced) snap() else tween(260, easing = LiquidEase), label = "queue-highlight").value
+                } else {
+                    Color.Transparent
+                }
                 val trackRecord = trackIndex[item.id]
+                val remove = remember(index, item.id, queueStamp) {
+                    { playback.removeQueueRow(index, item.id, queueStamp); Unit }
+                }
+                val queueActions = remember(now.id, now.canSkipPrevious, now.canSkipNext, remove, trackRecord) {
+                    playerGestureActions(now, playback::previousTrack, playback::next,
+                        playback::toggle, trackRecord?.let { track -> { library.favorite(track) } }) +
+                        (GestureAction.REMOVE to remove)
+                }
+                GestureSwipeRow(itemKey, GestureSlot.QUEUE_LEFT, GestureSlot.QUEUE_RIGHT, queueActions) {
                 val itemAvailability = resolveQueueItemAvailability(
                     itemId = item.id,
                     trackRecord = trackRecord,

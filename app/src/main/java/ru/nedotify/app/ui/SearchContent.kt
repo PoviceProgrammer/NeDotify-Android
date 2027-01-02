@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -332,7 +333,17 @@ private fun MusicSearchHit.rowKey(): String = when (this) {
 }
 
 private fun LazyListScope.searchRows(hits: List<MusicSearchHit>, row: @Composable (MusicSearchHit, Boolean) -> Unit) {
-    items(hits, key = { it.rowKey() }) { hit ->
+    items(
+        hits,
+        key = { it.rowKey() },
+        contentType = { hit ->
+            when (hit) {
+                is MusicSearchHit.Recording -> if (hit.externalOnly) "recording-external" else "recording"
+                is MusicSearchHit.Catalog -> "catalog"
+                is MusicSearchHit.Playlist -> "playlist"
+            }
+        },
+    ) { hit ->
         LiquidListItem { row(hit, false) }
     }
 }
@@ -402,11 +413,11 @@ private fun LazyListScope.searchLanding(
     cover: @Composable (String, Modifier) -> Unit,
     onClearHistoryRequest: () -> Unit,
 ) {
-    if (state.historyEntries.isNotEmpty() || state.history.isNotEmpty()) item(key = "history-heading") {
+    if (state.historyEntries.isNotEmpty() || state.history.isNotEmpty()) item(key = "history-heading", contentType = "heading") {
         LiquidSectionHeading("Недавно искали", "Очистить", onClearHistoryRequest)
     }
     if (state.historyEntries.isNotEmpty()) {
-        items(state.historyEntries, key = { "history-entry:${it.dedupKey()}" }) { entry ->
+        items(state.historyEntries, key = { "history-entry:${it.dedupKey()}" }, contentType = { "history-entry" }) { entry ->
             HistoryEntryRow(
                 entry, actions, cover, liquidItemMotion(),
                 offline = state.offline,
@@ -415,7 +426,7 @@ private fun LazyListScope.searchLanding(
             )
         }
     } else {
-        items(state.history, key = { "history:$it" }) { query ->
+        items(state.history, key = { "history:$it" }, contentType = { "history-query" }) { query ->
             Row(liquidItemMotion().fillMaxWidth().heightIn(min = 52.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(min = 52.dp).clickable(role = Role.Button) { actions.submit(query) },
@@ -437,13 +448,15 @@ private fun LazyListScope.searchLanding(
         SearchHint("Введите название трека, альбома, имя артиста или строку песни.")
     }
     val discoveries = state.discoveries.chunked(2)
-    items(discoveries.size, key = { "discovery-row:$it" }) { index ->
+    items(discoveries.size, key = { "discovery-row:$it" }, contentType = { "discovery-row" }) { index ->
         BoxWithConstraints(liquidItemMotion().fillMaxWidth().padding(bottom = 10.dp)) {
             val cardWidth = (maxWidth - 10.dp).coerceAtLeast(0.dp) / 2
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), userScrollEnabled = false) {
-                items(discoveries[index], key = { it.id }) { track ->
-                    LiquidDiscoveryCard(track.title, track.coverUrl, liquidItemMotion().width(cardWidth),
-                        { actions.openDiscovery(track) }, cover)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                discoveries[index].forEach { track ->
+                    key(track.id) {
+                        LiquidDiscoveryCard(track.title, track.coverUrl, liquidItemMotion().width(cardWidth),
+                            { actions.openDiscovery(track) }, cover)
+                    }
                 }
             }
         }

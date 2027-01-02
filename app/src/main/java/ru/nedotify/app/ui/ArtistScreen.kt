@@ -133,14 +133,19 @@ internal fun ArtistScreen(
     DisposableEffect(key) {
         onDispose { library.cancelAvailabilityScope("artist:$key", probeJob) }
     }
+    val playableCache = remember(offline, downloadStates, availabilityStates, combinedAvailability) {
+        java.util.IdentityHashMap<List<Track>, List<Track>>()
+    }
     WithTrackRowSources(library, downloads, playback) {
         ArtistProfileContent(profile, releases, recordings, active, onBack, onAlbum) { track, queue, explicit ->
-            val playableQueue = queue.filter { candidate ->
-                val status = resolveEffectiveTrackAvailability(
-                    candidate, offline, downloadStates[candidate.id],
-                    availabilityStates[candidate.id], combinedAvailability[candidate.id],
-                ).first
-                status == null || status.isPlayable
+            val playableQueue = playableCache.getOrPut(queue) {
+                queue.filter { candidate ->
+                    val status = resolveEffectiveTrackAvailability(
+                        candidate, offline, downloadStates[candidate.id],
+                        availabilityStates[candidate.id], combinedAvailability[candidate.id],
+                    ).first
+                    status == null || status.isPlayable
+                }
             }
             LibraryTrackRow(
                 track, library, downloads, playback, playableQueue, playlistLayout = true, coverSize = 48.dp,

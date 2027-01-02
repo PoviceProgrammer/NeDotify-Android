@@ -170,6 +170,7 @@ fun SearchScreen(
             }
         }
     }
+    WithTrackRowSources(library, downloads, playback) {
     LiquidSearchContent(
         LiquidSearchState(query = query, section = section, result = result, history = history,
             historyEntries = visibleHistory, offline = offline,
@@ -230,6 +231,7 @@ fun SearchScreen(
                 showDuration = true, promoted = promoted, status = status, availabilityOverride = availabilityOverride)
         },
     )
+    }
 }
 
 @Composable

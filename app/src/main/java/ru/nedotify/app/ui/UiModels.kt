@@ -1,8 +1,10 @@
 package ru.nedotify.app.ui
 
+import androidx.compose.runtime.Immutable
 import ru.nedotify.app.data.*
 import java.time.YearMonth
 
+@Immutable
 data class QueueRow(val id:String,val title:String,val artist:String="",val artwork:String="",val durationMs:Long=0,
     val waveTrace: String? = null) {
     /** The rows used to be pairs; the player screen still reads .first and .second. */
@@ -11,6 +13,7 @@ data class QueueRow(val id:String,val title:String,val artist:String="",val artw
     /** Cache of [artwork] for allocation-free Media3 metadata comparisons on queue rebuilds. */
     internal var artworkUri: android.net.Uri? = null
 }
+@Immutable
 data class NowPlaying(val id:String="",val title:String="",val artist:String="",val artwork:String="",
     val playing:Boolean=false,val buffering:Boolean=false,val duration:Long=0,
     val shuffle:Boolean=false,val repeat:Int=0,val activeIndex:Int=-1,val queue:List<QueueRow> = emptyList(),

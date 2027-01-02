@@ -58,6 +58,7 @@ import ru.nedotify.app.ui.style.controls.*
 import ru.nedotify.app.ui.tokens.DesignTokens
 import kotlin.math.sin
 
+@Immutable
 data class TrackRowUiState(val track:Track,val active:Boolean=false,val playlists:List<PlaylistWithCount> = emptyList(),
     val downloadState:String?=null,val number:Int?=null,val showDuration:Boolean=false,val promoted:Boolean=false,
     val status: String? = null, val playlistLayout: Boolean = false, val playing: Boolean = false,
@@ -177,22 +178,39 @@ internal fun trackPlatformLabel(source: String): String? = when (source.lowercas
     else -> null
 }
 
+private val TrackRowShape = RoundedCornerShape(DesignTokens.Radius.small.dp)
+private val ExplicitBadgeShape = RoundedCornerShape(4.dp)
+private val PlatformBadgeShape = RoundedCornerShape(5.dp)
+private val ErrorDownloadStates = setOf("failed", "remove_failed")
+private val RemovingDownloadStates = setOf("removing", "remove_failed")
+
 @Composable
 fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
     playlistsFlow:StateFlow<List<PlaylistWithCount>>?=null, swipeToQueue: Boolean = true) {
     val track=state.track
-    val openYouTube = rememberYouTubeTrackOpener(track.id)
     var menu by remember {mutableStateOf(false)}
-    var choosePlaylist by rememberSaveable(track.id) {mutableStateOf(false)}
-    var confirmDelete by rememberSaveable(track.id) {mutableStateOf(false)}
+    var menuEverOpened by remember(track.id) { mutableStateOf(false) }
+    if (menu && !menuEverOpened) menuEverOpened = true
+    val openYouTube = if (menuEverOpened) rememberYouTubeTrackOpener(track.id) else null
+    var choosePlaylist by remember(track.id) {mutableStateOf(false)}
+    var confirmDelete by remember(track.id) {mutableStateOf(false)}
     val palette = MaterialTheme.colorScheme
     val reduced = LocalReduceMotion.current
-    val colorSpec = BrandedMotion.state<Color>(reduced)
-    val highlight by animateColorAsState(palette.onSurface.copy(alpha = if (state.active) .065f else 0f),
-        colorSpec, label = "track-highlight")
-    val titleColor by animateColorAsState(if (state.active) palette.primary else palette.onSurface,
-        colorSpec, label = "track-title")
-    val card = if (state.promoted) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .72f))
+    var everActive by remember(track.id) { mutableStateOf(state.active) }
+    if (state.active && !everActive) everActive = true
+    val highlightState: State<Color>?
+    val titleColor: Color
+    if (everActive) {
+        val colorSpec = BrandedMotion.state<Color>(reduced)
+        highlightState = animateColorAsState(palette.onSurface.copy(alpha = if (state.active) .065f else 0f),
+            colorSpec, label = "track-highlight")
+        titleColor = animateColorAsState(if (state.active) palette.primary else palette.onSurface,
+            colorSpec, label = "track-title").value
+    } else {
+        highlightState = null
+        titleColor = palette.onSurface
+    }
+    val card = if (state.promoted) Modifier.background(palette.surfaceContainerHigh.copy(alpha = .72f))
         .padding(start = 9.dp) else Modifier
     val minHeight = if (state.playlistLayout) 56.dp else 60.dp
     val coverSize = state.coverSize ?: when {
@@ -218,10 +236,17 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
     val shownStatus = if (blockingCaption == null) state.status else null
     val availabilityCaption = blockingCaption
         ?: if (shownStatus == null) availabilityDisplayLabel(state.availability, state.availabilityReason) else null
+    val highlightModifier = if (highlightState != null) {
+        Modifier.drawBehind {
+            val c = highlightState.value
+            if (c.alpha > 0f) drawRect(c)
+        }
+    } else Modifier
     LibraryTrackSwipe(track.id, swipeToQueue && !dimmed, actions.playNext, actions.addToQueue, actions.favorite) {
-        Row(Modifier.fillMaxWidth().heightIn(min=minHeight).clip(RoundedCornerShape(DesignTokens.Radius.small.dp))
-            .then(card).background(highlight).then(accentLine).semantics { if (state.active) selected = true },verticalAlignment=Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min=minHeight).graphicsLayer { alpha = if (dimmed) 0.52f else 1f }
+        Row(Modifier.fillMaxWidth().heightIn(min=minHeight).clip(TrackRowShape)
+            .then(card).then(highlightModifier).then(accentLine).semantics { if (state.active) selected = true },verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min=minHeight)
+                .then(if (dimmed) Modifier.graphicsLayer { alpha = 0.52f } else Modifier)
                 .clickable(role=Role.Button,onClickLabel="Слушать ${track.title}",onClick=actions.play)
                 .padding(vertical=if (state.playlistLayout) 6.dp else 8.dp),verticalAlignment=Alignment.CenterVertically) {
                 state.number?.let { number ->
@@ -233,8 +258,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                             color = palette.onSurfaceVariant, maxLines = 1)
                     }
                 }
-                Cover(track.coverUrl,Modifier.size(coverSize)
-                    .clip(RoundedCornerShape(if (state.playlistLayout) 6.dp else 8.dp)))
+                Cover(track.coverUrl, Modifier.size(coverSize))
                 Column(Modifier.weight(1f).padding(start=if (state.playlistLayout) 8.dp else 10.dp,end=2.dp),
                     verticalArrangement=Arrangement.spacedBy(if (state.playlistLayout) 2.dp else 4.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -244,14 +268,20 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                         }
                         Text(track.title, maxLines=if (state.playlistLayout) 1 else 2, overflow=TextOverflow.Ellipsis, modifier=Modifier.weight(1f,fill=false),
                             color=titleColor, style=MaterialTheme.typography.titleSmall)
-                        if (!state.playlistLayout) AnimatedVisibility(track.favorite,
-                            enter = if (reduced) EnterTransition.None else expandHorizontally(BrandedMotion.state(false)) + fadeIn(BrandedMotion.state(false)),
-                            exit = if (reduced) ExitTransition.None else shrinkHorizontally(BrandedMotion.switch(false)) + fadeOut(BrandedMotion.switch(false))) {
-                            AnimatedIcon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
+                        if (!state.playlistLayout) {
+                            var everFavorite by remember(track.id) { mutableStateOf(track.favorite) }
+                            if (track.favorite && !everFavorite) everFavorite = true
+                            if (everFavorite) {
+                                AnimatedVisibility(track.favorite,
+                                    enter = if (reduced) EnterTransition.None else expandHorizontally(BrandedMotion.state(false)) + fadeIn(BrandedMotion.state(false)),
+                                    exit = if (reduced) ExitTransition.None else shrinkHorizontally(BrandedMotion.switch(false)) + fadeOut(BrandedMotion.switch(false))) {
+                                    AnimatedIcon(AppIcons.FavoriteFilled,"В избранном",Modifier.padding(start=6.dp).size(15.dp),tint=Blue)
+                                }
+                            }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (state.explicit) Text("E", Modifier.background(palette.surfaceContainerHigh, RoundedCornerShape(4.dp))
+                        if (state.explicit) Text("E", Modifier.background(palette.surfaceContainerHigh, ExplicitBadgeShape)
                             .padding(horizontal = 4.dp).semantics { contentDescription = "Ненормативная лексика" },
                             color = palette.onSurface, style = MaterialTheme.typography.labelSmall)
                         Text(track.artist, maxLines=if (state.playlistLayout) 1 else 2, overflow=TextOverflow.Ellipsis,
@@ -262,7 +292,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                                 Text(
                                     platform,
                                     Modifier
-                                        .background(palette.surfaceContainerHigh, RoundedCornerShape(5.dp))
+                                        .background(palette.surfaceContainerHigh, PlatformBadgeShape)
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
                                     color = palette.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelSmall,
@@ -273,7 +303,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                     }
                     shownStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant) }
                     if (state.promoted) Text(if (track.durationMs > 0) "Трек · ${clock(track.durationMs)}" else "Трек",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
                     val downloadLabel = when (state.downloadState) {
                         "complete" -> "Скачано"
                         "queued" -> "В очереди"
@@ -288,12 +318,16 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                         "remove_failed" -> "Ошибка удаления"
                         else -> null
                     }
-                    LiquidReveal(downloadLabel != null) {
-                        Text(
-                            downloadLabel.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (state.downloadState in setOf("failed", "remove_failed")) palette.error else palette.onSurfaceVariant,
-                        )
+                    var everHadDownload by remember(track.id) { mutableStateOf(downloadLabel != null) }
+                    if (downloadLabel != null && !everHadDownload) everHadDownload = true
+                    if (everHadDownload) {
+                        LiquidReveal(downloadLabel != null) {
+                            Text(
+                                downloadLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.downloadState in ErrorDownloadStates) palette.error else palette.onSurfaceVariant,
+                            )
+                        }
                     }
                     if (availabilityCaption != null) {
                         Text(
@@ -349,7 +383,7 @@ fun TrackRowContent(state:TrackRowUiState,actions:TrackRowActions,
                     }
                     if (downloaded) LiquidMenuAction("Скачано на устройство", {}, AppIcons.Check, enabled = false)
                     download?.let { LiquidMenuAction("Скачать для офлайн", { it();menu=false }, AppIcons.Download) }
-                    if (state.downloadState !in setOf("removing", "remove_failed")) actions.downloadFile?.let {
+                    if (state.downloadState !in RemovingDownloadStates) actions.downloadFile?.let {
                         LiquidMenuAction("Сохранить аудиофайл (M4A)", { menu=false;it() }, AppIcons.Export)
                     }
                     if (actions.delete != null) {

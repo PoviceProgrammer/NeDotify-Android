@@ -62,7 +62,7 @@ internal fun AnimatedIcon(
     mirror: Boolean = false,
     animateOnTap: Boolean = false,
 ) {
-    if (LocalReduceMotion.current || !enabled) {
+    if (LocalReduceMotion.current || !enabled || (selected == null && stateKey == null && !animateOnTap)) {
         Icon(painter, contentDescription, modifier, tint)
         return
     }

@@ -84,6 +84,24 @@ private class LimitedResponseBody(private val delegate: ResponseBody, private va
     }
 }
 
+private val ARTWORK_FILE_NAME = Regex("[0-9a-f]{64}\\.img")
+
+@Volatile
+private var cachedArtworkDirKey: String? = null
+
+@Volatile
+private var cachedArtworkDirCanonical: java.io.File? = null
+
+private fun canonicalArtworkDir(filesDir: java.io.File): java.io.File {
+    val key = filesDir.path
+    val cached = cachedArtworkDirCanonical
+    if (cached != null && cachedArtworkDirKey == key) return cached
+    return java.io.File(filesDir, "artwork").canonicalFile.also {
+        cachedArtworkDirKey = key
+        cachedArtworkDirCanonical = it
+    }
+}
+
 /** Only network artwork and Android media/document URIs may reach the image loader. */
 internal fun artworkModel(
     value: String,
@@ -97,10 +115,21 @@ internal fun artworkModel(
         "https" -> value.takeIf { (!offline || allowCachedNetwork) && !uri.host.isNullOrBlank() && uri.userInfo == null }
         "content" -> value.takeIf { !uri.authority.isNullOrBlank() }
         "file" -> runCatching {
-            val directory = java.io.File(filesDir ?: return null, "artwork").canonicalFile
+            val directory = canonicalArtworkDir(filesDir ?: return null)
             if (!uri.authority.isNullOrBlank() || uri.query != null || uri.fragment != null) return null
+            val rawPath = uri.path ?: return null
+            if (!rawPath.contains("..")) {
+                val sep = rawPath.lastIndexOf('/')
+                if (sep > 0) {
+                    val parentPath = rawPath.substring(0, sep)
+                    val fileName = rawPath.substring(sep + 1)
+                    if (parentPath == directory.path && ARTWORK_FILE_NAME.matches(fileName)) {
+                        return@runCatching value
+                    }
+                }
+            }
             val file = java.io.File(uri).canonicalFile
-            value.takeIf { file.parentFile == directory && file.name.matches(Regex("[0-9a-f]{64}\\.img")) }
+            value.takeIf { file.parentFile == directory && ARTWORK_FILE_NAME.matches(file.name) }
         }.getOrNull()
         else -> null
     }

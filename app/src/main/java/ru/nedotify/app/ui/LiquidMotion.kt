@@ -353,6 +353,9 @@ private object WindowMenuPosition : PopupPositionProvider {
 
 @Composable
 internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Composable ColumnScope.()->Unit) {
+    var mounted by remember { mutableStateOf(expanded) }
+    if (expanded && !mounted) mounted = true
+    if (!expanded && !mounted) return
     val animated = LocalUiStyle.current == UiStyle.Branded && !LocalReduceMotion.current
     var closing by remember { mutableStateOf(false) }
     var lastExpanded by remember { mutableStateOf(expanded) }
@@ -363,8 +366,9 @@ internal fun LiquidMenu(expanded:Boolean,onDismissRequest:()->Unit,content:@Comp
     val state = remember(animated) { MutableTransitionState(!animated && expanded) }
     state.targetState = expanded && !closing
     LaunchedEffect(expanded, closing, state.isIdle, state.currentState) {
-        if (!expanded && closing && state.isIdle && !state.currentState) {
+        if (!expanded && state.isIdle && !state.currentState) {
             closing = false
+            mounted = false
         }
     }
     fun close(action: () -> Unit) {

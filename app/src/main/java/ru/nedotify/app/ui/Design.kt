@@ -322,24 +322,47 @@ fun NightSky(modifier:Modifier=Modifier,dark:Boolean=true,decorated:Boolean=true
     }
 }
 
+internal val TransparentPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent)
+private val DefaultCoverShape = RoundedCornerShape(DesignTokens.Radius.small.dp)
+
 @Composable
 fun Cover(url:String,modifier:Modifier=Modifier,description:String?=null,placeholder:ImageVector=AppIcons.Music,
-    cachedOnly:Boolean=false) {
-    Box(modifier.semantics {description?.let {contentDescription=it}}.clip(RoundedCornerShape(DesignTokens.Radius.small.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),contentAlignment=Alignment.Center) {
-        Icon(placeholder, null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        val context=LocalContext.current
-        val model=rememberArtworkModel(url,offline=cachedOnly || LocalOffline.current,allowCachedNetwork=cachedOnly)
-            ?.takeUnless { cachedOnly && it.startsWith("content:", ignoreCase = true) }
-        val reduced = LocalReduceMotion.current
-        val request = remember(model, context, reduced, cachedOnly) {
-            model?.let {
-                ImageRequest.Builder(context).data(it).crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade).apply {
+    cachedOnly:Boolean=false, shape: androidx.compose.ui.graphics.Shape = DefaultCoverShape) {
+    val context=LocalContext.current
+    val model=rememberArtworkModel(url,offline=cachedOnly || LocalOffline.current,allowCachedNetwork=cachedOnly)
+        ?.takeUnless { cachedOnly && it.startsWith("content:", ignoreCase = true) }
+    val reduced = LocalReduceMotion.current
+    val request = remember(model, context, reduced, cachedOnly) {
+        model?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .precision(coil3.size.Precision.INEXACT)
+                .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
+                .apply {
                     if (cachedOnly) networkCachePolicy(coil3.request.CachePolicy.DISABLED)
                 }.build()
-            }
         }
-        if(request!=null)AsyncImage(request,null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
-            error=androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent))
+    }
+    var loaded by remember(model) { mutableStateOf(false) }
+    val semMod = if (description != null) modifier.semantics { contentDescription = description } else modifier
+    Box(
+        semMod.clip(shape).then(if (loaded) Modifier else Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loaded) {
+            Icon(placeholder, null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                error = TransparentPainter,
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+            )
+        }
     }
 }
 @Composable
@@ -357,7 +380,12 @@ fun EmptyState(title:String,text:String,action:String?=null,onAction:()->Unit={}
         if(action!=null)ru.nedotify.app.ui.style.controls.BrandedButton(onAction){Text(action)}
     }
 }
-fun clock(ms:Long):String = "%d:%02d".format(java.util.Locale.ROOT,ms.coerceAtLeast(0)/60_000,ms.coerceAtLeast(0)/1000%60)
+fun clock(ms:Long):String {
+    val totalSec = ms.coerceAtLeast(0L) / 1_000L
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return if (sec < 10L) "$min:0$sec" else "$min:$sec"
+}
 
 internal fun contrastInk(background: Color, preferred: Color): Color {
     val backdrop = background.luminance() + .05f

@@ -17,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -161,26 +163,44 @@ internal fun BrandedIconButton(
     val palette = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val reduced = LocalReduceMotion.current
-    val wash = animateColorAsState(
-        if (pressed) brandedPressTint() else Color.Transparent,
-        BrandedMotion.press(reduced), label = "branded-icon-wash")
-    val tint = animateColorAsState(
-        when {
-            !enabled -> palette.onSurfaceVariant.copy(alpha = .38f)
-            pressed -> palette.onSurface
-            else -> palette.onSurfaceVariant
-        },
-        BrandedMotion.press(reduced), label = "branded-icon-tint")
+    var everPressed by remember { mutableStateOf(false) }
+    if (pressed && !everPressed) everPressed = true
+    val restingTint = if (!enabled) palette.onSurfaceVariant.copy(alpha = .38f) else palette.onSurfaceVariant
+    val wash: State<Color>?
+    val tint: State<Color>?
+    if (everPressed) {
+        val reduced = LocalReduceMotion.current
+        wash = animateColorAsState(
+            if (pressed) brandedPressTint() else Color.Transparent,
+            BrandedMotion.press(reduced), label = "branded-icon-wash")
+        tint = animateColorAsState(
+            when {
+                !enabled -> palette.onSurfaceVariant.copy(alpha = .38f)
+                pressed -> palette.onSurface
+                else -> palette.onSurfaceVariant
+            },
+            BrandedMotion.press(reduced), label = "branded-icon-tint")
+    } else {
+        wash = null
+        tint = null
+    }
     val visual = DesignTokens.Radius.small.dp
     Box(
         modifier.size(DesignTokens.Layout.touchTarget.dp)
             .semantics { contentDescription?.let { this.contentDescription = it } }
             .clickable(interaction, rememberBrandedIndication(), enabled = enabled, role = Role.Button, onClick = onClick)
-            .drawBehind { drawRoundRect(wash.value, cornerRadius = CornerRadius(visual.toPx())) },
+            .then(
+                if (wash != null) {
+                    Modifier.drawBehind {
+                        val c = wash.value
+                        if (c.alpha > 0f) drawRoundRect(c, cornerRadius = CornerRadius(visual.toPx()))
+                    }
+                } else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedContentColor(tint, content)
+        if (tint != null) AnimatedContentColor(tint, content)
+        else CompositionLocalProvider(LocalContentColor provides restingTint, content = content)
     }
 }
 

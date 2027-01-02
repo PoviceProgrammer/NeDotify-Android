@@ -218,7 +218,7 @@ internal fun BrandedPlaylistPage(
             state = listState,
             contentPadding = PaddingValues(bottom = 20.dp + bottom),
         ) {
-            item(key = "hero") {
+            item(key = "hero", contentType = "hero") {
                 Box(Modifier.fillMaxWidth()
                     .heightIn(min = statusTop + PlaylistHeroBodyMinHeight)
                     .onGloballyPositioned { positioned ->
@@ -234,8 +234,8 @@ internal fun BrandedPlaylistPage(
                     )
                 }
             }
-            item(key = "actions") { PlaylistActions(state, actions, collection, playEnabled) }
-            item(key = "tools") {
+            item(key = "actions", contentType = "actions") { PlaylistActions(state, actions, collection, playEnabled) }
+            item(key = "tools", contentType = "tools") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -271,7 +271,7 @@ internal fun BrandedPlaylistPage(
                     }
                 }
             }
-            items(entries, key = { it.value.id }) { (index, track) ->
+            items(entries, key = { it.value.id }, contentType = { "track" }) { (index, track) ->
                 Box(liquidItemMotion().fillMaxWidth().padding(horizontal = 16.dp)) {
                     if (trackRow != null) trackRow(track, index)
                     else LiquidTrackListRow(track, state.currentTrackId == track.id, index + 1, { actions.playTrack(track) },

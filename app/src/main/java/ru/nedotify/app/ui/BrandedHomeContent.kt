@@ -149,7 +149,7 @@ internal fun BrandedHomeContent(
             ),
         ) {
             // Sections 2 & 3: My Wave centerpiece + 6-mode chip bar.
-            item(key = "my-wave") {
+            item(key = "my-wave", contentType = "my-wave") {
                 MyWaveHero(
                     state = state,
                     actions = actions,
@@ -159,7 +159,7 @@ internal fun BrandedHomeContent(
             }
 
             // Section 4: 2x2 Quick Access Grid (Likes, Recent, My Mix, Playlists).
-            item(key = "quick-access") {
+            item(key = "quick-access", contentType = "quick-access") {
                 HomeQuickAccessGrid(
                     state = state,
                     actions = actions,
@@ -189,7 +189,7 @@ internal fun BrandedHomeContent(
 
                 // Section 5: "Для тебя" (personalized mixes, favorite artists, taste picks).
                 if (hasForYou || state.recommendationLoading || state.backgroundRefreshing || state.recommendationError != null) {
-                    item(key = "discovery-title") {
+                    item(key = "discovery-title", contentType = "section-header") {
                         Box(liquidItemMotion()) {
                             HomeForYouHeader(
                                 title = forYouTitle,
@@ -200,7 +200,7 @@ internal fun BrandedHomeContent(
                         }
                     }
                     if (hasForYou) {
-                        item(key = "discovery-mixes") {
+                        item(key = "discovery-mixes", contentType = "for-you-row") {
                             HomeForYouRow(
                                 state = state,
                                 actions = actions,
@@ -229,7 +229,7 @@ internal fun BrandedHomeContent(
 
                 // Section 6: "Открытия" (new artists & unheard tracks close to taste).
                 if (state.discoveries.isNotEmpty()) {
-                    item(key = "home-discoveries") {
+                    item(key = "home-discoveries", contentType = "discoveries") {
                         Column(liquidItemMotion()) {
                             Spacer(Modifier.height(6.dp))
                             HomeDiscoveriesSection(
@@ -243,7 +243,7 @@ internal fun BrandedHomeContent(
 
                 // Section 7: "Новые релизы" (actual releases with real dates).
                 if (state.newReleases.isNotEmpty()) {
-                    item(key = "home-new-releases") {
+                    item(key = "home-new-releases", contentType = "new-releases") {
                         Column(liquidItemMotion()) {
                             Spacer(Modifier.height(6.dp))
                             HomeNewReleasesSection(
@@ -265,7 +265,7 @@ internal fun BrandedHomeContent(
 
                 // Section 8: "Плейлисты" (moved below recommendations, lighter framing).
                 if (playlists.isNotEmpty()) {
-                    item(key = "home-playlists-section") {
+                    item(key = "home-playlists-section", contentType = "playlists") {
                         Column(liquidItemMotion()) {
                             Spacer(Modifier.height(6.dp))
                             HomePlaylistsSection(
@@ -279,7 +279,7 @@ internal fun BrandedHomeContent(
 
                 // Section 9: "Треки" (moved below playlists, lighter pager card).
                 if (recent.isNotEmpty()) {
-                    item(key = "home-recent-tracks") {
+                    item(key = "home-recent-tracks", contentType = "recent-tracks") {
                         HomeTracksCard(
                             tracks = recent,
                             trackRow = trackRow,

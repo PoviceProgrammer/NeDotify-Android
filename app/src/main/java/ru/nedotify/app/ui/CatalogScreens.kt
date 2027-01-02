@@ -143,18 +143,20 @@ internal fun AlbumScreen(
     val playableTracks = remember(page, downloadStates, availabilityStates, offline) {
         page?.tracks.orEmpty().filter { effectiveFor(it).isPlayable }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item(key = "search") { CatalogSearchLink(onSearch) }
-        if (page == null) item(key = "loading") { LiquidListItem { CatalogStatus(load, "Не удалось открыть альбом") } }
-        else {
-            item(key = "album") {
-                LiquidListItem {
-                    AlbumHeader(page, playableTracks, summary, offline, playback, downloads, downloadStates, onArtist)
+    WithTrackRowSources(library, downloads, playback) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp + chromeBottomPadding()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = "search", contentType = "search-link") { CatalogSearchLink(onSearch) }
+            if (page == null) item(key = "loading", contentType = "status") { LiquidListItem { CatalogStatus(load, "Не удалось открыть альбом") } }
+            else {
+                item(key = "album", contentType = "album-header") {
+                    LiquidListItem {
+                        AlbumHeader(page, playableTracks, summary, offline, playback, downloads, downloadStates, onArtist)
+                    }
                 }
+                item(key = "heading", contentType = "heading") { LiquidListItem { LiquidSectionHeading("Треки") } }
+                catalogTrackRows(page.tracks, playableTracks, page.trackAvailability, library, downloads, playback)
             }
-            item(key = "heading") { LiquidListItem { LiquidSectionHeading("Треки") } }
-            catalogTrackRows(page.tracks, playableTracks, page.trackAvailability, library, downloads, playback)
         }
     }
 }
@@ -281,8 +283,8 @@ private fun LazyListScope.catalogTrackRows(
     playback: PlaybackConnection,
     visible: List<Track> = tracks,
 ) {
-    if (tracks.isEmpty()) item(key = "no-tracks") { EmptyState("Треки недоступны", "В источнике нет записей для воспроизведения.") }
-    itemsIndexed(visible, key = { _, track -> "track:${track.id}" }) { index, track ->
+    if (tracks.isEmpty()) item(key = "no-tracks", contentType = "empty") { EmptyState("Треки недоступны", "В источнике нет записей для воспроизведения.") }
+    itemsIndexed(visible, key = { _, track -> "track:${track.id}" }, contentType = { _, _ -> "track" }) { index, track ->
         LiquidListItem {
             LibraryTrackRow(
                 track, library, downloads, playback, queue,

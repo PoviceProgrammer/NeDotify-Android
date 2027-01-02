@@ -293,7 +293,7 @@ private fun BrandedLibraryOverview(
             contentPadding = PaddingValues(start = gutter, end = gutter, top = 6.dp, bottom = 28.dp + chromeBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "library-search-bar") {
+            item(key = "library-search-bar", contentType = "search-bar") {
                 BrandedReveal(searchOpen) {
                     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                         BrandedField(
@@ -328,7 +328,7 @@ private fun BrandedLibraryOverview(
                         Text("Плейлисты", liquidItemMotion().padding(top = 4.dp), style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
                     }
-                    items(matchingPlaylists, key = { "search-playlist:${it.id}" }) { playlist ->
+                    items(matchingPlaylists, key = { "search-playlist:${it.id}" }, contentType = { "playlist-card" }) { playlist ->
                         Box(liquidItemMotion()) {
                             BrandedPlaylistCard(
                                 playlist = playlist,
@@ -347,7 +347,7 @@ private fun BrandedLibraryOverview(
                         Text("Умные плейлисты", liquidItemMotion().padding(top = 6.dp), style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
                     }
-                    items(matchingSmart, key = { "search-smart:${it.id}" }) { smart ->
+                    items(matchingSmart, key = { "search-smart:${it.id}" }, contentType = { "smart-row" }) { smart ->
                         Box(liquidItemMotion()) {
                             BrandedSearchSmartRow(smart.name) { onOpenSmartPlaylist(smart.id) }
                         }
@@ -362,7 +362,7 @@ private fun BrandedLibraryOverview(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    items(shownTracks, key = { "search-track:${it.id}" }) { track ->
+                    items(shownTracks, key = { "search-track:${it.id}" }, contentType = { "track-row" }) { track ->
                         Box(liquidItemMotion()) {
                             if (trackRow != null) trackRow(track, matchingTracks)
                             else LiquidTrackListRow(track, onPlay = { onPlayTrack?.invoke(track, matchingTracks) }, onMore = null, cover = cover)
@@ -416,7 +416,7 @@ private fun BrandedLibraryOverview(
                         }
                     }
                 }
-                items(playlists.take(5), key = { "preview:${it.id}" }) { playlist ->
+                items(playlists.take(5), key = { "preview:${it.id}" }, contentType = { "playlist-card" }) { playlist ->
                     Box(liquidItemMotion()) {
                         BrandedPlaylistCard(
                             playlist = playlist,

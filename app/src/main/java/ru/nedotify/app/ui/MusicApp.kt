@@ -440,32 +440,34 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                                                     val searchSmart = if (librarySearchOpen) {
                                                         library.discovery.smartPlaylists.collectAsStateWithLifecycle().value
                                                     } else emptyList()
-                                                    LibraryOverview(
-                                                        onSection = openLibrary,
-                                                        playlists = cards,
-                                                        onOpenPlaylist = openPlaylist,
-                                                        onCreate = { newPlaylist = true },
-                                                        header = { LibrarySetupProgress(transfers, connections) },
-                                                        onImportPlaylists = openLinkImport,
-                                                        onPlayPlaylist = library::playPlaylist,
-                                                        onRenamePlaylist = library::renamePlaylist,
-                                                        onDeletePlaylist = library::deletePlaylist,
-                                                        searchOpen = librarySearchOpen,
-                                                        focusSearch = destination == navigation.current,
-                                                        searchQuery = librarySearchQuery,
-                                                        onSearchQueryChange = { librarySearchQuery = it.take(120) },
-                                                        onCloseSearch = {
-                                                            librarySearchOpen = false
-                                                            librarySearchQuery = ""
-                                                        },
-                                                        libraryTracks = searchTracks,
-                                                        smartPlaylists = searchSmart,
-                                                        onOpenSmartPlaylist = openSmartPlaylist,
-                                                        onPlayTrack = playback::play,
-                                                        trackRow = { track, queue ->
-                                                            LibraryTrackRow(track, library, downloads, playback, queue, allowDelete = true)
-                                                        },
-                                                    )
+                                                    WithTrackRowSources(library, downloads, playback) {
+                                                        LibraryOverview(
+                                                            onSection = openLibrary,
+                                                            playlists = cards,
+                                                            onOpenPlaylist = openPlaylist,
+                                                            onCreate = { newPlaylist = true },
+                                                            header = { LibrarySetupProgress(transfers, connections) },
+                                                            onImportPlaylists = openLinkImport,
+                                                            onPlayPlaylist = library::playPlaylist,
+                                                            onRenamePlaylist = library::renamePlaylist,
+                                                            onDeletePlaylist = library::deletePlaylist,
+                                                            searchOpen = librarySearchOpen,
+                                                            focusSearch = destination == navigation.current,
+                                                            searchQuery = librarySearchQuery,
+                                                            onSearchQueryChange = { librarySearchQuery = it.take(120) },
+                                                            onCloseSearch = {
+                                                                librarySearchOpen = false
+                                                                librarySearchQuery = ""
+                                                            },
+                                                            libraryTracks = searchTracks,
+                                                            smartPlaylists = searchSmart,
+                                                            onOpenSmartPlaylist = openSmartPlaylist,
+                                                            onPlayTrack = playback::play,
+                                                            trackRow = { track, queue ->
+                                                                LibraryTrackRow(track, library, downloads, playback, queue, allowDelete = true)
+                                                            },
+                                                        )
+                                                    }
                                                 } else LibraryScreen(library,downloads,playback,onImport,{newPlaylist=true},openPlaylist,onFilter=openLibrary,onBack=::goBack,destination=destination,
                                                     onOpenSmartPlaylist = openSmartPlaylist,
                                                     destinationActive = destination == navigation.current,

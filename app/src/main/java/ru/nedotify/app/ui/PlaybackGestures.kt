@@ -26,7 +26,9 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,10 +58,12 @@ internal fun LibraryTrackSwipe(
     content: @Composable () -> Unit,
 ) {
     if (enabled && LocalLibraryGestureSurface.current) {
-        val actions = buildMap {
-            playNext?.let { put(GestureAction.PLAY_NEXT, it) }
-            enqueue?.let { put(GestureAction.ENQUEUE, it) }
-            favorite?.let { put(GestureAction.FAVORITE, it) }
+        val actions = remember(playNext, enqueue, favorite) {
+            buildMap {
+                playNext?.let { put(GestureAction.PLAY_NEXT, it) }
+                enqueue?.let { put(GestureAction.ENQUEUE, it) }
+                favorite?.let { put(GestureAction.FAVORITE, it) }
+            }
         }
         GestureSwipeRow(trackId, GestureSlot.LIBRARY_LEFT, GestureSlot.LIBRARY_RIGHT, actions, content)
     } else {
@@ -82,7 +86,7 @@ internal fun playerGestureActions(
 
 internal class GestureWindow(private val left: Int, private val right: Int, private val width: () -> Int) {
     private var coordinates: LayoutCoordinates? = null
-    val placement = Modifier.onGloballyPositioned { coordinates = it }
+    val placement = Modifier.onPlaced { coordinates = it }
 
     fun accepts(position: Offset): Boolean {
         val layout = coordinates?.takeIf { it.isAttached } ?: return false
@@ -246,9 +250,49 @@ internal fun GestureSwipeRow(
     val density = LocalDensity.current
     val minIconPx = with(density) { 28.dp.toPx() }
     val halfIconPx = with(density) { 11.dp.toPx() }
-    val isLeft by remember(swipe.offset) { derivedStateOf { swipe.offset.value < 0f } }
-    val showIcon by remember(swipe.offset, minIconPx) { derivedStateOf { abs(swipe.offset.value) >= minIconPx } }
     val isSwiping by remember(swipe.offset) { derivedStateOf { swipe.offset.value != 0f } }
+    val palette = MaterialTheme.colorScheme
+    val reducedHighlight = if (reduced && armed) {
+        Modifier.border(1.5.dp, palette.primary, SwipeRowClipShape)
+    } else Modifier
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(if (isSwiping) Modifier.clip(SwipeRowClipShape) else Modifier)
+            .then(reducedHighlight)
+            .then(swipe.modifier),
+    ) {
+        if (isSwiping) {
+            GestureSwipeRevealLayer(
+                offset = swipe.offset,
+                armed = armed,
+                left = left,
+                right = right,
+                reduced = reduced,
+                minIconPx = minIconPx,
+                halfIconPx = halfIconPx,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        Box(Modifier.offset { IntOffset(swipe.offset.value.roundToInt(), 0) }) { content() }
+    }
+}
+
+private val SwipeRowClipShape = RoundedCornerShape(12.dp)
+
+@Composable
+private fun GestureSwipeRevealLayer(
+    offset: State<Float>,
+    armed: Boolean,
+    left: GestureAction,
+    right: GestureAction,
+    reduced: Boolean,
+    minIconPx: Float,
+    halfIconPx: Float,
+    modifier: Modifier = Modifier,
+) {
+    val isLeft by remember(offset) { derivedStateOf { offset.value < 0f } }
+    val showIcon by remember(offset, minIconPx) { derivedStateOf { abs(offset.value) >= minIconPx } }
     val palette = MaterialTheme.colorScheme
     val assigned = if (isLeft) left else right
     val removable = assigned == GestureAction.REMOVE
@@ -273,25 +317,15 @@ internal fun GestureSwipeRow(
         animationSpec = colorSpec,
         label = "gesture-swipe-tint",
     )
-    val reducedHighlight = if (reduced && armed) {
-        Modifier.border(1.5.dp, palette.primary, RoundedCornerShape(12.dp))
-    } else Modifier
     Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .then(reducedHighlight)
-            .drawBehind {
-                if (isSwiping) {
-                    val o = swipe.offset.value
-                    if (o > 0f) {
-                        drawRect(revealBg.value, size = Size(o, size.height))
-                    } else if (o < 0f) {
-                        drawRect(revealBg.value, topLeft = Offset(size.width + o, 0f), size = Size(-o, size.height))
-                    }
-                }
+        modifier.drawBehind {
+            val o = offset.value
+            if (o > 0f) {
+                drawRect(revealBg.value, size = Size(o, size.height))
+            } else if (o < 0f) {
+                drawRect(revealBg.value, topLeft = Offset(size.width + o, 0f), size = Size(-o, size.height))
             }
-            .then(swipe.modifier),
+        },
     ) {
         if (showIcon) {
             SwipeRevealIcon(
@@ -300,13 +334,12 @@ internal fun GestureSwipeRow(
                 modifier = Modifier
                     .align(if (isLeft) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
                     .graphicsLayer {
-                        val o = swipe.offset.value
+                        val o = offset.value
                         translationX = if (o < 0f) o / 2f + halfIconPx else o / 2f - halfIconPx
                     }
                     .size(22.dp),
             )
         }
-        Box(Modifier.graphicsLayer { translationX = swipe.offset.value }) { content() }
     }
 }
 

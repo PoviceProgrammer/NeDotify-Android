@@ -344,45 +344,54 @@ internal fun LyricsContent(
                             val showTranslation = current?.translationEnabled == true && current.translatedLines.isNotEmpty()
                             val translatedLines = if (showTranslation) current?.translatedLines.orEmpty() else emptyList()
                             val transStyle = sonethLyricsStyle(fontSize * .68f, lineHeight * .70f, synced = false)
-                            Column(
+                            LazyColumn(
                                 Modifier
                                     .fillMaxSize()
-                                    .lyricsEdgeFade()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(top = 24.dp + topChromeInset, bottom = 24.dp + bottomChromeInset),
+                                    .lyricsEdgeFade(),
+                                contentPadding = PaddingValues(top = 24.dp + topChromeInset, bottom = 24.dp + bottomChromeInset),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Column(Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        "Текст без синхронизации",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    LyricsTranslationStatusBanner(
-                                        current,
-                                        Modifier.padding(top = 8.dp),
-                                        onDismiss = onDismissTranslationStatus,
-                                    )
+                                item(key = "plain-header", contentType = "header") {
                                     Column(
-                                        Modifier.fillMaxWidth().padding(top = 16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(if (showTranslation) 10.dp else 4.dp),
+                                        Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 16.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        plainLines.forEachIndexed { idx, orig ->
-                                            if (orig.isBlank()) {
-                                                Spacer(Modifier.height(10.dp))
-                                            } else {
-                                                val tr = translatedLines.getOrNull(idx).orEmpty().trim()
-                                                val showTr = showTranslation && tr.isNotEmpty() && !tr.equals(orig.trim(), ignoreCase = true)
-                                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    Text(
-                                                        orig,
-                                                        style = sonethLyricsStyle(fontSize, lineHeight, synced = false),
-                                                        color = LyricsInk,
-                                                        textAlign = TextAlign.Center,
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                    )
+                                        Text(
+                                            "Текст без синхронизации",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        LyricsTranslationStatusBanner(
+                                            current,
+                                            Modifier.padding(top = 8.dp),
+                                            onDismiss = onDismissTranslationStatus,
+                                        )
+                                    }
+                                }
+                                val plainGap = if (showTranslation) 10.dp else 4.dp
+                                itemsIndexed(
+                                    plainLines,
+                                    key = { idx, _ -> "plain-$idx" },
+                                    contentType = { _, orig -> if (orig.isBlank()) "blank" else "line" },
+                                ) { idx, orig ->
+                                    Box(
+                                        Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp, vertical = plainGap / 2),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (orig.isBlank()) {
+                                            Spacer(Modifier.height(10.dp))
+                                        } else {
+                                            val tr = translatedLines.getOrNull(idx).orEmpty().trim()
+                                            val showTr = showTranslation && tr.isNotEmpty() && !tr.equals(orig.trim(), ignoreCase = true)
+                                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    orig,
+                                                    style = sonethLyricsStyle(fontSize, lineHeight, synced = false),
+                                                    color = LyricsInk,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                if (showTranslation || showTr) {
                                                     AnimatedVisibility(
                                                         visible = showTr,
                                                         enter = if (reducedMotion) EnterTransition.None else expandVertically(tween(200, easing = LyricsEase)) + fadeIn(tween(200, easing = LyricsEase)),
@@ -400,8 +409,15 @@ internal fun LyricsContent(
                                             }
                                         }
                                     }
-                                    current?.source?.takeIf { it.isNotBlank() }?.let { src ->
-                                        LyricsSourceFooter(src, current.isManual, Modifier.padding(top = 32.dp, bottom = 12.dp))
+                                }
+                                current?.source?.takeIf { it.isNotBlank() }?.let { src ->
+                                    item(key = "plain-footer", contentType = "footer") {
+                                        Box(
+                                            Modifier.widthIn(max = LyricsMeasure).fillMaxWidth().padding(horizontal = 24.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            LyricsSourceFooter(src, current.isManual, Modifier.padding(top = 32.dp, bottom = 12.dp))
+                                        }
                                     }
                                 }
                             }

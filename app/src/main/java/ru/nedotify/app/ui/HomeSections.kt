@@ -1056,25 +1056,30 @@ private fun EditorialRectangularArtwork(
         )
     }
 
+    val context = LocalContext.current
+    val model = rememberArtworkModel(url, offline = LocalOffline.current)
+    val reduced = LocalReduceMotion.current
+    val request = remember(model, context, reduced) {
+        model?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .precision(coil3.size.Precision.INEXACT)
+                .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
+                .build()
+        }
+    }
+    var loaded by remember(model) { mutableStateOf(false) }
+
     Box(
         modifier
             .aspectRatio(aspectRatio)
             .clip(shape)
-            .background(fallbackBrush)
+            .then(if (loaded) Modifier else Modifier.background(fallbackBrush))
             .border(1.dp, contour, shape),
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AnimatedIcon(fallbackIcon, null, Modifier.size(30.dp), tint = colors.onSurfaceVariant.copy(alpha = 0.72f))
-        }
-        val context = LocalContext.current
-        val model = rememberArtworkModel(url, offline = LocalOffline.current)
-        val reduced = LocalReduceMotion.current
-        val request = remember(model, context, reduced) {
-            model?.let {
-                ImageRequest.Builder(context)
-                    .data(it)
-                    .crossfade(if (reduced) 0 else BrandedMotion.CoverCrossfade)
-                    .build()
+        if (!loaded) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AnimatedIcon(fallbackIcon, null, Modifier.size(30.dp), tint = colors.onSurfaceVariant.copy(alpha = 0.72f))
             }
         }
         if (request != null) {
@@ -1083,7 +1088,9 @@ private fun EditorialRectangularArtwork(
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                error = androidx.compose.ui.graphics.painter.ColorPainter(Color.Transparent),
+                error = TransparentPainter,
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
             )
         }
         // Subtle lower scrim so badges/play cues remain crisp on bright covers.
