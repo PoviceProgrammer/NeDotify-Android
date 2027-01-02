@@ -48,7 +48,10 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     private var catalogGeneration=0L
     private var catalogPlayback=false
     init {
-        task {repository.providers.initialize()}
+        task {
+            app.awaitUiBootstrap()
+            repository.providers.initialize()
+        }
         viewModelScope.launch {catalogImports.state.collect {state->
             applyCatalogImportState(state)
             state.message?.let {message.value=it;catalogImports.clearMessage(it)}
@@ -74,13 +77,9 @@ class ConnectionsViewModel(application:Application,savedState:SavedStateHandle):
     private var playlistLinkCheckGeneration = 0L
     internal val transferPlaylists = repository.dao.playlists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    private val completedDownloadIds: StateFlow<Set<String>> = repository.dao.downloads()
-        .map { rows ->
-            rows.mapNotNullTo(HashSet()) { row ->
-                row.download.trackId.takeIf { row.download.state == "complete" }
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    private val completedDownloadIds: StateFlow<Set<String>> = repository.dao.observeCompletedOfflineAssets()
+        .map { rows -> rows.mapTo(HashSet(rows.size)) { it.trackId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     private val _transferOptions = MutableStateFlow(PlaylistTransferOptions(
         target = PlaylistTransferTarget.entries.firstOrNull { it.name == savedState.get<String>("transfer_target") }
             ?: PlaylistTransferTarget.NewPlaylist,

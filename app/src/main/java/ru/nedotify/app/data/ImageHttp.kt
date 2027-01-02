@@ -2,6 +2,8 @@ package ru.nedotify.app.data
 
 import android.content.Context
 import coil3.ImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import okhttp3.Interceptor
 import okhttp3.MediaType
@@ -11,6 +13,7 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.BufferedSource
 import okio.ForwardingSource
+import okio.Path.Companion.toOkioPath
 import okio.buffer
 import java.io.IOException
 import java.net.URI
@@ -33,7 +36,7 @@ object ImageHttp {
     const val CALL_TIMEOUT_SECONDS = 30L
 
     /** The client: explicit timeouts and a hard cap on the response size. */
-    fun client(): OkHttpClient = OkHttpClient.Builder()
+    fun client(baseClient: OkHttpClient? = null): OkHttpClient = (baseClient?.newBuilder()?.cache(null) ?: OkHttpClient.Builder())
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -41,8 +44,19 @@ object ImageHttp {
         .build()
 
     /** The image loader the app installs. */
-    fun loader(context: Context): ImageLoader = ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(client())) }
+    fun loader(context: Context, baseClient: OkHttpClient? = null): ImageLoader = ImageLoader.Builder(context)
+        .components { add(OkHttpNetworkFetcherFactory(client(baseClient))) }
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizePercent(context, 0.15)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(java.io.File(context.cacheDir, "image_cache").toOkioPath())
+                .maxSizeBytes(100L * 1024 * 1024)
+                .build()
+        }
         .build()
 }
 

@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import ru.nedotify.app.data.*
 import ru.nedotify.app.ui.*
 import java.time.YearMonth
@@ -34,6 +36,7 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     private val _artistAvatars = MutableStateFlow<Map<String, ResolvedArtistAvatar>>(emptyMap())
     val artistAvatars: StateFlow<Map<String, ResolvedArtistAvatar>> = _artistAvatars.asStateFlow()
     private val inFlightAvatars = mutableSetOf<String>()
+    private val avatarSemaphore = Semaphore(3)
 
     val dislikedTracks: StateFlow<List<DislikedTrackRow>> = repository.dao.observeDislikedTracks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -180,25 +183,35 @@ class ProfileViewModel(application:Application,savedState:SavedStateHandle):Feat
     }
 
     private fun warmArtistAvatars(artists: List<YourSoundArtist>, forceRefresh: Boolean) {
-        val seed = mutableMapOf<String, ResolvedArtistAvatar>()
-        val missing = mutableListOf<YourSoundArtist>()
-        for (artist in artists) {
-            val cached = if (forceRefresh) null else repository.musicCatalog.cachedArtistAvatar(artist.name)
-            if (cached != null) {
-                seed[artist.artistKey] = cached
-            } else if (forceRefresh || (artist.artistKey !in _artistAvatars.value && artist.artistKey !in inFlightAvatars)) {
-                missing += artist
+        viewModelScope.launch {
+            val (seed, missing) = withContext(Dispatchers.IO) {
+                val seedMap = mutableMapOf<String, ResolvedArtistAvatar>()
+                val toFetch = mutableListOf<YourSoundArtist>()
+                for (artist in artists) {
+                    val cached = if (forceRefresh) null else repository.musicCatalog.cachedArtistAvatar(artist.name)
+                    if (cached != null) {
+                        seedMap[artist.artistKey] = cached
+                    } else {
+                        toFetch += artist
+                    }
+                }
+                seedMap to toFetch
             }
-        }
-        if (seed.isNotEmpty()) _artistAvatars.update { seed + it }
-        for (artist in missing) {
-            inFlightAvatars += artist.artistKey
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val resolved = repository.musicCatalog.resolveArtistAvatar(artist.name, forceRefresh = forceRefresh)
-                    _artistAvatars.update { it + (artist.artistKey to resolved) }
-                } finally {
-                    withContext(Dispatchers.Main.immediate) { inFlightAvatars -= artist.artistKey }
+            if (seed.isNotEmpty()) _artistAvatars.update { seed + it }
+            for (artist in missing) {
+                if (!forceRefresh && (artist.artistKey in _artistAvatars.value || artist.artistKey in inFlightAvatars)) {
+                    continue
+                }
+                inFlightAvatars += artist.artistKey
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        avatarSemaphore.withPermit {
+                            val resolved = repository.musicCatalog.resolveArtistAvatar(artist.name, forceRefresh = forceRefresh)
+                            _artistAvatars.update { it + (artist.artistKey to resolved) }
+                        }
+                    } finally {
+                        withContext(Dispatchers.Main.immediate) { inFlightAvatars -= artist.artistKey }
+                    }
                 }
             }
         }

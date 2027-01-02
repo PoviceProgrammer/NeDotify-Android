@@ -1072,19 +1072,14 @@ internal fun isCompletePackageIntactInCache(
                 resolveUrl = resolveUrl,
                 manifestText = manifestBytes.decodeToString(),
             )
-            val allKeys = linkedSetOf(manifestKey)
             for (resource in resources) {
                 val resKey = resolveExistingCacheKey(cache, prefix, resource.url)
                 if (!resourceCompleteOnDisk(cache, resKey, resource.offset, resource.length)) return false
-                allKeys += resKey
             }
-            val diskBytes = totalVerifiedBytesOnDisk(cache, allKeys) ?: return false
-            diskBytes > 0L
+            true
         } else {
             val key = resolveExistingCacheKey(cache, downloadPrefix(record.trackId), record.uri)
-            if (!resourceCompleteOnDisk(cache, key)) return false
-            val diskBytes = totalVerifiedBytesOnDisk(cache, setOf(key)) ?: return false
-            diskBytes > 0L
+            resourceCompleteOnDisk(cache, key)
         }
     } catch (cancelled: CancellationException) {
         throw cancelled

@@ -44,9 +44,26 @@ private val signedPath = Regex("^(/get-mp3/)([^/]+)/(\\d+)(/.*)?$")
 /** The VK CDN signs the *path*: `/s/v1/ac/<rotating-token>/...`. */
 private val vkSignedPath = Regex("^(/s/v\\d+/ac/)([^/]+)(/.*)?$")
 
+private val HEX_CHARS = "0123456789abcdef".toCharArray()
+private val namespaceCache = object : LinkedHashMap<String, String>(256, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 512
+}
+
 /** The namespace of one track: a download package belongs to exactly one track. */
-fun mediaNamespace(trackId: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(trackId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(Locale.ROOT, it) } + "|"
+fun mediaNamespace(trackId: String): String {
+    synchronized(namespaceCache) { namespaceCache[trackId] }?.let { return it }
+    val digest = MessageDigest.getInstance("SHA-256").digest(trackId.toByteArray(Charsets.UTF_8))
+    val chars = CharArray(digest.size * 2 + 1)
+    for (i in digest.indices) {
+        val v = digest[i].toInt() and 0xFF
+        chars[i * 2] = HEX_CHARS[v ushr 4]
+        chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+    }
+    chars[digest.size * 2] = '|'
+    val result = String(chars)
+    synchronized(namespaceCache) { namespaceCache[trackId] = result }
+    return result
+}
 
 private fun matchesAnyRule(host: String, rules: List<String>) = rules.any { rule ->
     if (rule.startsWith("*.")) host.endsWith(rule.substring(1)) else host == rule

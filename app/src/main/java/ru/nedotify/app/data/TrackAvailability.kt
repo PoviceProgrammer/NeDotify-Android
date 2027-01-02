@@ -814,6 +814,26 @@ internal class TrackAvailabilityStore(
         }
     }
 
+    fun trimMemory() {
+        val timestamp = now()
+        memory.update { current ->
+            if (current.isEmpty()) return@update current
+            val fresh = current.filterValues { rec ->
+                rec.isLocal || isAvailabilityRecordFresh(rec, timestamp)
+            }
+            if (fresh.size <= 2_000) fresh
+            else {
+                val locals = fresh.filterValues { it.isLocal }
+                val remotes = fresh.entries
+                    .filterNot { it.value.isLocal }
+                    .sortedByDescending { it.value.checkedAt }
+                    .take((2_000 - locals.size).coerceAtLeast(0))
+                    .associate { it.key to it.value }
+                locals + remotes
+            }
+        }
+    }
+
     fun onNetworkOrAccountChanged() {
         resetGeneration.incrementAndGet()
         val toCancel = mutableListOf<Job>()

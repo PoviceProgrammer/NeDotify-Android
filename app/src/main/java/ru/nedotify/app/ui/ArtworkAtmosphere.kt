@@ -52,6 +52,10 @@ internal object CoverAtmospheres {
     )
     private val cache=object:LruCache<String,CoverAtmosphere>(24){}
     private val softBlurCache = object : LruCache<SoftBlurKey, SoftBlurEntry>(24) {}
+    fun trimMemory() {
+        cache.evictAll()
+        softBlurCache.evictAll()
+    }
     private val loaderScope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val inFlight = ConcurrentHashMap<String, Deferred<CoverAtmosphere?>>()
     fun cached(uri: String, radius: Int = BlurRadius): CoverAtmosphere? = cache.get("$radius:$uri")

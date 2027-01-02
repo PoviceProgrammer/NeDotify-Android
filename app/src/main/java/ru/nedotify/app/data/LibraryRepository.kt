@@ -245,7 +245,8 @@ class LibraryRepository(
     private val streams=StreamCache(
         resolverScope,
         networkIdentity = {
-            activeNetworkFingerprint(context.getSystemService(android.net.ConnectivityManager::class.java))
+            if (networkFingerprintInitialized) lastNetworkFingerprint.get()
+            else activeNetworkFingerprint(context.getSystemService(android.net.ConnectivityManager::class.java))
         },
         onNetworkChanged = { availability.onNetworkOrAccountChanged() },
     ) {key ->
@@ -262,6 +263,10 @@ class LibraryRepository(
             onVerifiedFallback = { candidate -> pending?.fallback = candidate },
         )
     }
+    fun onTrimMemory(level: Int) {
+        availability.trimMemory()
+    }
+
     private fun acquirePendingVerification(track: Track): PendingVerification = synchronized(pendingVerification) {
         val current = pendingVerification[track.id]
         if (current != null) {

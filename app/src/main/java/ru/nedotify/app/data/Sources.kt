@@ -5,7 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -103,8 +105,10 @@ class MusicNetwork(val http:OkHttpClient=OkHttpClient.Builder().connectTimeout(1
     private suspend fun request(request: Request, maxBytes: Int = 4 * 1024 * 1024, client: OkHttpClient = http): String =
         readResponse(request, client) { response ->
             val body = response.body ?: throw SourceFailure("Источник вернул пустой ответ")
-            if (body.contentLength() > maxBytes) throw SourceFailure("Ответ источника слишком большой")
-            val bytes = java.io.ByteArrayOutputStream()
+            val declaredLen = body.contentLength()
+            if (declaredLen > maxBytes) throw SourceFailure("Ответ источника слишком большой")
+            val initialCap = if (declaredLen in 1L..maxBytes.toLong()) declaredLen.toInt() else 8192
+            val bytes = java.io.ByteArrayOutputStream(initialCap)
             body.byteStream().use { input ->
                 val buffer = ByteArray(8192)
                 while (true) {
@@ -791,19 +795,45 @@ class SoundCloudClient(
 
     private suspend fun scrapeId(): String {
         val html = network.get("https://soundcloud.com/")
-        val scripts = soundCloudScriptPattern.findAll(html).map { it.value }.toList().takeLast(10).reversed()
+        val scripts = soundCloudScriptPattern.findAll(html).map { it.value }.toList().takeLast(10).reversed().distinct()
+        if (scripts.isEmpty()) {
+            throw SourceFailure("SoundCloud изменил API. Попробуйте другой источник или локальный файл")
+        }
+        val firstFound = CompletableDeferred<String>()
         var lastFailure: SourceFailure? = null
         var lastIo: IOException? = null
-        for (url in scripts) {
-            try {
-                val match = network.findInStream(url, SOUNDCLOUD_MAX_SCRIPT_BYTES, soundCloudClientIdExtract)
-                if (match != null) return extractSoundCloudClientId(match)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: IOException) {
-                if (failure is SourceFailure) lastFailure = failure else lastIo = failure
+        val failureLock = Any()
+        val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+        coroutineScope {
+            val jobs = scripts.map { url ->
+                async {
+                    semaphore.withPermit {
+                        if (firstFound.isCompleted) return@withPermit
+                        try {
+                            val match = network.findInStream(url, SOUNDCLOUD_MAX_SCRIPT_BYTES, soundCloudClientIdExtract)
+                            if (match != null) {
+                                firstFound.complete(extractSoundCloudClientId(match))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: IOException) {
+                            synchronized(failureLock) {
+                                if (failure is SourceFailure) lastFailure = failure else lastIo = failure
+                            }
+                        }
+                    }
+                }
             }
-        }
+            val winnerJob = launch {
+                jobs.forEach { it.join() }
+                if (!firstFound.isCompleted) firstFound.complete("")
+            }
+            val found = firstFound.await()
+            winnerJob.cancel()
+            jobs.forEach { it.cancel() }
+            if (found.isNotEmpty()) return@coroutineScope found
+            null
+        }?.let { return it }
         lastFailure?.let {
             throw SourceInfrastructureFailure(
                 it.message ?: "SoundCloud изменил API. Попробуйте другой источник или локальный файл",
