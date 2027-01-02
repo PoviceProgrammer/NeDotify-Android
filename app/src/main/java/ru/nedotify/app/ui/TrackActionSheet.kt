@@ -37,9 +37,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.NightsStay
-import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -200,7 +197,7 @@ internal fun TrackActionSheet(
                         actions.onRecheckAvailability?.let {
                             TrackSheetAction("Проверить доступность", AppIcons.Refresh, afterDismiss(it), enabled = enabled)
                         }
-                        TrackSheetAction("Устройства", Icons.Outlined.Tv, afterDismiss {
+                        TrackSheetAction("Устройства", AppIcons.Tv, afterDismiss {
                             val opened = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                                 MediaRouter2.getInstance(context).showSystemOutputSwitcher()
                             if (!opened) {
@@ -211,7 +208,7 @@ internal fun TrackActionSheet(
                                 }
                             }
                         }, enabled = enabled, showChevron = true)
-                        TrackSheetAction("Таймер сна", Icons.Outlined.NightsStay, afterDismiss { timerOpen = true },
+                        TrackSheetAction("Таймер сна", AppIcons.NightsStay, afterDismiss { timerOpen = true },
                             enabled = enabled, showChevron = true)
                         onOpenYouTube?.let {
                             TrackSheetAction("Открыть в YouTube", AppIcons.ExternalLink, afterDismiss(it), enabled = enabled)

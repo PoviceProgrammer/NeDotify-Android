@@ -32,9 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -655,7 +652,7 @@ private fun PlayerHeaderRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (frost == null) {
-            PlayerIconButton(onClose) { AnimatedIcon(Icons.Outlined.KeyboardArrowDown, "Свернуть плеер", Modifier.size(28.dp)) }
+            PlayerIconButton(onClose) { AnimatedIcon(AppIcons.KeyboardArrowDown, "Свернуть плеер", Modifier.size(28.dp)) }
         } else {
             BrandedPlayerIconButton(onClose) { AnimatedIcon(AppIcons.Back, "Свернуть плеер", Modifier.size(24.dp)) }
         }
@@ -1380,7 +1377,7 @@ private fun PlayerDetails(
                 unselectedTint = colors.onSurfaceVariant,
                 selectedTint = colors.primary,
                 unselectedIcon = LiquidIcons.Favorite,
-                selectedIcon = Icons.Filled.Favorite,
+                selectedIcon = AppIcons.MaterialFavoriteFilled,
                 gentle = frost != null,
                 trackKey = now.id,
                 unselectedTintState = frost?.inkState,

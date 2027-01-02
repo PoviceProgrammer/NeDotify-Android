@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -99,7 +97,7 @@ internal fun FullPlayerTransport(
             )
             PlayerActionIcon(
                 "Режим повтора",
-                if (now.repeat == 1) Icons.Rounded.RepeatOne else LiquidIcons.Repeat,
+                if (now.repeat == 1) AppIcons.RepeatOne else LiquidIcons.Repeat,
                 onRepeat,
                 enabled = hasTrack,
                 active = now.repeat != 0,

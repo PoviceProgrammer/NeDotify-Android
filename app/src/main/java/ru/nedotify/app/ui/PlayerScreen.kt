@@ -18,8 +18,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -590,7 +588,7 @@ internal fun PlayerTransport(now:NowPlaying,onShuffle:()->Unit,onPrevious:()->Un
             PlayerActionIcon("Следующий трек", AppIcons.Next, onNext, enabled = now.canSkipNext, width = slotSize, iconSize = 24.dp)
             PlayerActionIcon(
                 "Режим повтора",
-                if (now.repeat == 1) Icons.Rounded.RepeatOne else AppIcons.Repeat,
+                if (now.repeat == 1) AppIcons.RepeatOne else AppIcons.Repeat,
                 onRepeat,
                 enabled = hasTrack,
                 active = now.repeat != 0,

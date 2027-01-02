@@ -15,9 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -135,7 +132,7 @@ private fun GestureChoice(slot: GestureSlot, selected: GestureAction, onSelect: 
             val tap = slot.surface == GestureSurface.ARTWORK
             Box(Modifier.size(28.dp).background(colors.surfaceContainerHigh, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center) {
-                val icon = if (tap) Icons.Outlined.TouchApp else LiquidIcons.ArrowForward
+                val icon = if (tap) AppIcons.TouchApp else LiquidIcons.ArrowForward
                 AnimatedIcon(icon, null, Modifier.size(19.dp).rotate(if (!tap && slot.name.endsWith("LEFT")) 180f else 0f))
             }
             Text(slotLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
@@ -168,7 +165,7 @@ private fun GestureChoice(slot: GestureSlot, selected: GestureAction, onSelect: 
                         )
                     }
                     AnimatedIcon(
-                        Icons.Outlined.KeyboardArrowDown,
+                        AppIcons.KeyboardArrowDown,
                         null,
                         Modifier.size(16.dp).rotate(chevronRotation),
                         tint = chevronTint,

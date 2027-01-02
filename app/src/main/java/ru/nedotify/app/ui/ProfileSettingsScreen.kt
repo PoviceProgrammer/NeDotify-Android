@@ -12,10 +12,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -194,9 +190,9 @@ internal fun ProfileSettingsScreen(
                         ProfileDivider()
                         ProfileRow(
                             title = if (copyingLogs) "Сбор логов…" else "Скопировать логи",
-                            icon = Icons.Outlined.Description,
+                            icon = AppIcons.Description,
                             hint = "Диагностика, последний сбой и журнал процесса",
-                            endIcon = Icons.Outlined.ContentCopy,
+                            endIcon = AppIcons.ContentCopy,
                             modifier = Modifier.testTag("copy-logs-row"),
                             onClick = {
                                 if (!copyingLogs) {
@@ -383,7 +379,7 @@ private fun LyricsLanguagePickerRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AnimatedIcon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                AnimatedIcon(AppIcons.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
             LiquidMenu(expanded, { expanded = false }) {
                 LyricsLanguage.entries.forEach { language ->

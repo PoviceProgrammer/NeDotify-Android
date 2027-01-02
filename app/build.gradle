@@ -12,6 +12,7 @@ android {
         targetSdk = 37
         versionCode = 30202
         versionName = '3.2.1'
+        resourceConfigurations += ['ru', 'en']
         testInstrumentationRunner = providers.gradleProperty('waveDeviceTests').isPresent()
             ? 'ru.nedotify.app.testing.WaveRestartTestRunner'
             : 'ru.nedotify.app.testing.IsolatedAndroidTestRunner'
@@ -52,7 +53,6 @@ dependencies {
     implementation(compose)
     androidTestImplementation(compose)
     implementation(libs.compose.material3)
-    implementation(libs.compose.icons)
     implementation(libs.compose.preview)
     debugImplementation(libs.compose.tooling)
     implementation(libs.activity)

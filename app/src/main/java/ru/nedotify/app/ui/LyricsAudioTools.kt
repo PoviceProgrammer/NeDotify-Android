@@ -28,13 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ShowChart
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.NightsStay
-import androidx.compose.material.icons.outlined.Translate
-import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -223,7 +216,7 @@ internal fun LyricsAudioToolsContent(
                     onChange(selected::reset)
                 }) { Text("Сбросить") }
                 BrandedIconButton({ sleepOpen = true }, contentDescription = "Таймер сна") {
-                    Icon(Icons.Outlined.NightsStay, null, Modifier.size(20.dp))
+                    Icon(AppIcons.NightsStay, null, Modifier.size(20.dp))
                 }
             }
             if (onClose != null) {
@@ -393,7 +386,7 @@ private fun AudioSpeedPane(
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
         AudioToolRow(
             label = translationTitle,
-            icon = Icons.Outlined.Translate,
+            icon = AppIcons.Translate,
             description = translationSubtitle,
             modifier = Modifier
                 .heightIn(min = 56.dp)
@@ -712,11 +705,11 @@ private fun AudioEffectsPane(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AudioToolSlider("Реверберация", tools.reverb, 0f..1f, 99, failureId, ::formatPercent,
-            icon = Icons.Outlined.GraphicEq, description = "Пространственное звучание") { v -> onChange { it.copy(reverb = v) } }
+            icon = AppIcons.GraphicEq, description = "Пространственное звучание") { v -> onChange { it.copy(reverb = v) } }
         AudioToolSlider("Эхо", tools.echo, 0f..1f, 99, failureId, ::formatPercent,
-            icon = Icons.Outlined.Waves, description = "Повторение звука") { v -> onChange { it.copy(echo = v) } }
+            icon = AppIcons.Waves, description = "Повторение звука") { v -> onChange { it.copy(echo = v) } }
         AudioToolSlider("Искажение", tools.distortion, 0f..1f, 99, failureId, ::formatPercent,
-            icon = Icons.AutoMirrored.Outlined.ShowChart, description = "Изменение характера звучания") { v -> onChange { it.copy(distortion = v) } }
+            icon = AppIcons.ShowChart, description = "Изменение характера звучания") { v -> onChange { it.copy(distortion = v) } }
     }
 }
 
@@ -727,7 +720,7 @@ private fun AudioEnhancerPane(
     failureId: Long?,
     onChange: ((AudioToolsSettings) -> AudioToolsSettings) -> Unit,
 ) {
-    AudioToolSwitch("Улучшение звука", tools.enhancerEnabled, Icons.Outlined.GraphicEq, "Дополнительная обработка аудио") { enabled ->
+    AudioToolSwitch("Улучшение звука", tools.enhancerEnabled, AppIcons.GraphicEq, "Дополнительная обработка аудио") { enabled ->
         onChange { it.copy(enhancerEnabled = enabled) }
     }
     if (tools.enhancerEnabled) {
@@ -742,7 +735,7 @@ private fun AudioEnhancerPane(
         AudioToolSlider("Высокие частоты", tools.air, -50f..50f, 99, failureId, percent) { v -> onChange { it.copy(air = v) } }
         AudioToolSlider("Глубина баса", tools.depth, -50f..50f, 99, failureId, percent) { v -> onChange { it.copy(depth = v) } }
     }
-    AudioToolSwitch("Нормализация громкости", tools.normalizeLoudness, Icons.AutoMirrored.Outlined.VolumeUp,
+    AudioToolSwitch("Нормализация громкости", tools.normalizeLoudness, AppIcons.VolumeUp,
         "Выравнивание громкости по LUFS или ReplayGain") { enabled ->
         onChange { it.copy(normalizeLoudness = enabled) }
     }

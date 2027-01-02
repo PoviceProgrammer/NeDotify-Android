@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -351,7 +349,7 @@ private fun LyricsHeader(now: NowPlaying, onBack: () -> Unit, onMenu: () -> Unit
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LyricsButton("К плееру", onBack) {
-            AnimatedIcon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(28.dp))
+            AnimatedIcon(AppIcons.KeyboardArrowDown, null, Modifier.size(28.dp))
         }
         Box(Modifier.weight(1f).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
             Row(

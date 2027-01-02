@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -103,7 +101,7 @@ private fun EqualizerPresetMenu(gains: List<Float>, onSelect: (List<Float>) -> U
             stateDescription = current
         }) {
             Text(current, Modifier.weight(1f))
-            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp))
+            Icon(AppIcons.KeyboardArrowDown, null, Modifier.size(18.dp))
         }
         DropdownMenu(expanded, { expanded = false }, Modifier.width(maxWidth)) {
             audioEqualizerPresets.forEach { (name, preset) ->

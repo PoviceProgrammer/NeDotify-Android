@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -65,7 +63,7 @@ internal fun AudioSleepTimer(hasTrack: Boolean) {
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Icon(Icons.Outlined.NightsStay, null, Modifier.size(30.dp), tint = palette.onSurfaceVariant)
+        Icon(AppIcons.NightsStay, null, Modifier.size(30.dp), tint = palette.onSurfaceVariant)
         Text(time, style = sonethReadout(MaterialTheme.typography.headlineSmall.copy(
             fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")))
         Text(status, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
