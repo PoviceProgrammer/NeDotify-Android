@@ -113,6 +113,7 @@ class PreferencesStoreTest {
                     dockPlacement = "right",
                     dockOnInnerScreen = false,
                     miniPlayerScrub = false,
+                    swapDockBars = true,
                 ),
                 "Ника",
                 listOf("9mice", "9MICE", "  Radiohead  ", "KINO"),
@@ -128,6 +129,7 @@ class PreferencesStoreTest {
             assertEquals("right", saved[stringPreferencesKey("dock_placement_v1")])
             assertEquals(false, saved[booleanPreferencesKey("dock_on_inner_screen_v1")])
             assertEquals(false, saved[booleanPreferencesKey("mini_player_scrub_v1")])
+            assertEquals(true, saved[booleanPreferencesKey("swap_dock_bars_v1")])
             assertEquals(listOf("9mice", "Radiohead", "KINO"), prefs.favoriteArtists.first())
             val pending = prefs.pendingWelcomeWork()
             assertNotNull(pending.first)
@@ -145,6 +147,9 @@ class PreferencesStoreTest {
             assertEquals("bottom", prefs.appearance.first().dockPlacement)
             assertTrue(prefs.appearance.first().dockOnInnerScreen)
             assertTrue(prefs.appearance.first().miniPlayerScrub)
+            assertFalse(prefs.appearance.first().swapDockBars)
+            prefs.swapDockBars(true)
+            assertTrue(prefs.appearance.first().swapDockBars)
             prefs.miniPlayerScrub(false)
             assertFalse(prefs.appearance.first().miniPlayerScrub)
             prefs.miniPlayerScrub(true)
@@ -175,6 +180,7 @@ class PreferencesStoreTest {
             assertEquals("bottom", prefs.appearance.first().dockPlacement)
             assertTrue(prefs.appearance.first().dockOnInnerScreen)
             assertTrue(prefs.appearance.first().miniPlayerScrub)
+            assertTrue(prefs.appearance.first().swapDockBars)
             prefs.miniPlayerScrub(false)
             assertFalse(prefs.appearance.first().miniPlayerScrub)
             prefs.miniPlayerScrub(true)

@@ -79,6 +79,16 @@ fun SettingsScreen(model: SettingsViewModel, connectionsModel:ConnectionsViewMod
         }
         item {
             Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
+                SettingSwitch(
+                    "Поменять местами плеер и навигацию",
+                    "Показывает меню навигации выше мини-плеера в нижней и боковой панели",
+                    appearance.swapDockBars,
+                    model::swapDockBars,
+                )
+            }
+        }
+        item {
+            Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
                 SettingSwitch("Режим производительности", "Убирает размытие и упрощает анимации", appearance.reduceMotion, model::reduceMotion)
             }
         }

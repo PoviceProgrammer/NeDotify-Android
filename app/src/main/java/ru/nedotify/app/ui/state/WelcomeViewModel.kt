@@ -98,6 +98,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
                     dockPlacement = it.getString("dock_placement") ?: initial.appearance.dockPlacement,
                     dockOnInnerScreen = it.getBoolean("dock_on_inner", initial.appearance.dockOnInnerScreen),
                     miniPlayerScrub = it.getBoolean("mini_scrub", initial.appearance.miniPlayerScrub),
+                    swapDockBars = it.getBoolean("swap_dock_bars", initial.appearance.swapDockBars),
                 ),
             )
         } ?: initial
@@ -121,6 +122,7 @@ internal class WelcomeViewModel(application: Application, savedState: SavedState
             putString("dock_placement", draft.appearance.dockPlacement)
             putBoolean("dock_on_inner", draft.appearance.dockOnInnerScreen)
             putBoolean("mini_scrub", draft.appearance.miniPlayerScrub)
+            putBoolean("swap_dock_bars", draft.appearance.swapDockBars)
             putStringArrayList("artists", ArrayList(draft.artists))
             putBoolean("scan", draft.scan)
             putString("link", draft.link)

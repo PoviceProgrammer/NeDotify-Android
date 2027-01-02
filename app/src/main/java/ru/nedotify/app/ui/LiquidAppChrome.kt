@@ -2,6 +2,8 @@ package ru.nedotify.app.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -22,16 +24,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 internal val LocalVerticalMiniPlayer = staticCompositionLocalOf { false }
+internal val LocalSwapDockBars = staticCompositionLocalOf { false }
 internal val LocalDockBottomPadding = compositionLocalOf { 0.dp }
 
 /** Actual application chrome, also rendered by isolated native screenshot fixtures. */
@@ -40,6 +46,7 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
     onBack:()->Unit={},onProfile:()->Unit={},onTab:(RootTab)->Unit,
     showProfile:Boolean=true,onSettings:(()->Unit)?=null,onPlayer:(()->Unit)?=null,
     dockPlacement:DockPlacement=DockPlacement.BOTTOM,
+    swapDockBars:Boolean=false,
     miniPlayer:@Composable ()->Unit={},snackbar:@Composable ()->Unit={},
     insets:WindowInsets=WindowInsets.safeDrawing,modifier:Modifier=Modifier,content:@Composable ()->Unit) {
     @Composable
@@ -92,16 +99,17 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
             snackbarHost = snackbar,
             topBar = { Header(insets) },
             bottomBar = {
-                Column(
-                    Modifier.fillMaxWidth()
+                SwappableVerticalStack(
+                    swapped = swapDockBars,
+                    spacing = 8.dp,
+                    fillAvailableHeight = false,
+                    modifier = Modifier.fillMaxWidth()
                         .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .imePadding()
                         .padding(horizontal = 18.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    miniPlayer()
-                    LiquidBottomNavigation(selectedTab, onTab)
-                }
+                    first = miniPlayer,
+                    second = { LiquidBottomNavigation(selectedTab, onTab) },
+                )
             },
         ) { padding ->
             Box(Modifier.testTag("liquid-content").padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
@@ -146,12 +154,26 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        CompositionLocalProvider(LocalVerticalMiniPlayer provides true) {
-                            miniPlayer()
-                        }
-                    }
-                    LiquidVerticalNavigation(selectedTab, onTab)
+                    SwappableVerticalStack(
+                        swapped = swapDockBars,
+                        spacing = 8.dp,
+                        fillAvailableHeight = true,
+                        modifier = Modifier.fillMaxSize(),
+                        first = {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = if (swapDockBars) Alignment.BottomCenter else Alignment.TopCenter,
+                            ) {
+                                CompositionLocalProvider(
+                                    LocalVerticalMiniPlayer provides true,
+                                    LocalSwapDockBars provides swapDockBars,
+                                ) {
+                                    miniPlayer()
+                                }
+                            }
+                        },
+                        second = { LiquidVerticalNavigation(selectedTab, onTab) },
+                    )
                 }
             }
             val mainPane: @Composable RowScope.() -> Unit = {
@@ -182,6 +204,62 @@ fun LiquidAppChrome(selectedTab:RootTab,title:String="NeDotify",showHeader:Boole
 }
 
 private val liquidTabs=listOf(Triple(RootTab.HOME,"Главная",LiquidIcons.Home),Triple(RootTab.SEARCH,"Поиск",LiquidIcons.Search),Triple(RootTab.LIBRARY,"Библиотека",LiquidIcons.Library))
+
+@Composable
+private fun SwappableVerticalStack(
+    swapped: Boolean,
+    spacing: Dp,
+    fillAvailableHeight: Boolean,
+    modifier: Modifier = Modifier,
+    first: @Composable () -> Unit,
+    second: @Composable () -> Unit,
+) {
+    val swapProgress by animateFloatAsState(
+        targetValue = if (swapped) 1f else 0f,
+        animationSpec = if (LocalReduceMotion.current) snap() else spring(dampingRatio = 0.84f, stiffness = 360f),
+        label = "dock-bars-swap",
+    )
+    Layout(
+        content = {
+            Box(Modifier.fillMaxWidth()) { first() }
+            Box(Modifier.fillMaxWidth()) { second() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val spacingPx = spacing.roundToPx()
+        val loose = constraints.copy(minHeight = 0)
+        val navPlaceable = measurables[1].measure(loose)
+        val navH = navPlaceable.height
+        val miniPlaceable = if (fillAvailableHeight) {
+            val miniH = (constraints.maxHeight - navH - spacingPx).coerceAtLeast(0)
+            measurables[0].measure(constraints.copy(minHeight = miniH, maxHeight = miniH))
+        } else {
+            measurables[0].measure(loose)
+        }
+        val miniH = miniPlaceable.height
+        val totalH = if (fillAvailableHeight) {
+            constraints.maxHeight
+        } else {
+            val effectiveSpacing = if (miniH > 0 && navH > 0) spacingPx else 0
+            miniH + effectiveSpacing + navH
+        }
+        val effectiveSpacing = if (miniH > 0 && navH > 0) spacingPx else 0
+        val miniY0 = 0
+        val navY0 = if (fillAvailableHeight) (totalH - navH).coerceAtLeast(0) else miniH + effectiveSpacing
+        val navY1 = 0
+        val miniY1 = if (fillAvailableHeight) {
+            (navH + spacingPx).coerceAtMost((totalH - miniH).coerceAtLeast(0))
+        } else {
+            navH + effectiveSpacing
+        }
+        val miniY = (miniY0 + (miniY1 - miniY0) * swapProgress).roundToInt()
+        val navY = (navY0 + (navY1 - navY0) * swapProgress).roundToInt()
+        layout(constraints.maxWidth, totalH) {
+            miniPlaceable.placeRelative(0, miniY, zIndex = 0f)
+            navPlaceable.placeRelative(0, navY, zIndex = 1f)
+        }
+    }
+}
 
 @Composable
 internal fun LiquidVerticalNavigation(selected: RootTab, onSelect: (RootTab) -> Unit) {

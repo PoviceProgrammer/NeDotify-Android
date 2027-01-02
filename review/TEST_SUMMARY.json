@@ -1,23 +1,23 @@
 ﻿{
     "scope":  "source-gate-only",
     "separate_apk_evidence":  "review/implementation/APK.json",
-    "generated_utc":  "2027-01-01T15:37:18.1220664Z",
+    "generated_utc":  "2027-01-02T11:44:40.7634055Z",
     "source":  [
                    "app/build/test-results/testDebugUnitTest/*.xml (JUnit XML of :app:testDebugUnitTest)",
                    "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt (:app:lintDebug)",
                    "app/src/androidTest/**/*.kt (@Test methods, compiled only)"
                ],
     "freshness":  {
-                      "newest_source":  "app/src/main/java/ru/nedotify/app/ui/MiniPlayer.kt",
-                      "newest_source_utc":  "2027-01-01T15:32:55.5700419Z",
-                      "junit_xml_utc":  "2027-01-01T15:35:26.4850054Z",
-                      "lint_report_utc":  "2027-01-01T15:37:00.8740240Z",
+                      "newest_source":  "app/src/androidTest/java/ru/nedotify/app/ui/AuditUiRegressionTest.kt",
+                      "newest_source_utc":  "2027-01-02T11:40:47.1677843Z",
+                      "junit_xml_utc":  "2027-01-02T11:44:20.6491537Z",
+                      "lint_report_utc":  "2027-01-02T11:44:21.5074924Z",
                       "newer_than_every_source":  true
                   },
     "build_evidence":  {
                            "schemaVersion":  1,
-                           "startedUtc":  "2027-01-01T15:33:01.1406901Z",
-                           "finishedUtc":  "2027-01-01T15:37:03.0589404Z",
+                           "startedUtc":  "2027-01-02T11:43:59.5514290Z",
+                           "finishedUtc":  "2027-01-02T11:44:23.5582781Z",
                            "tasks":  [
                                          ":app:compileDebugKotlin",
                                          ":app:compileReleaseKotlin",
@@ -26,7 +26,7 @@
                                          ":app:compileDebugAndroidTestKotlin"
                                      ],
                            "exitCode":  0,
-                           "sourceDigest":  "fa221c1ae379651ec660deb29f61e6d4d0e8158c1f908c9b6cb65addf9588801",
+                           "sourceDigest":  "6f98e7d14dc3a312860b1409c57eb53e07247d0fed3e556fb85d35eeb17d5779",
                            "sourceUnchanged":  true,
                            "failure":  null,
                            "apkPackaging":  "NOT_RUN",
@@ -34,8 +34,8 @@
                            "deviceAcceptance":  "NOT_RUN"
                        },
     "unit":  {
-                 "tests":  717,
-                 "passed":  717,
+                 "tests":  718,
+                 "passed":  718,
                  "failures":  0,
                  "errors":  0,
                  "skipped":  0,
@@ -239,7 +239,7 @@
                                  },
                                  {
                                      "class":  "ru.nedotify.app.ui.MiniPlayerScrubTest",
-                                     "tests":  3,
+                                     "tests":  4,
                                      "failures":  0,
                                      "errors":  0,
                                      "skipped":  0
@@ -736,7 +736,7 @@
                                "UseOfNonLambdaOffsetOverload":  3
                            },
                  "report":  "app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt",
-                 "generated_utc":  "2027-01-01T15:37:00.8740240Z",
+                 "generated_utc":  "2027-01-02T11:44:21.5074924Z",
                  "findings":  [
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/WelcomePermissions.kt",
@@ -752,7 +752,7 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  44,
+                                      "line":  51,
                                       "severity":  "Warning",
                                       "id":  "ModifierParameter"
                                   },
@@ -776,7 +776,7 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/SettingsScreen.kt",
-                                      "line":  202,
+                                      "line":  212,
                                       "severity":  "Warning",
                                       "id":  "ObsoleteSdkInt"
                                   },
@@ -788,19 +788,19 @@
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  208,
+                                      "line":  286,
                                       "severity":  "Warning",
                                       "id":  "UseOfNonLambdaOffsetOverload"
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  253,
+                                      "line":  331,
                                       "severity":  "Warning",
                                       "id":  "UseOfNonLambdaOffsetOverload"
                                   },
                                   {
                                       "file":  "app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt",
-                                      "line":  265,
+                                      "line":  343,
                                       "severity":  "Warning",
                                       "id":  "UseOfNonLambdaOffsetOverload"
                                   },
@@ -813,13 +813,13 @@
                               ]
              },
     "instrumentation":  {
-                            "compiled_tests":  126,
+                            "compiled_tests":  130,
                             "test_files":  31,
                             "executed":  false
                         },
     "snapshot":  {
                      "files":  434,
-                     "manifest_sha256":  "530a4b908412decfa53533d68c72bbde6b51cdde53ceabe0df10fa456713df65",
+                     "manifest_sha256":  "d38d30c9cbc9caf688907a35a5687012deedaa49e69ecc7f057c9d75fc2d1cdd",
                      "new":  [
 
                              ],

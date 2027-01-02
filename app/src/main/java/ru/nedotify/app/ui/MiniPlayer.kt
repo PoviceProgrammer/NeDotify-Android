@@ -3,6 +3,9 @@ package ru.nedotify.app.ui
 import android.os.SystemClock
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -23,10 +26,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -36,12 +42,27 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import ru.nedotify.app.ui.state.PlaybackConnection
 
 internal const val MINI_SCRUB_HOLD_MS = 500L
+
+internal enum class TrackSwipeDirection { PREVIOUS, NEXT }
+
+internal fun detectQuickTrackSwipe(
+    primaryDeltaPx: Float,
+    crossDeltaPx: Float,
+    thresholdPx: Float,
+): TrackSwipeDirection? {
+    if (thresholdPx <= 0f) return null
+    val absPrimary = abs(primaryDeltaPx)
+    if (absPrimary < thresholdPx || absPrimary <= abs(crossDeltaPx)) return null
+    return if (primaryDeltaPx < 0f) TrackSwipeDirection.NEXT else TrackSwipeDirection.PREVIOUS
+}
 
 internal fun scrubFractionFromOffset(offset: Float, length: Float): Float =
     if (length > 0f) (offset / length).coerceIn(0f, 1f) else 0f
@@ -62,6 +83,8 @@ fun MiniPlayer(model: PlaybackConnection, now: NowPlaying, favorite: Boolean,
         onLike = onLike,
         scrubEnabled = scrubEnabled,
         onSeek = model::seek,
+        onNext = model::next,
+        onPrevious = model::previous,
     ) { vertical, scrubFraction, pendingPosition ->
         MiniProgress(model, now, vertical, scrubFraction, pendingPosition)
     }
@@ -72,7 +95,8 @@ fun MiniPlayer(model: PlaybackConnection, now: NowPlaying, favorite: Boolean,
 internal fun MiniPlayerBar(now: NowPlaying, position: Long, favorite: Boolean,
     onOpen: () -> Unit, onToggle: () -> Unit, onLike: () -> Unit,
     modifier: Modifier = Modifier, artworkPainter: Painter? = null,
-    scrubEnabled: Boolean = true, onSeek: ((Long) -> Unit)? = null) {
+    scrubEnabled: Boolean = true, onSeek: ((Long) -> Unit)? = null,
+    onNext: (() -> Unit)? = null, onPrevious: (() -> Unit)? = null) {
     if (now.id.isBlank()) return
     MiniPlayerLayout(
         now = now,
@@ -84,6 +108,8 @@ internal fun MiniPlayerBar(now: NowPlaying, position: Long, favorite: Boolean,
         artworkPainter = artworkPainter,
         scrubEnabled = scrubEnabled,
         onSeek = onSeek,
+        onNext = onNext,
+        onPrevious = onPrevious,
     ) { vertical, scrubFraction, pendingPosition ->
         MiniProgressBar(
             position = pendingPosition ?: position,
@@ -105,11 +131,17 @@ private fun MiniPlayerLayout(
     artworkPainter: Painter? = null,
     scrubEnabled: Boolean = true,
     onSeek: ((Long) -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
     progress: @Composable (vertical: Boolean, scrubFraction: Float?, pendingPosition: Long?) -> Unit,
 ) {
     val vertical = LocalVerticalMiniPlayer.current
     val canScrub = scrubEnabled && now.duration > 0L && onSeek != null
+    val canSwipeTrack = onNext != null || onPrevious != null
+    val reduceMotion = LocalReduceMotion.current
+    val maxVisualOffsetPx = with(LocalDensity.current) { 24.dp.toPx() }
     var scrubFraction by remember(now.id) { mutableStateOf<Float?>(null) }
+    var swipeVisualOffset by remember(now.id) { mutableFloatStateOf(0f) }
     var pendingPosition by rememberSaveable(now.id) { mutableStateOf<Long?>(null) }
     var committedAt by rememberSaveable(now.id) { mutableLongStateOf(0L) }
     LaunchedEffect(pendingPosition) {
@@ -126,6 +158,17 @@ private fun MiniPlayerLayout(
             onSeek?.invoke(target)
         }
     }
+    val onSwipeOffsetChange: (Float) -> Unit = { rawDelta ->
+        swipeVisualOffset = if (reduceMotion) 0f else (rawDelta * 0.35f).coerceIn(-maxVisualOffsetPx, maxVisualOffsetPx)
+    }
+    val onSwipeFinish: (TrackSwipeDirection?) -> Unit = { direction ->
+        swipeVisualOffset = 0f
+        when (direction) {
+            TrackSwipeDirection.NEXT -> onNext?.invoke()
+            TrackSwipeDirection.PREVIOUS -> onPrevious?.invoke()
+            null -> Unit
+        }
+    }
 
     if (vertical) {
         VerticalMiniPlayerLayout(
@@ -137,9 +180,13 @@ private fun MiniPlayerLayout(
             modifier = modifier,
             artworkPainter = artworkPainter,
             canScrub = canScrub,
+            canSwipeTrack = canSwipeTrack,
             scrubFraction = scrubFraction,
+            swipeVisualOffset = swipeVisualOffset,
             onScrubChange = { scrubFraction = it },
             onScrubCommit = onScrubCommit,
+            onSwipeOffsetChange = onSwipeOffsetChange,
+            onSwipeFinish = onSwipeFinish,
         ) {
             progress(true, scrubFraction, pendingPosition)
         }
@@ -147,7 +194,7 @@ private fun MiniPlayerLayout(
     }
 
     val palette = MaterialTheme.colorScheme
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth().graphicsLayer { translationX = swipeVisualOffset }) {
         Column(Modifier.fillMaxWidth()
             .testTag("liquid-mini-player")
             .glass(18.dp, frosted = true)
@@ -155,6 +202,14 @@ private fun MiniPlayerLayout(
             Row(Modifier.fillMaxWidth().heightIn(min = 61.dp).padding(start = 8.dp, end = 8.dp, top = 5.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).heightIn(min = 48.dp).testTag("liquid-mini-open")
+                    .then(
+                        if (canSwipeTrack) Modifier.quickTrackSwipe(
+                            key = now.id,
+                            vertical = false,
+                            onSwipeOffset = onSwipeOffsetChange,
+                            onSwipeFinish = onSwipeFinish,
+                        ) else Modifier
+                    )
                     .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (artworkPainter == null) Cover(now.artwork, Modifier.sharedPlayerArtwork(now.id).size(44.dp))
@@ -190,6 +245,8 @@ private fun MiniPlayerLayout(
                             onScrubCommit(finalFraction)
                         },
                         onScrubCancel = { scrubFraction = null },
+                        onQuickSwipeOffset = if (canSwipeTrack) onSwipeOffsetChange else null,
+                        onQuickSwipeFinish = if (canSwipeTrack) onSwipeFinish else null,
                     )
             )
             scrubFraction?.let { fraction ->
@@ -213,15 +270,20 @@ private fun VerticalMiniPlayerLayout(
     modifier: Modifier = Modifier,
     artworkPainter: Painter? = null,
     canScrub: Boolean = false,
+    canSwipeTrack: Boolean = false,
     scrubFraction: Float? = null,
+    swipeVisualOffset: Float = 0f,
     onScrubChange: (Float?) -> Unit = {},
     onScrubCommit: (Float) -> Unit = {},
+    onSwipeOffsetChange: (Float) -> Unit = {},
+    onSwipeFinish: (TrackSwipeDirection?) -> Unit = {},
     progress: @Composable () -> Unit,
 ) {
     val palette = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(26.dp)
     BoxWithConstraints(
         modifier.fillMaxSize()
+            .graphicsLayer { translationY = swipeVisualOffset }
             .testTag("liquid-mini-player")
             .clip(shape)
             .background(palette.surfaceContainerHigh.copy(alpha = .58f))
@@ -230,71 +292,132 @@ private fun VerticalMiniPlayerLayout(
     ) {
         val compact = maxHeight < 185.dp
         val artSize = if (maxWidth >= 56.dp) 48.dp else 44.dp
-        Column(
-            Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                Modifier.size(artSize)
-                    .testTag("liquid-mini-open")
-                    .semantics {
-                        contentDescription = "${now.title.ifBlank { "Без названия" }} — ${now.artist}"
-                    }
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (artworkPainter == null) {
-                    Cover(now.artwork, Modifier.sharedPlayerArtwork(now.id).fillMaxSize())
-                } else {
-                    Image(
-                        artworkPainter,
-                        null,
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
+        val reversed = LocalSwapDockBars.current
+        val reverseProgress by animateFloatAsState(
+            targetValue = if (reversed) 1f else 0f,
+            animationSpec = if (LocalReduceMotion.current) snap() else spring(dampingRatio = 0.84f, stiffness = 360f),
+            label = "vertical-mini-order",
+        )
+        val middleModifier = if (canScrub) {
+            Modifier.fillMaxSize()
+                .testTag("liquid-mini-scrub-zone")
+                .semantics {
+                    onClick(label = "Открыть плеер") { onOpen(); true }
                 }
-            }
-            val middleModifier = if (canScrub) {
-                Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .testTag("liquid-mini-scrub-zone")
-                    .semantics {
-                        onClick(label = "Открыть плеер") { onOpen(); true }
-                    }
-                    .holdToScrub(
+                .holdToScrub(
+                    key = now.id,
+                    vertical = true,
+                    onTap = onOpen,
+                    onScrubStart = { onScrubChange(it) },
+                    onScrubUpdate = { onScrubChange(it) },
+                    onScrubEnd = { finalFraction ->
+                        onScrubChange(null)
+                        onScrubCommit(finalFraction)
+                    },
+                    onScrubCancel = { onScrubChange(null) },
+                    onQuickSwipeOffset = if (canSwipeTrack) onSwipeOffsetChange else null,
+                    onQuickSwipeFinish = if (canSwipeTrack) onSwipeFinish else null,
+                )
+        } else {
+            Modifier.fillMaxSize()
+                .testTag("liquid-mini-scrub-zone")
+                .then(
+                    if (canSwipeTrack) Modifier.quickTrackSwipe(
                         key = now.id,
                         vertical = true,
-                        onTap = onOpen,
-                        onScrubStart = { onScrubChange(it) },
-                        onScrubUpdate = { onScrubChange(it) },
-                        onScrubEnd = { finalFraction ->
-                            onScrubChange(null)
-                            onScrubCommit(finalFraction)
-                        },
-                        onScrubCancel = { onScrubChange(null) },
-                    )
-            } else {
-                Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .testTag("liquid-mini-scrub-zone")
-                    .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen)
-            }
-            Box(middleModifier, contentAlignment = Alignment.Center) {
-                progress()
-                scrubFraction?.let { fraction ->
-                    val previewMs = scrubPositionMs(fraction, now.duration)
-                    ScrubTimeBadge(
-                        label = clock(previewMs),
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                        onSwipeOffset = onSwipeOffsetChange,
+                        onSwipeFinish = onSwipeFinish,
+                    ) else Modifier
+                )
+                .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen)
+        }
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                // 0: Artwork
+                Box(
+                    Modifier.size(artSize)
+                        .testTag("liquid-mini-open")
+                        .semantics {
+                            contentDescription = "${now.title.ifBlank { "Без названия" }} — ${now.artist}"
+                        }
+                        .clip(RoundedCornerShape(14.dp))
+                        .then(
+                            if (canSwipeTrack) Modifier.quickTrackSwipe(
+                                key = now.id,
+                                vertical = true,
+                                onSwipeOffset = onSwipeOffsetChange,
+                                onSwipeFinish = onSwipeFinish,
+                            ) else Modifier
+                        )
+                        .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onOpen),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artworkPainter == null) {
+                        Cover(now.artwork, Modifier.sharedPlayerArtwork(now.id).fillMaxSize())
+                    } else {
+                        Image(
+                            artworkPainter,
+                            null,
+                            Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
                 }
+                // 1: Progress + scrub zone
+                Box(middleModifier, contentAlignment = Alignment.Center) {
+                    progress()
+                    scrubFraction?.let { fraction ->
+                        val previewMs = scrubPositionMs(fraction, now.duration)
+                        ScrubTimeBadge(
+                            label = clock(previewMs),
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                }
+                // 2: Favorite button (empty when compact)
+                if (!compact) {
+                    FavoriteButton(favorite, onLike, Modifier.size(44.dp))
+                } else {
+                    Spacer(Modifier.size(0.dp))
+                }
+                // 3: Play/Pause button
+                LiquidPlayPause(now, onToggle, vertical = true)
+            },
+        ) { measurables, constraints ->
+            val gapPx = 8.dp.roundToPx()
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val artPlaceable = measurables[0].measure(loose)
+            val favPlaceable = measurables[2].measure(loose)
+            val playPlaceable = measurables[3].measure(loose)
+            val hasFav = !compact && favPlaceable.height > 0
+            val gapCount = if (hasFav) 3 else 2
+            val favH = if (hasFav) favPlaceable.height else 0
+            val progH = (constraints.maxHeight - artPlaceable.height - playPlaceable.height - favH - gapCount * gapPx).coerceAtLeast(0)
+            val progPlaceable = measurables[1].measure(
+                constraints.copy(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth, minHeight = progH, maxHeight = progH)
+            )
+            val totalH = constraints.maxHeight
+            val artY0 = 0
+            val progY0 = artPlaceable.height + gapPx
+            val favY0 = progY0 + progH + gapPx
+            val playY0 = (totalH - playPlaceable.height).coerceAtLeast(0)
+
+            val playY1 = 0
+            val favY1 = playPlaceable.height + gapPx
+            val progY1 = playPlaceable.height + gapPx + if (hasFav) favH + gapPx else 0
+            val artY1 = (totalH - artPlaceable.height).coerceAtLeast(0)
+
+            fun lerpY(y0: Int, y1: Int): Int = (y0 + (y1 - y0) * reverseProgress).roundToInt()
+
+            layout(constraints.maxWidth, totalH) {
+                progPlaceable.placeRelative(0, lerpY(progY0, progY1), zIndex = 0f)
+                if (hasFav) {
+                    favPlaceable.placeRelative((constraints.maxWidth - favPlaceable.width) / 2, lerpY(favY0, favY1), zIndex = 1f)
+                }
+                artPlaceable.placeRelative((constraints.maxWidth - artPlaceable.width) / 2, lerpY(artY0, artY1), zIndex = 1f)
+                playPlaceable.placeRelative((constraints.maxWidth - playPlaceable.width) / 2, lerpY(playY0, playY1), zIndex = 1f)
             }
-            if (!compact) {
-                FavoriteButton(favorite, onLike, Modifier.size(44.dp))
-            }
-            LiquidPlayPause(now, onToggle, vertical = true)
         }
     }
 }
@@ -320,6 +443,55 @@ private fun ScrubTimeBadge(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun Modifier.quickTrackSwipe(
+    key: Any,
+    vertical: Boolean,
+    onSwipeOffset: (Float) -> Unit,
+    onSwipeFinish: (TrackSwipeDirection?) -> Unit,
+): Modifier {
+    val haptic = LocalHapticFeedback.current
+    val currentOffset by rememberUpdatedState(onSwipeOffset)
+    val currentFinish by rememberUpdatedState(onSwipeFinish)
+    val minSwipePx = with(LocalDensity.current) { 40.dp.toPx() }
+    return this.pointerInput(key, vertical) {
+        val touchSlop = viewConfiguration.touchSlop
+        val thresholdPx = maxOf(minSwipePx, touchSlop * 2f)
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var swiping = false
+            var primaryDelta = 0f
+            var crossDelta = 0f
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val total = change.position - down.position
+                    primaryDelta = if (vertical) total.y else total.x
+                    crossDelta = if (vertical) total.x else total.y
+                    if (!swiping) {
+                        val absPrimary = abs(primaryDelta)
+                        if (absPrimary > touchSlop && absPrimary > abs(crossDelta)) {
+                            swiping = true
+                        }
+                    }
+                    if (swiping) {
+                        change.consume()
+                        currentOffset(primaryDelta)
+                    }
+                    if (!change.pressed) break
+                }
+            } finally {
+                if (swiping) {
+                    val direction = detectQuickTrackSwipe(primaryDelta, crossDelta, thresholdPx)
+                    if (direction != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentFinish(direction)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Modifier.holdToScrub(
     key: Any,
     vertical: Boolean,
@@ -328,7 +500,12 @@ private fun Modifier.holdToScrub(
     onScrubUpdate: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
     onScrubCancel: () -> Unit,
-): Modifier = composedHelper(key, vertical, onTap, onScrubStart, onScrubUpdate, onScrubEnd, onScrubCancel)
+    onQuickSwipeOffset: ((Float) -> Unit)? = null,
+    onQuickSwipeFinish: ((TrackSwipeDirection?) -> Unit)? = null,
+): Modifier = composedHelper(
+    key, vertical, onTap, onScrubStart, onScrubUpdate, onScrubEnd, onScrubCancel,
+    onQuickSwipeOffset, onQuickSwipeFinish,
+)
 
 @Composable
 private fun Modifier.composedHelper(
@@ -339,6 +516,8 @@ private fun Modifier.composedHelper(
     onScrubUpdate: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
     onScrubCancel: () -> Unit,
+    onQuickSwipeOffset: ((Float) -> Unit)? = null,
+    onQuickSwipeFinish: ((TrackSwipeDirection?) -> Unit)? = null,
 ): Modifier {
     val haptic = LocalHapticFeedback.current
     val currentOnTap by rememberUpdatedState(onTap)
@@ -346,12 +525,17 @@ private fun Modifier.composedHelper(
     val currentUpdate by rememberUpdatedState(onScrubUpdate)
     val currentEnd by rememberUpdatedState(onScrubEnd)
     val currentCancel by rememberUpdatedState(onScrubCancel)
+    val currentSwipeOffset by rememberUpdatedState(onQuickSwipeOffset)
+    val currentSwipeFinish by rememberUpdatedState(onQuickSwipeFinish)
+    val minSwipePx = with(LocalDensity.current) { 40.dp.toPx() }
     return this.pointerInput(key, vertical) {
         val touchSlop = viewConfiguration.touchSlop
+        val swipeThresholdPx = maxOf(minSwipePx, touchSlop * 2f)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var lastPosition = down.position
             var endedEarly = false
+            var movedEarly = false
             var tapped = false
 
             val waitResult = withTimeoutOrNull(MINI_SCRUB_HOLD_MS) {
@@ -367,6 +551,7 @@ private fun Modifier.composedHelper(
                     lastPosition = change.position
                     val delta = lastPosition - down.position
                     if (delta.getDistance() > touchSlop) {
+                        movedEarly = true
                         endedEarly = true
                         return@withTimeoutOrNull Unit
                     }
@@ -374,7 +559,33 @@ private fun Modifier.composedHelper(
             }
 
             if (endedEarly || waitResult != null) {
-                if (tapped) currentOnTap?.invoke()
+                if (tapped) {
+                    currentOnTap?.invoke()
+                } else if (movedEarly && (currentSwipeOffset != null || currentSwipeFinish != null)) {
+                    var total = lastPosition - down.position
+                    var primaryDelta = if (vertical) total.y else total.x
+                    var crossDelta = if (vertical) total.x else total.y
+                    var swiping = abs(primaryDelta) > abs(crossDelta)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            total = change.position - down.position
+                            primaryDelta = if (vertical) total.y else total.x
+                            crossDelta = if (vertical) total.x else total.y
+                            if (!swiping && abs(primaryDelta) > abs(crossDelta)) swiping = true
+                            if (swiping) {
+                                change.consume()
+                                currentSwipeOffset?.invoke(primaryDelta)
+                            }
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        val direction = if (swiping) detectQuickTrackSwipe(primaryDelta, crossDelta, swipeThresholdPx) else null
+                        if (direction != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentSwipeFinish?.invoke(direction)
+                    }
+                }
                 return@awaitEachGesture
             }
 

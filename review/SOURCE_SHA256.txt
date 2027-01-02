@@ -38,7 +38,7 @@ f9f6e9a62eafe8666f6e896e049a1c65cc1baa00e20b971ae9535cd8bba4b9ae  app/src/androi
 5331621c5c4faaa1339b78a9d3fc4bc709dcfb8d68112966c1d80ab0d5eaf4ac  app/src/androidTest/java/ru/nedotify/app/testing/RunnerIsolationTest.kt
 bc46e3f05c8646b23353192ede437a724af639402550837237d937ef0c2c4c22  app/src/androidTest/java/ru/nedotify/app/ui/AppearanceControlsTest.kt
 f95f4b5fa9a8ff892f97c4fcd0e9e27b1ba222f6a7fe7887b9c14214d9e6c96f  app/src/androidTest/java/ru/nedotify/app/ui/AudioSettingsControlsTest.kt
-db465bd8b0093336ad8d48793956c943bfc1f6438e9f0bc4ca87f1b82881ebb6  app/src/androidTest/java/ru/nedotify/app/ui/AuditUiRegressionTest.kt
+c80b588eb2f467dbd205cad79eccac1b71ace49f587337bead7d9a5e547ecc63  app/src/androidTest/java/ru/nedotify/app/ui/AuditUiRegressionTest.kt
 1d516558d21dbf82888d7b36982cb7fd9cf34fd62a07ffffada2a9d49972f0ba  app/src/androidTest/java/ru/nedotify/app/ui/BackupControlsTest.kt
 c44f5bcceae642c030d2cbbb01370a32b4c9feb413c4198d3101b69fa4b188f7  app/src/androidTest/java/ru/nedotify/app/ui/BrowseControlsTest.kt
 f4395ab08dca667fecef92d2f392da2be932b1ccd4a97a3b3fba7dcf23f398b4  app/src/androidTest/java/ru/nedotify/app/ui/LiquidMiniPlayerNativeTest.kt
@@ -113,7 +113,7 @@ bba8774256c77a912697b82a7a98a9829cd78684ae2b9ed68a6a67b3cabb6d20  app/src/main/j
 7db3cfd96c5037ba7c9b80c773c46770a4bb0f8433a7f3590c53e9d8936eceb0  app/src/main/java/ru/nedotify/app/data/MusicSearch.kt
 7076c021707423abecfbed4b0e6a78e92bdc020604fede22d8a5e521d79b21df  app/src/main/java/ru/nedotify/app/data/OnlineSource.kt
 6aee8426487c104319a54d03d91b8164bc15802fb195f112c006b2ffb92b0d94  app/src/main/java/ru/nedotify/app/data/PlaylistLinkImporter.kt
-a4c8fe51cc297947571f5711254afaed685ce8a2c4c1cf660d1afaf84329fbcc  app/src/main/java/ru/nedotify/app/data/Preferences.kt
+a942d000cd2482d25153d899891a680dd8cff029613620890c0c45240176497c  app/src/main/java/ru/nedotify/app/data/Preferences.kt
 1fb61ca1288c43309fc73ff5506dce979fb6b9214f8e2cb3f46078026ec59352  app/src/main/java/ru/nedotify/app/data/PreferencesLayer.kt
 2587fa2aab85811dae09bc8374ecddae2bd5cb5d724ea0f6f9425c19cf31dff4  app/src/main/java/ru/nedotify/app/data/ProfileSettings.kt
 f9ffb8bb60c8f0297b474914b264b369b02de469a3cc8a336a63ca0ad89bc6dd  app/src/main/java/ru/nedotify/app/data/ProviderAuth.kt
@@ -184,7 +184,7 @@ bde1f908a86b02e9e961a727bcdfbc900747715e10da5b789460cfc9e5cae624  app/src/main/j
 6712850a00998f2813ebd9611de900456d1e558e2fc02012c3291187591f7c86  app/src/main/java/ru/nedotify/app/ui/HomeScreen.kt
 944ec28148d784b35b8dfd5544aeee15d792c9a4b923275b6bde33977c51854c  app/src/main/java/ru/nedotify/app/ui/LibraryOverview.kt
 9332f08351f4e9b8b2b06a9a7dbd35d7c9830725b167ebcedcc038f18aea03cd  app/src/main/java/ru/nedotify/app/ui/LibraryScreen.kt
-304aafe27da2e499d84bc7aec9a8f6980422b77f9d26f878bb783d3417f8871d  app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt
+4583f617bfe294c9d436292d84fd025f24bf52b820ee45553205101e32d8e294  app/src/main/java/ru/nedotify/app/ui/LiquidAppChrome.kt
 9ac3219752b1b28c8d2f3e80e65be4e87bd9cc81ed2a8194a7591d8801c102da  app/src/main/java/ru/nedotify/app/ui/LiquidIcons.kt
 8a79aa50f2600b000419603f6febb6ccbaefd463d93bdcecb1d7a1bc76c01069  app/src/main/java/ru/nedotify/app/ui/LiquidLight.kt
 b808e8acc45de1697ee3ae603099c47d5535b6792ac5e6daf9d9dcf08bc49fff  app/src/main/java/ru/nedotify/app/ui/LiquidMotion.kt
@@ -192,8 +192,8 @@ b808e8acc45de1697ee3ae603099c47d5535b6792ac5e6daf9d9dcf08bc49fff  app/src/main/j
 0976d7a4c2b897cca72f1978b1f53972ee0e964738a6cc79b6630dab5f9e5aea  app/src/main/java/ru/nedotify/app/ui/LiquidScreens.kt
 6e85acb0c6930c95ef5b7354118f305d6a0887e134dc88853871226c7042e1a8  app/src/main/java/ru/nedotify/app/ui/LyricsView.kt
 0298af799f07c7a7e1250a1a82c791331dac4f3d267b5268e2e89233c0c85f99  app/src/main/java/ru/nedotify/app/ui/MediaControllerConnector.kt
-e9d57c2c1920b70cdef9f64da5c746a2e8f155720608b25d400bc6dd21719233  app/src/main/java/ru/nedotify/app/ui/MiniPlayer.kt
-76dcafcf4dddb8d331a32b4fef8985a5f95f489d1da9bb679f9244212f4916df  app/src/main/java/ru/nedotify/app/ui/MusicApp.kt
+5dc2d595178f634112516e699b5e44e3c7c9adf9e501d750b89eb7c0604198c7  app/src/main/java/ru/nedotify/app/ui/MiniPlayer.kt
+ad761415d66b437ec26993742ad9ba8e6e1af933b229a346afba0493a4c725c4  app/src/main/java/ru/nedotify/app/ui/MusicApp.kt
 944f4602e2e7e29953b460f90c18b97191600fe89fa608b9b70e91e7e0120deb  app/src/main/java/ru/nedotify/app/ui/NowPlayingQueue.kt
 28641d6676766d915d5d68b5029844dbff7722542fabfc6942b85d94ac388068  app/src/main/java/ru/nedotify/app/ui/PlaybackCommands.kt
 4f90ac35b8fbe30edf6b6a3c769c486e0022c3dd4609e06a3f314a1e3c618bac  app/src/main/java/ru/nedotify/app/ui/PlaybackErrors.kt
@@ -205,7 +205,7 @@ f8696f7c4838579551ff7fbd74ec64f37077638c108c9293e39cce35eb661dc3  app/src/main/j
 dbbd24ada14cd847fa851735a6c72edc62895c511caaf6262504992808684091  app/src/main/java/ru/nedotify/app/ui/ProfileScreen.kt
 1c5e1383102456d96625e214ead22196c43dc30cbab9b493cbb9d89cec8de6cc  app/src/main/java/ru/nedotify/app/ui/SearchContent.kt
 54997a77ba968f1285108c256e4d5c4b120a2a79f678b6c07bc016325cf5c4d3  app/src/main/java/ru/nedotify/app/ui/SearchScreen.kt
-05718dcd8c13b99b4899a5602802a80a990144d2c8511ca0ac1b21e8413a30bb  app/src/main/java/ru/nedotify/app/ui/SettingsScreen.kt
+c83136b8927b3898e284f7265bef5371c691b0b6ce191bfe1b50b11015dac12c  app/src/main/java/ru/nedotify/app/ui/SettingsScreen.kt
 1ded3082a2d097a0955a41656e279a1246ef85adce39cbdff3c422eaf0634d0e  app/src/main/java/ru/nedotify/app/ui/state/ConnectionsViewModel.kt
 6814f1808d666a60154fea2b6015b450b13a8fec1f3940fa033fe63a345717c6  app/src/main/java/ru/nedotify/app/ui/state/DownloadsViewModel.kt
 19f5b2552db78c34b6a7979d13e262f06802db8e907070cc4c27f782066007e1  app/src/main/java/ru/nedotify/app/ui/state/FeatureViewModel.kt
@@ -216,10 +216,10 @@ ab8f5d39901e30c04da013e6d77fe3a92b7bef4b960c955f3c1da6a60f3a3db3  app/src/main/j
 fcd0618e4924d50d5b9161bfecc46423efd2ad1474978ce0afe809aac7d84aa8  app/src/main/java/ru/nedotify/app/ui/state/ProfileViewModel.kt
 5858d200355d3e5e40ee29ca19e5d09c340285659c973b357dcca46981c87de9  app/src/main/java/ru/nedotify/app/ui/state/SearchRequestController.kt
 924028c13168f03a8142d57db5a3c5469416d0b4d0e48f525118281373f8b45b  app/src/main/java/ru/nedotify/app/ui/state/SearchViewModel.kt
-dfcc9c2ad0e01a88fda5fa3d1317d021adcc09aa611b68009f10be72eb2b5c54  app/src/main/java/ru/nedotify/app/ui/state/SettingsViewModel.kt
+924376a14ae1c1e0b3fe44fc5d699fd047977ee7e22067d2c5df74f8a2b1a913  app/src/main/java/ru/nedotify/app/ui/state/SettingsViewModel.kt
 8b8af20ec823f375e7ec4ad13861ebbb58f06362e9894a35b2320ccdcce06a94  app/src/main/java/ru/nedotify/app/ui/state/TransfersViewModel.kt
 596c141a6eac064a479ea2a9bec391c3cca4e0f564ccb16783946dedf82e74f4  app/src/main/java/ru/nedotify/app/ui/state/UiEvents.kt
-cc3bf680eac4bd59194f83d4d526d79a0272e9d5c2bf057a638376ff719131be  app/src/main/java/ru/nedotify/app/ui/state/WelcomeViewModel.kt
+4f89c9f9f2090e8acf37f481b21cda5f36704a68665cf5a0df63fa2a2393578e  app/src/main/java/ru/nedotify/app/ui/state/WelcomeViewModel.kt
 e1784d2ccbeaf274bdd93e2143536fecfb5b0b5e80832905a695780ff22724d5  app/src/main/java/ru/nedotify/app/ui/tokens/DesignTokens.kt
 73598f2533ec590e658e56ea9ea6d4d0407a247cc5bab853ffc4c9b12bdb91c2  app/src/main/java/ru/nedotify/app/ui/TrackRow.kt
 ca14b07daf0e7485d22f48b32645c12d4c30815e1c900bea57c4af7a7afe7454  app/src/main/java/ru/nedotify/app/ui/UiModels.kt
@@ -270,7 +270,7 @@ bdf557fb0457191141d29af12e0439d330e9ec791834463207b08900fe1c327d  app/src/test/j
 c660081af5fb558e4985b724880c5dcfdc56d2243e174e38f4656135dc905bd8  app/src/test/java/ru/nedotify/app/data/PlaylistLinkImporterTest.kt
 0d4c2994f195707c59da10dd75722c37deb06c1ad5e5dfaa351259f74e91b72d  app/src/test/java/ru/nedotify/app/data/PreferencesDiagnosticsTestHelper.kt
 3b7a8d4c9c607fb7471db8f73600891502ee17dd3d73bd6b95babfff6b29cf91  app/src/test/java/ru/nedotify/app/data/PreferencesResetTest.kt
-b3678ef61549bc28dacfbd5db82d40d19d5885f3c11c80416c74df9307d476b0  app/src/test/java/ru/nedotify/app/data/PreferencesStoreTest.kt
+fda92083306a8eeb95b3879f35a998fa997864775a41aa576e6e9763df24d425  app/src/test/java/ru/nedotify/app/data/PreferencesStoreTest.kt
 0e1e36bb74cdd14587b5f8654757490a2ce55c77972313707a54f7ada9beaeb7  app/src/test/java/ru/nedotify/app/data/ProfileSettingsTest.kt
 2d9873e0179578dd77f4f9141b5513a4d54419b629b480795e044df1b9a71e97  app/src/test/java/ru/nedotify/app/data/ProviderAuthTest.kt
 6303abe571e178b1f4a35e896faaee3c902f6a30222114063dddf6ac607671d7  app/src/test/java/ru/nedotify/app/data/ProviderConnectionsTest.kt
@@ -322,7 +322,7 @@ c4d145c422955c269289884ddbde85f63d8cd29ca86f0f2bb801d1f8b0b75a1a  app/src/test/j
 0e661f26d2f530ad733a1bcc7a9946a10fa186ba748b62971551bda001eb50a2  app/src/test/java/ru/nedotify/app/ui/DesignTokenConsumptionTest.kt
 b4958025b6f56f8e8afa9a427ca0e9545046bc783b6e5dd87e4354da69482bb1  app/src/test/java/ru/nedotify/app/ui/MainActivityBootstrapTest.kt
 29a8abbd0a18b3e6e825643f99176d83f1a11c7b73621e22c99df486c4137aa4  app/src/test/java/ru/nedotify/app/ui/MediaControllerConnectorTest.kt
-78d38013867efdedf90228fe88bc9ad64f2f5b7c92c7cf7853af892437099da6  app/src/test/java/ru/nedotify/app/ui/MiniPlayerScrubTest.kt
+dca0ed7ec46a7a5930faebab8af8087bdf7469cb7811e5046e30a37f81affb65  app/src/test/java/ru/nedotify/app/ui/MiniPlayerScrubTest.kt
 56b553e55425219c8ee036459744b20de1a6aaae460f04d2177e470240ee10db  app/src/test/java/ru/nedotify/app/ui/NowPlayingQueueTest.kt
 413a6771d48bf88372444116893734c98ebb5eb1be1fde2a3a3437511cffa215  app/src/test/java/ru/nedotify/app/ui/PlaybackCommandsTest.kt
 156926c2d15412637d9de9c6f40822698c98962f3dcc50fdae235b6d31ea1c43  app/src/test/java/ru/nedotify/app/ui/PlaybackErrorsTest.kt

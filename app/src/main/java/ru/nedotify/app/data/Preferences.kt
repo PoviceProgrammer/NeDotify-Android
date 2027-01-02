@@ -40,7 +40,8 @@ internal fun savedQueue(current: String?, legacy: String?): String =
 data class Appearance(val mode: String = "artwork", val glass: Boolean = true, val offline: Boolean = false,
     val accent: String = "cyan", val background: Boolean = true, val lyricsAutoScroll: Boolean = true,
     val reduceMotion: Boolean = false, val dockPlacement: String = "bottom",
-    val dockOnInnerScreen: Boolean = true, val miniPlayerScrub: Boolean = true)
+    val dockOnInnerScreen: Boolean = true, val miniPlayerScrub: Boolean = true,
+    val swapDockBars: Boolean = false)
 
 internal enum class WelcomeGateState { LOADING, SHOW_WIZARD, SHOW_APP }
 
@@ -229,6 +230,8 @@ class Preferences internal constructor(
 
     suspend fun miniPlayerScrub(value: Boolean) { write { it[MINI_PLAYER_SCRUB] = value } }
 
+    suspend fun swapDockBars(value: Boolean) { write { it[SWAP_DOCK_BARS] = value } }
+
     internal suspend fun resolveWelcomeGate(hasUserData: suspend () -> Boolean): WelcomeGateState {
         queueMigration.await()
         val done = writeLock.withLock {
@@ -256,6 +259,7 @@ class Preferences internal constructor(
             values[DOCK_PLACEMENT] = appearance.dockPlacement.takeIf { it in PreferenceValues.dockPlacements } ?: "bottom"
             values[DOCK_ON_INNER_SCREEN] = appearance.dockOnInnerScreen
             values[MINI_PLAYER_SCRUB] = appearance.miniPlayerScrub
+            values[SWAP_DOCK_BARS] = appearance.swapDockBars
             if (name.isNotBlank()) values[NAME] = PreferenceValues.profile(name, "").name
             values[FAVORITE_ARTISTS] = normalizeFavoriteArtists(artists).joinToString("\n")
             if (scan) values[PENDING_SCAN] = UUID.randomUUID().toString()
@@ -578,7 +582,8 @@ class Preferences internal constructor(
         values.booleanOf(PreferenceFile.SETTINGS, REDUCE_MOTION) ?: false,
         values.stringOf(PreferenceFile.SETTINGS, DOCK_PLACEMENT)?.takeIf { value -> value in PreferenceValues.dockPlacements } ?: "bottom",
         values.booleanOf(PreferenceFile.SETTINGS, DOCK_ON_INNER_SCREEN) ?: true,
-        values.booleanOf(PreferenceFile.SETTINGS, MINI_PLAYER_SCRUB) ?: true)
+        values.booleanOf(PreferenceFile.SETTINGS, MINI_PLAYER_SCRUB) ?: true,
+        values.booleanOf(PreferenceFile.SETTINGS, SWAP_DOCK_BARS) ?: false)
 
     private fun profileOf(values: Preferences) = UserProfile(
         values.stringOf(PreferenceFile.SETTINGS, NAME) ?: "Моя музыка",
@@ -606,6 +611,7 @@ class Preferences internal constructor(
         private val DOCK_PLACEMENT = stringPreferencesKey("dock_placement_v1")
         private val DOCK_ON_INNER_SCREEN = booleanPreferencesKey("dock_on_inner_screen_v1")
         private val MINI_PLAYER_SCRUB = booleanPreferencesKey("mini_player_scrub_v1")
+        private val SWAP_DOCK_BARS = booleanPreferencesKey("swap_dock_bars_v1")
         private val FAVORITE_ARTISTS = stringPreferencesKey("favorite_artists_v1")
         private val PENDING_SCAN = stringPreferencesKey("welcome_scan_v1")
         private val PENDING_PLAYLIST = stringPreferencesKey("welcome_playlist_v1")

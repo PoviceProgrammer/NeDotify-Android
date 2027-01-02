@@ -116,6 +116,9 @@ class AuditUiRegressionTest {
         assertTrue("Right rail (${dock.width}) should stay slim (< 25% of ${root.width})", dock.width < root.width * 0.25f)
         assertTrue("Right rail (${dock.left}) should sit on right edge (${root.width * 0.75f})", dock.left > root.width * 0.75f)
         assertTrue("MiniPlayer (${mini.bottom}) should sit above navigation (${nav.top}) inside side rail", mini.bottom <= nav.top)
+        val open = compose.onNodeWithTag("liquid-mini-open", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val toggle = compose.onNodeWithTag("liquid-mini-toggle", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Artwork (${open.bottom}) should sit above Play/Pause (${toggle.top}) in default rail", open.bottom <= toggle.top)
         compose.onNodeWithContentDescription("Главная").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(RootTab.HOME, tab) }
     }
@@ -251,6 +254,120 @@ class AuditUiRegressionTest {
             up()
         }
         compose.runOnIdle { assertTrue("Disabled scrub must not seek: $seeks", seeks.isEmpty()) }
+    }
+
+    @Test fun swapDockBarsPlacesNavigationAboveMiniPlayerInBottomMode() {
+        content {
+            Box(Modifier.requiredSize(400.dp, 800.dp)) {
+                LiquidAppChrome(
+                    RootTab.HOME,
+                    onTab = {},
+                    dockPlacement = DockPlacement.BOTTOM,
+                    swapDockBars = true,
+                    miniPlayer = { MiniPlayerBar(LiquidNativeFixtures.now(), LiquidNativeFixtures.positionMs, false, {}, {}, {}, artworkPainter = LiquidNativeFixtures.painter()) },
+                ) {}
+            }
+        }
+        val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Navigation (${nav.bottom}) should sit above mini-player (${mini.top}) when swapped", nav.bottom <= mini.top)
+    }
+
+    @Test fun swapDockBarsPlacesNavigationAboveMiniPlayerInSideRailMode() {
+        content {
+            Box(Modifier.requiredSize(720.dp, 800.dp)) {
+                LiquidAppChrome(
+                    RootTab.HOME,
+                    onTab = {},
+                    dockPlacement = DockPlacement.RIGHT,
+                    swapDockBars = true,
+                    miniPlayer = { MiniPlayerBar(LiquidNativeFixtures.now(), LiquidNativeFixtures.positionMs, false, {}, {}, {}, artworkPainter = LiquidNativeFixtures.painter()) },
+                ) {}
+            }
+        }
+        val mini = compose.onNodeWithTag("liquid-mini-player", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val nav = compose.onNodeWithTag("liquid-navigation", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Vertical navigation (${nav.bottom}) should sit above mini-player (${mini.top}) when swapped", nav.bottom <= mini.top)
+        val open = compose.onNodeWithTag("liquid-mini-open", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val toggle = compose.onNodeWithTag("liquid-mini-toggle", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("Play/Pause (${toggle.bottom}) should sit above artwork (${open.top}) when swapped", toggle.bottom <= open.top)
+    }
+
+    @Test fun horizontalQuickSwipeSwitchesTracksWithoutOpeningOrSeeking() {
+        var next = 0
+        var prev = 0
+        var opened = 0
+        val seeks = mutableListOf<Long>()
+        content {
+            Box(Modifier.requiredSize(360.dp, 80.dp)) {
+                MiniPlayerBar(
+                    now = LiquidNativeFixtures.now().copy(duration = 200_000L),
+                    position = 20_000L,
+                    favorite = false,
+                    onOpen = { opened++ },
+                    onToggle = {},
+                    onLike = {},
+                    artworkPainter = LiquidNativeFixtures.painter(),
+                    scrubEnabled = true,
+                    onSeek = { seeks += it },
+                    onNext = { next++ },
+                    onPrevious = { prev++ },
+                )
+            }
+        }
+        val area = compose.onNodeWithTag("liquid-mini-open", useUnmergedTree = true).assertIsDisplayed()
+        area.performTouchInput { swipeLeft() }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(0, prev)
+            assertEquals(0, opened)
+            assertTrue(seeks.isEmpty())
+        }
+        area.performTouchInput { swipeRight() }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(1, prev)
+            assertEquals(0, opened)
+            assertTrue(seeks.isEmpty())
+        }
+    }
+
+    @Test fun verticalQuickSwipeOnScrubZoneSwitchesTracksWithoutSeeking() {
+        var next = 0
+        var prev = 0
+        val seeks = mutableListOf<Long>()
+        content {
+            Box(Modifier.requiredSize(74.dp, 320.dp)) {
+                CompositionLocalProvider(LocalVerticalMiniPlayer provides true) {
+                    MiniPlayerBar(
+                        now = LiquidNativeFixtures.now().copy(duration = 200_000L),
+                        position = 20_000L,
+                        favorite = false,
+                        onOpen = {},
+                        onToggle = {},
+                        onLike = {},
+                        artworkPainter = LiquidNativeFixtures.painter(),
+                        scrubEnabled = true,
+                        onSeek = { seeks += it },
+                        onNext = { next++ },
+                        onPrevious = { prev++ },
+                    )
+                }
+            }
+        }
+        val zone = compose.onNodeWithTag("liquid-mini-scrub-zone", useUnmergedTree = true).assertIsDisplayed()
+        zone.performTouchInput { swipeUp() }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(0, prev)
+            assertTrue("Quick swipe up must not seek: $seeks", seeks.isEmpty())
+        }
+        zone.performTouchInput { swipeDown() }
+        compose.runOnIdle {
+            assertEquals(1, next)
+            assertEquals(1, prev)
+            assertTrue("Quick swipe down must not seek: $seeks", seeks.isEmpty())
+        }
     }
 
     private fun content(body:@androidx.compose.runtime.Composable ()->Unit) {

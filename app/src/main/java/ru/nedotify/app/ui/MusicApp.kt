@@ -151,6 +151,7 @@ fun MusicApp(home:HomeViewModel,library:LibraryViewModel,search:SearchViewModel,
                         onPlayer=if(!widePlayerVisible && supportsPlayerPane)onOpenPlayer else null,
                         onSettings=if(destination.page!=AppPage.SETTINGS){{navigate(navigation.open(AppDestination(AppPage.SETTINGS)))}}else null,
                         dockPlacement=activeDock,
+                        swapDockBars=appearance.swapDockBars,
                         showHeader=destination.page!=AppPage.COLLECTION,
                         canGoBack=librarySection || destination.page in setOf(AppPage.PROFILE,AppPage.SETTINGS,AppPage.ARTIST,AppPage.ALBUM,AppPage.SEARCH_RESULTS),onBack=::goBack,
                         onProfile={navigate(navigation.open(AppDestination(AppPage.PROFILE)))},onTab={

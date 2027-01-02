@@ -1,11 +1,23 @@
 package ru.nedotify.app.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MiniPlayerScrubTest {
     @Test fun holdDelayIsHalfASecond() {
         assertEquals(500L, MINI_SCRUB_HOLD_MS)
+    }
+
+    @Test fun detectQuickTrackSwipeHandlesDirectionsThresholdsAndCrossAxis() {
+        assertEquals(TrackSwipeDirection.NEXT, detectQuickTrackSwipe(-80f, 10f, 50f))
+        assertEquals(TrackSwipeDirection.PREVIOUS, detectQuickTrackSwipe(80f, -15f, 50f))
+        assertNull(detectQuickTrackSwipe(-30f, 0f, 50f))
+        assertNull(detectQuickTrackSwipe(49.9f, 0f, 50f))
+        assertNull(detectQuickTrackSwipe(-80f, 90f, 50f))
+        assertNull(detectQuickTrackSwipe(80f, -80f, 50f))
+        assertNull(detectQuickTrackSwipe(-100f, 0f, 0f))
+        assertNull(detectQuickTrackSwipe(-100f, 0f, -10f))
     }
 
     @Test fun scrubFractionFromOffsetClampsAndHandlesNonPositiveLength() {
